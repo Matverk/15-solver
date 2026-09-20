@@ -1,104 +1,114 @@
 import sys
 import numpy as np
-import defines as usrdef
+import defines as ud    # константы и типы хранить здесь
+import utils    # доп. функции здесь
 
 
 def process_input_data(in_fpath):
-    """Парсит входные данные из файла"""
-    state = usrdef.parser_state.BLOCK_AWAIT
+    """Парсит входные данные из файла. Возвращает 3 NDarray из целых чисел для быстрого выполнения:
+    - поле фишек
+    - стоимость в том порядке, как в файле
+    - order, как задано в файле"""
     init_field = []
-    rows, cols = 0, 0
+    rows, cols = 0, 0   # размеры поля фишек
     init_costs = []
     init_order = []
+    state = ud.parser_state.BLOCK_AWAIT  # состояние конечного автомата парсера
 
     def raise_invalid_input(l):
+        """Вызывает исключение о неправильной строке"""
         raise ValueError(f'Неверный формат входа в строке: \'{' '.join(l)}\'')
 
-    processed_blocks = []
+    processed_blocks = []   # список уже обработанных блоков
     with open(in_fpath) as fin:
         for line in fin:
-            line = line.upper().partition(usrdef.COMMENT)[0].strip().split()
-            print(f'{state} {line}')
-            for word_idx, word in enumerate(line):
-                # print(f'{state} {word}')
-                try:
-                    if state == usrdef.parser_state.BLOCK_AWAIT:
-                        if word == usrdef.DATA_BLOCK_KW:
-                            state = usrdef.parser_state.DATA
-                        elif word == usrdef.COST_BLOCK_KW:
-                            state = usrdef.parser_state.COST
-                        elif word == usrdef.ORDER_BLOCK_KW:
-                            state = usrdef.parser_state.ORDER
-                        else:
-                            raise_invalid_input(line)
-                    elif state == usrdef.parser_state.DATA:
-                        if word != usrdef.SIZE_LINE_KW:
-                            raise_invalid_input(word)
-                        else:
-                            state = usrdef.parser_state.SIZE
-                    elif state == usrdef.parser_state.SIZE:
-                        int_val_cnt = word_idx-1
-                        if int_val_cnt == 0:
-                            rows = int(word)
-                        elif int_val_cnt == 1:
-                            cols = int(word)
-                        else:
-                            raise_invalid_input(line)
-                        if int_val_cnt >= 1:
-                            state = usrdef.parser_state.FIELD
-                    elif state == usrdef.parser_state.FIELD:
-                        if not word_idx:
-                            numbers_cnt = [i for i in map(
-                                lambda s: s.isdigit() or s == usrdef.EMPTY_CELL_KW, line)].count(1)
-                            if len(line) < cols or abs(numbers_cnt-len(line)) > 1:
-                                raise_invalid_input(line)
-                        if word.isdigit():
-                            init_field.append(int(word))
-                            if word_idx >= cols:
-                                raise_invalid_input(line)
-                        elif word == usrdef.EMPTY_CELL_KW:
-                            init_field.append(usrdef.EMPTY_CELL_VALUE)
-                    elif state == usrdef.parser_state.COST:
-                        if not word_idx:
-                            numbers_cnt = [i for i in map(
-                                lambda s: s.isdigit(), line)].count(1)
-                            if numbers_cnt != 4 and word != usrdef.BLOCK_END:
-                                raise_invalid_input(line)
-                        if word.isdigit():
-                            init_costs.append(int(word))
-                    elif state == usrdef.parser_state.ORDER:
-                        if word_idx == 0 and word.isdigit():
-                            init_order.append([int(word), ''])
-                        elif word_idx == 1 and word in usrdef.DIRS_ORDER:
-                            init_order[-1][1] = word
-                        elif word != usrdef.BLOCK_END:
-                            raise_invalid_input(line)
+            line = line.upper().partition(ud.COMMENT)[0].strip().split()    # приводим строку к списку "слов"
+            # print(f'{state} {line}')
+            for word_idx, word in enumerate(line):  # смотрим на каждое слово в отдельности
+                if state == ud.parser_state.BLOCK_AWAIT:    # автомат ждёт новый блок, проверяем на ключевое слово и переходим в соотв. состояние
+                    if word == ud.DATA_BLOCK_KW:
+                        state = ud.parser_state.DATA
+                    elif word == ud.COST_BLOCK_KW:
+                        state = ud.parser_state.COST
+                    elif word == ud.ORDER_BLOCK_KW:
+                        state = ud.parser_state.ORDER
+                    else:   # встретили фигню
+                        raise_invalid_input(line)
 
-                    if word.find(usrdef.BLOCK_END) != -1:
-                        if state not in processed_blocks:
-                            processed_blocks.append(state)
-                        else:
+                elif state == ud.parser_state.DATA:  # обработка поля (размер и расположение фишек)
+                    if word != ud.SIZE_LINE_KW:
+                        raise_invalid_input(word)
+                    else:
+                        state = ud.parser_state.SIZE
+
+                elif state == ud.parser_state.SIZE:  # читаем размер поля
+                    int_val_cnt = word_idx-1
+                    if int_val_cnt == 0:    # всего может быть ровно 2 размерности после ключевого слова
+                        rows = int(word)
+                    elif int_val_cnt == 1:
+                        cols = int(word)
+                    else:
+                        raise_invalid_input(line)
+                    if int_val_cnt >= 1:
+                        state = ud.parser_state.FIELD
+
+                elif state == ud.parser_state.FIELD:    # читаем фишки
+                    if not word_idx:
+                        # кол-во целых неотриц. чисел или пустых
+                        numbers_cnt = [i for i in map(lambda s: s.isdigit() or s == ud.EMPTY_CELL_KW, line)].count(1)
+                        if len(line) < cols or abs(numbers_cnt-len(line)) > 1:  # слишком мало чисел в строке
                             raise_invalid_input(line)
-                        state = usrdef.parser_state.BLOCK_AWAIT
-                except:
-                    raise_invalid_input(line)
+                    if word.isdigit():
+                        init_field.append(int(word))    # записываем число в конец списка
+                        if word_idx >= cols:
+                            raise_invalid_input(line)   # слишком много чисел в строке
+                    elif word == ud.EMPTY_CELL_KW:  # пустая клетка
+                        init_field.append(ud.EMPTY_CELL_VALUE)
+
+                elif state == ud.parser_state.COST:  # чтение стоимостей
+                    if not word_idx:
+                        numbers_cnt = [i for i in map(lambda s: s.isdigit(), line)].count(1)    # кол-во неотриц. чисел в строке
+                        if numbers_cnt != 4 and word != ud.BLOCK_END:   # неправильное кол-во чисел
+                            raise_invalid_input(line)
+                    if word.isdigit():
+                        init_costs.append(int(word))
+
+                elif state == ud.parser_state.ORDER:    # чтение решения (порядка перемещений)
+                    if word_idx == 0 and word.isdigit():    # сначала идёт неотр. целое число (номер фишки)
+                        init_order.append([int(word), -1])
+                    elif word_idx == 1 and word in ud.DIRS_ORDER_KWS:   # потом ключевое слово направления
+                        init_order[-1][1] = utils.dirstr2int(word)
+                    elif word != ud.BLOCK_END:  # если идёт третье слово (не конец), то это ошибка
+                        raise_invalid_input(line)
+
+                if word.find(ud.BLOCK_END) != -1:   # любой блок здесь завершается, если встречен символ конца
+                    if state not in processed_blocks:
+                        processed_blocks.append(state)  # добавляем в обработанные, чтобы каждый блок был только 1 раз в файле
+                    else:
+                        raise_invalid_input(line)       # блок встречен не 1 раз - ошибка
+                    state = ud.parser_state.BLOCK_AWAIT  # всё ок, ожидаем след. блок
+
+        # проверки на правильность исходных данных
         if rows*cols != len(init_field):
             raise ValueError('Неправильный размер поля')
         else:
-            init_field = np.array(init_field, dtype=int).reshape(rows, cols)
-        if len(init_costs) != 4:
+            init_field = np.array(init_field, dtype=int).reshape(rows, cols)    # приводим 1-мерный список к 2-мерному массиву
+        if init_field.size != np.unique(init_field).size:
+            raise ValueError('Фишки на поле повторяются или есть несколько пустых мест')
+        if len(init_costs) != 4:    # если стоимость не (до-)определена
             init_costs = [1 for i in range(4)]
         init_costs = np.array(init_costs)
         init_order = np.array(init_order)
     return init_field, init_costs, init_order
 
 
-def writeout_result(out_fpath):
+def writeout_result(out_fpath, res_order):
     """Выгружает решение в файл"""
 
     return
 
 
+# ======================== Программа начинается тут ========================
 if __name__ == '__main__':
     if len(sys.argv) > 2:
         input_fpath, output_fpath = sys.argv[1], sys.argv[2]
@@ -107,5 +117,4 @@ if __name__ == '__main__':
         field, costs, order = process_input_data(input_fpath)
         print(field, costs, order)
     else:
-        raise ValueError(
-            "\nИспользование:\n<python exec> <файл .py> <входной файл> <выходной файл>")
+        raise ValueError("\nИспользование:\n<python exec> <файл .py> <входной файл> <выходной файл>")
