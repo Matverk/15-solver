@@ -1,14 +1,13 @@
 import sys
 import numpy as np
 import defines as ud    # константы и типы хранить здесь
-import utils    # доп. функции здесь
 
 
 def process_input_data(in_fpath):
     """Парсит входные данные из файла. Возвращает 3 NDarray из целых чисел для быстрого выполнения:
-    - поле фишек
-    - стоимость в том порядке, как в файле
-    - order, как задано в файле"""
+    1. поле фишек
+    2. стоимость в том порядке, как в файле
+    3. order (порядок перемещений фишек), как задано в файле"""
     init_field = []
     rows, cols = 0, 0   # размеры поля фишек
     init_costs = []
@@ -20,7 +19,7 @@ def process_input_data(in_fpath):
         raise ValueError(f'Неверный формат входа в строке: \'{' '.join(l)}\'')
 
     processed_blocks = []   # список уже обработанных блоков
-    with open(in_fpath) as fin:
+    with open(in_fpath, 'rt', encoding='utf-8') as fin:
         for line in fin:
             line = line.upper().partition(ud.COMMENT)[0].strip().split()    # приводим строку к списку "слов"
             # print(f'{state} {line}')
@@ -56,7 +55,7 @@ def process_input_data(in_fpath):
                     if not word_idx:
                         # кол-во целых неотриц. чисел или пустых
                         numbers_cnt = [i for i in map(lambda s: s.isdigit() or s == ud.EMPTY_CELL_KW, line)].count(1)
-                        if len(line) < cols or abs(numbers_cnt-len(line)) > 1:  # слишком мало чисел в строке
+                        if (len(line) < cols or abs(numbers_cnt-len(line)) > 1) and word != ud.BLOCK_END:  # слишком мало чисел в строке
                             raise_invalid_input(line)
                     if word.isdigit():
                         init_field.append(int(word))    # записываем число в конец списка
@@ -77,7 +76,7 @@ def process_input_data(in_fpath):
                     if word_idx == 0 and word.isdigit():    # сначала идёт неотр. целое число (номер фишки)
                         init_order.append([int(word), -1])
                     elif word_idx == 1 and word in ud.DIRS_ORDER_KWS:   # потом ключевое слово направления
-                        init_order[-1][1] = utils.dirstr2int(word)
+                        init_order[-1][1] = ud.strdir2int[word]
                     elif word != ud.BLOCK_END:  # если идёт третье слово (не конец), то это ошибка
                         raise_invalid_input(line)
 
@@ -90,22 +89,37 @@ def process_input_data(in_fpath):
 
         # проверки на правильность исходных данных
         if rows*cols != len(init_field):
-            raise ValueError('Неправильный размер поля')
+            raise ValueError(f'Неправильный размер поля. Считано {len(init_field)}, задано {rows*cols}')
         else:
             init_field = np.array(init_field, dtype=int).reshape(rows, cols)    # приводим 1-мерный список к 2-мерному массиву
         if init_field.size != np.unique(init_field).size:
             raise ValueError('Фишки на поле повторяются или есть несколько пустых мест')
         if len(init_costs) != 4:    # если стоимость не (до-)определена
             init_costs = [1 for i in range(4)]
-        init_costs = np.array(init_costs)
-        init_order = np.array(init_order)
+        init_costs = np.array(init_costs, dtype=int)
+        init_order = np.array(init_order, dtype=int)
     return init_field, init_costs, init_order
 
 
-def writeout_result(out_fpath, res_order):
-    """Выгружает решение в файл"""
-
-    return
+def writeout_result(out_fpath, target_val, field_data, costs, res_order):
+    """Выгружает решение (блок данных, стоимостей и порядок) в файл. В 1 строке пишет комментарий со значением целевой функции.
+    Аргументы не валидируются.
+    - `target_val` - значение целевой функции, число
+    - `field_data` - 2-мерный массив/список состояния поля
+    - `costs` - список / 1-мерный массив стоимостей
+    - `res_order` - 2-мерный массив/список порядка перемещений"""
+    with open(out_fpath, 'wt', encoding='utf-8') as fout:
+        fout.write(f'{ud.COMMENT} Значение целевой функции: {target_val}\n')    # выгрузка целевой ф.
+        rows, cols = field_data.shape
+        fout.write(f'{ud.DATA_BLOCK_KW}\n{ud.SIZE_LINE_KW} {rows} {cols}\n')    # запись размера в блоке data
+        for field_row in field_data:        # выгрузка строк поля
+            fout.write(' '.join(list(map(lambda i: ud.EMPTY_CELL_KW if i == ud.EMPTY_CELL_VALUE else str(i), field_row)))+'\n')  # все числа, кроме пустой клетки
+        fout.write(f'{ud.BLOCK_END}\n{ud.COST_BLOCK_KW}\n')  # запись начала блока стоимости
+        fout.write(f'{' '.join(map(str, costs))}\n{ud.BLOCK_END}\n')    # строка стоимостей
+        fout.write(f'{ud.ORDER_BLOCK_KW}\n')    # начало блока порядка перемещений
+        for ord_row in res_order:           # выгрузка порядка
+            fout.write(' '.join([str(ord_row[0]), ud.intdir2str[ord_row[-1]]])+'\n')    # первое значение - число, второе превращаем в ключевое слово
+        fout.write(f'{ud.BLOCK_END}')
 
 
 # ======================== Программа начинается тут ========================
@@ -115,6 +129,7 @@ if __name__ == '__main__':
         print(f'Исходный файл: {input_fpath}')
         print(f'Результат будет в {output_fpath}\n')
         field, costs, order = process_input_data(input_fpath)
-        print(field, costs, order)
+        print(field, costs, order, sep='\n')
+        writeout_result(output_fpath, 42.9, field, costs, order)
     else:
         raise ValueError("\nИспользование:\n<python exec> <файл .py> <входной файл> <выходной файл>")

@@ -18,11 +18,24 @@ DIRS_ORDER_KWS = (UP_KW, DOWN_KW, LEFT_KW, RIGHT_KW)    # порядок сле�
 
 EMPTY_CELL_KW = '='
 
-# целые значения для задания направлений
+# целые числа для задания направлений
 LEFT_IVAL = 1
 RIGHT_IVAL = 2
 UP_IVAL = 3
 DOWN_IVAL = 4
+
+intdir2str = {  # конвертация из числа в строку (intdir2str[int]=str)
+    LEFT_IVAL: LEFT_KW,
+    RIGHT_IVAL: RIGHT_KW,
+    UP_IVAL: UP_KW,
+    DOWN_IVAL: DOWN_KW
+}
+strdir2int = {  # конвертация из строки в число (strdir2int[str]=int)
+    LEFT_KW: LEFT_IVAL,
+    RIGHT_KW: RIGHT_IVAL,
+    UP_KW: UP_IVAL,
+    DOWN_KW: DOWN_IVAL
+}
 
 
 class parser_state(Enum):   # состояния конечного автомата парсера исходных данных
