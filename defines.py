@@ -18,11 +18,43 @@ DIRS_ORDER_KWS = (UP_KW, DOWN_KW, LEFT_KW, RIGHT_KW)    # порядок сле�
 
 EMPTY_CELL_KW = '='
 
-# целые значения для задания направлений
+# целые числа для задания направлений
 LEFT_IVAL = 1
 RIGHT_IVAL = 2
 UP_IVAL = 3
 DOWN_IVAL = 4
+
+intdir2str = {  # конвертация из числа в строку (intdir2str[int]=str)
+    LEFT_IVAL: LEFT_KW,
+    RIGHT_IVAL: RIGHT_KW,
+    UP_IVAL: UP_KW,
+    DOWN_IVAL: DOWN_KW
+}
+strdir2int = {  # конвертация из строки в число (strdir2int[str]=int)
+    LEFT_KW: LEFT_IVAL,
+    RIGHT_KW: RIGHT_IVAL,
+    UP_KW: UP_IVAL,
+    DOWN_KW: DOWN_IVAL
+}
+intdir2costidx = {  # индекс стоимости направления в массиве стоимостей (порядок как в файле: U D L R)
+    i: DIRS_ORDER_KWS.index(s) for i, s in intdir2str.items()
+}
+intdir2name = {     # название направления для сообщений
+    LEFT_IVAL: 'влево',
+    RIGHT_IVAL: 'вправо',
+    UP_IVAL: 'вверх',
+    DOWN_IVAL: 'вниз'
+}
+# смещение (строка, столбец) свободной клетки относительно фишки, которая двигается в направлении:
+# фишка может уехать вверх, только если свободная клетка прямо над ней, и т.д.
+intdir2blank_offset = {
+    LEFT_IVAL: (0, -1),
+    RIGHT_IVAL: (0, 1),
+    UP_IVAL: (-1, 0),
+    DOWN_IVAL: (1, 0)
+}
+
+TILE_REWARD = 100   # вклад одной фишки на своём месте в целевую функцию F = 100 * P - Σ Cd * Nd
 
 
 class parser_state(Enum):   # состояния конечного автомата парсера исходных данных

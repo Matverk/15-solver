@@ -1,0 +1,130 @@
+"""Тесты решателя. Запуск из корня репозитория: python -m unittest discover tests"""
+import random
+import unittest
+
+import numpy as np
+
+import checker as ch
+import defines as ud
+import solver as sv
+
+E = ud.EMPTY_CELL_VALUE
+
+
+def random_field(rng, rows, cols):
+    vals = list(range(1, rows*cols)) + [E]
+    rng.shuffle(vals)
+    return np.array(vals).reshape(rows, cols)
+
+
+class TestConstruct(unittest.TestCase):
+    def test_random_boards(self):
+        """Сборка без обрезки: решаемое поле собирается целиком, нерешаемое - кроме одной фишки.
+        Цены до 4, поэтому последний блок (не больше 21 хода) выгодно собирать полностью."""
+        rng = random.Random(1)
+        for _ in range(300):
+            rows, cols = rng.randint(2, 8), rng.randint(2, 8)
+            field = random_field(rng, rows, cols)
+            costs = np.array([rng.randint(1, 4) for _ in range(4)])
+            with self.subTest(field=field.tolist(), costs=costs.tolist()):
+                result = ch.check_order(field, costs, sv.construct(field, costs))
+                want = rows*cols-1 if ch.is_solvable(field) else rows*cols-2
+                self.assertEqual(result.placed, want)
+
+    def test_narrow_boards(self):
+        """Поля шириной или высотой 2: последние две фишки линии часто требуют перебора в окне"""
+        rng = random.Random(2)
+        for rows, cols in [(2, 12), (12, 2), (3, 10), (10, 3)] * 10:
+            field = random_field(rng, rows, cols)
+            result = ch.check_order(field, np.array([1, 1, 1, 1]), sv.construct(field, np.array([1, 1, 1, 1])))
+            self.assertEqual(result.placed, rows*cols-1 if ch.is_solvable(field) else rows*cols-2)
+
+    def test_cost_20x20(self):
+        """Полная сборка случайного поля 20 x 20 при единичных ценах дешевле 2 * 20^3 ходов
+        (без попутного сдвига фишек к их местам выходило около 2.4 * 20^3)"""
+        rng = random.Random(6)
+        costs = np.array([1, 1, 1, 1])
+        total = sum(ch.check_order(field, costs, sv.construct(field, costs)).cost
+                    for field in (random_field(rng, 20, 20) for _ in range(3)))
+        self.assertLess(total / 3, 2 * 20**3)
+
+    def test_give_up(self):
+        """Сборка бросается на большом случайном поле, где она не окупится, и доводится до конца там, где окупается"""
+        rng = random.Random(7)
+        costs = np.array([1, 1, 1, 1])
+        field = random_field(rng, 70, 70)
+        moves = sv.construct(field, costs, give_up=True)
+        self.assertLess(len(moves), 70**3 // 4)     # полная сборка - около 1.8 * 70^3 ходов
+        ch.check_order(field, costs, moves)
+        field = random_field(rng, 20, 20)
+        result = ch.check_order(field, costs, sv.construct(field, costs, give_up=True))
+        self.assertEqual(result.placed, 399 if ch.is_solvable(field) else 398)
+
+
+class TestSolve(unittest.TestCase):
+    def test_not_worse_than_full_or_nothing(self):
+        """Обрезка до лучшего префикса не хуже ни полной сборки, ни пустого ORDER"""
+        rng = random.Random(3)
+        for _ in range(100):
+            rows, cols = rng.randint(2, 7), rng.randint(2, 7)
+            field = random_field(rng, rows, cols)
+            costs = np.array([rng.randint(0, 60) for _ in range(4)])
+            full = ch.check_order(field, costs, sv.construct(field, costs)).target
+            got = ch.check_order(field, costs, sv.solve(field, costs)).target
+            self.assertGreaterEqual(got, max(full, ud.TILE_REWARD * ch.count_placed(field)))
+
+    def test_cheap_tiles(self):
+        """Жадная установка: ходы корректны, закреплённые клетки заняты своими фишками,
+        на случайном 30 x 30 (полная сборка там почти не окупается) F заметно больше нуля"""
+        rng = random.Random(5)
+        field = random_field(rng, 30, 30)
+        costs = np.array([1, 1, 1, 1])
+        for pay_travel in (True, False):
+            board = sv.Board(field, costs)
+            board.place_cheap_tiles(pay_travel)
+            ch.check_order(field, costs, board.moves)
+            self.assertTrue(all(board.cells[i] == i+1 for i in range(board.size-1) if board.locked[i]))
+        self.assertGreater(ch.check_order(field, costs, sv.solve(field, costs)).target, 8000)
+
+    def test_already_solved(self):
+        field = np.array(list(range(1, 12)) + [E]).reshape(3, 4)
+        self.assertEqual(sv.solve(field, np.array([1, 1, 1, 1])), [])
+
+    def test_slide_10(self):
+        field = np.array([[1, 2, 3], [4, E, 5]])
+        self.assertEqual(ch.check_order(field, np.array([1, 1, 1, 1]), sv.solve(field, np.array([1, 1, 1, 1]))).target, 499)
+
+    def test_line_boards(self):
+        """Поле-линейка: решатель выбирает лучшее место для свободной клетки (сверка с перебором)"""
+        rng = random.Random(4)
+        for _ in range(100):
+            n = rng.randint(1, 7)
+            vals = list(range(1, n)) + [E]
+            rng.shuffle(vals)
+            costs = np.array([rng.randint(0, 150) for _ in range(4)])
+            for field in (np.array(vals).reshape(1, n), np.array(vals).reshape(n, 1)):
+                got = ch.check_order(field, costs, sv.solve(field, costs)).target
+                best = max(ch.check_order(field, costs, walk).target for walk in _blank_walks(field))
+                self.assertEqual(got, best)
+
+
+def _blank_walks(field):
+    """Все пути свободной клетки по линейке от её места до каждой клетки"""
+    flat = field.flatten().tolist()
+    horizontal = field.shape[0] == 1
+    z = flat.index(E)
+    for end in range(len(flat)):
+        cells, zz, order = flat[:], z, []
+        while zz != end:
+            j = zz + (1 if end > zz else -1)
+            if horizontal:
+                direction = ud.LEFT_IVAL if j > zz else ud.RIGHT_IVAL
+            else:
+                direction = ud.UP_IVAL if j > zz else ud.DOWN_IVAL
+            order.append([cells[j], direction])
+            cells[zz], cells[j], zz = cells[j], E, j
+        yield order
+
+
+if __name__ == '__main__':
+    unittest.main()
