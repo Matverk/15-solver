@@ -1,6 +1,7 @@
 import sys
 import numpy as np
 import defines as ud    # константы и типы хранить здесь
+import checker as ch    # проверка ORDER и подсчёт целевой функции
 
 
 def process_input_data(in_fpath):
@@ -129,7 +130,28 @@ if __name__ == '__main__':
         print(f'Исходный файл: {input_fpath}')
         print(f'Результат будет в {output_fpath}\n')
         field, costs, order = process_input_data(input_fpath)
-        print(field, costs, order, sep='\n')
-        writeout_result(output_fpath, 42.9, field, costs, order)
+        ch.validate_field(field)
+        if not ch.is_solvable(field):
+            print('Решения нет: из этого расположения нельзя собрать поле полностью\n')
+
+        if len(order):  # задан ORDER - режим проверки
+            try:
+                result = ch.check_order(field, costs, order)
+            except ch.OrderError as e:
+                print(f'ORDER некорректен. {e}')
+                sys.exit(1)
+            print('ORDER корректен')
+        else:           # ORDER не задан - режим решения
+            # TODO: решатель. Пока выгружается пустой ORDER, для него F = 100 * P начального поля
+            order = np.empty((0, 2), dtype=int)
+            result = ch.check_order(field, costs, order)
+            print('Решатель ещё не реализован, выгружается пустой ORDER')
+
+        moves_str = ', '.join(f'{kw}: {n}' for kw, n in zip(ud.DIRS_ORDER_KWS, result.moves_count))
+        print(f'Перемещений: {result.moves_count.sum()} ({moves_str})')
+        print(f'Стоимость перемещений: {result.cost}')
+        print(f'Фишек на своих местах: {result.placed} из {field.size-1}')
+        print(f'Целевая функция F = {ud.TILE_REWARD} * {result.placed} - {result.cost} = {result.target}')
+        writeout_result(output_fpath, result.target, field, costs, order)
     else:
         raise ValueError("\nИспользование:\n<python exec> <файл .py> <входной файл> <выходной файл>")
