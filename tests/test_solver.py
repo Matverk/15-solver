@@ -39,6 +39,27 @@ class TestConstruct(unittest.TestCase):
             result = ch.check_order(field, np.array([1, 1, 1, 1]), sv.construct(field, np.array([1, 1, 1, 1])))
             self.assertEqual(result.placed, rows*cols-1 if ch.is_solvable(field) else rows*cols-2)
 
+    def test_cost_20x20(self):
+        """Полная сборка случайного поля 20 x 20 при единичных ценах дешевле 2 * 20^3 ходов
+        (без попутного сдвига фишек к их местам выходило около 2.4 * 20^3)"""
+        rng = random.Random(6)
+        costs = np.array([1, 1, 1, 1])
+        total = sum(ch.check_order(field, costs, sv.construct(field, costs)).cost
+                    for field in (random_field(rng, 20, 20) for _ in range(3)))
+        self.assertLess(total / 3, 2 * 20**3)
+
+    def test_give_up(self):
+        """Сборка бросается на большом случайном поле, где она не окупится, и доводится до конца там, где окупается"""
+        rng = random.Random(7)
+        costs = np.array([1, 1, 1, 1])
+        field = random_field(rng, 70, 70)
+        moves = sv.construct(field, costs, give_up=True)
+        self.assertLess(len(moves), 70**3 // 4)     # полная сборка - около 1.8 * 70^3 ходов
+        ch.check_order(field, costs, moves)
+        field = random_field(rng, 20, 20)
+        result = ch.check_order(field, costs, sv.construct(field, costs, give_up=True))
+        self.assertEqual(result.placed, 399 if ch.is_solvable(field) else 398)
+
 
 class TestSolve(unittest.TestCase):
     def test_not_worse_than_full_or_nothing(self):
