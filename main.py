@@ -2,6 +2,7 @@ import sys
 import numpy as np
 import defines as ud    # константы и типы хранить здесь
 import checker as ch    # проверка ORDER и подсчёт целевой функции
+import solver as sv     # построение ORDER
 
 
 def process_input_data(in_fpath):
@@ -142,10 +143,9 @@ if __name__ == '__main__':
                 sys.exit(1)
             print('ORDER корректен')
         else:           # ORDER не задан - режим решения
-            # TODO: решатель. Пока выгружается пустой ORDER, для него F = 100 * P начального поля
-            order = np.empty((0, 2), dtype=int)
-            result = ch.check_order(field, costs, order)
-            print('Решатель ещё не реализован, выгружается пустой ORDER')
+            order = np.array(sv.solve(field, costs), dtype=int).reshape(-1, 2)
+            result = ch.check_order(field, costs, order)    # решение проверяется независимо
+            print('ORDER построен')
 
         moves_str = ', '.join(f'{kw}: {n}' for kw, n in zip(ud.DIRS_ORDER_KWS, result.moves_count))
         print(f'Перемещений: {result.moves_count.sum()} ({moves_str})')
