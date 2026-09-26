@@ -52,6 +52,19 @@ class TestSolve(unittest.TestCase):
             got = ch.check_order(field, costs, sv.solve(field, costs)).target
             self.assertGreaterEqual(got, max(full, ud.TILE_REWARD * ch.count_placed(field)))
 
+    def test_cheap_tiles(self):
+        """Жадная установка: ходы корректны, закреплённые клетки заняты своими фишками,
+        на случайном 30 x 30 (полная сборка там почти не окупается) F заметно больше нуля"""
+        rng = random.Random(5)
+        field = random_field(rng, 30, 30)
+        costs = np.array([1, 1, 1, 1])
+        for pay_travel in (True, False):
+            board = sv.Board(field, costs)
+            board.place_cheap_tiles(pay_travel)
+            ch.check_order(field, costs, board.moves)
+            self.assertTrue(all(board.cells[i] == i+1 for i in range(board.size-1) if board.locked[i]))
+        self.assertGreater(ch.check_order(field, costs, sv.solve(field, costs)).target, 8000)
+
     def test_already_solved(self):
         field = np.array(list(range(1, 12)) + [E]).reshape(3, 4)
         self.assertEqual(sv.solve(field, np.array([1, 1, 1, 1])), [])
