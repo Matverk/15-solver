@@ -12,13 +12,19 @@
    с максимумом 100 * P - стоимость. Для нерешаемого поля так получается P = N*M - 2.
 3. Готовые ходы переоптимизируются (polish): каждый участок пути свободной клетки, лежащий в прямоугольнике
    до 3 x 3 (или 2 x 4), заменяется самым дешёвым путём между теми же расположениями фишек. Так убираются
-   лишние обходы, на которые идёт сборка ради попутных сдвигов, - около 2,5% ходов.
+   лишние обходы, на которые идёт сборка ради попутных сдвигов, - около 2,5% ходов. Готовый ответ ещё раз
+   переоптимизируется в прямоугольниках до 4 x 4 (deep_polish), на малых полях многократно.
+   На полях до 400 клеток сборка делается в 12 вариантах (веса добавки за сдвиг, порядок ряд/столбец),
+   берётся лучший. Поля до 9 клеток решаются перебором всех расположений.
 4. Из всей последовательности перемещений берётся префикс с наибольшей целевой функцией F.
    Если уже по первым линиям видно, что сборка не окупится (большие случайные поля), она бросается.
+   На полях больше 100 x 100 сборка не начинается, если не окупается даже по нижней оценке (сумма
+   расстояний фишек до мест с ценами ходов).
 5. Отдельно пробуется жадная установка только выгодных фишек (каждая дешевле 100), с нуля и после
    лучшего префикса полной сборки. На больших случайных полях выигрывает этот вариант.
    В ответ идёт вариант с наибольшей F.
 """
+import bisect
 import heapq
 from collections import deque
 import numpy as np
@@ -45,6 +51,32 @@ FINAL_BLOCK_MAX_CELLS = 6   # последний блок, который реш
 # свободной клетки заменяется самым дешёвым, и предел числа состояний в одном поиске
 POLISH_SHAPES = ((3, 3), (2, 4), (4, 2))
 POLISH_NODE_LIMIT = 300
+# дополнительная переоптимизация результата (deep_polish): формы прямоугольников; решения длиннее
+# LIGHT ходов получают один лёгкий проход, не длиннее HEAVY - ещё и проходы участками до 40 ходов
+# с оценкой по конфликтам в линиях (_box_path_lc)
+DEEP_POLISH_SHAPES = ((4, 4), (3, 5), (5, 3))     # не больше 16 клеток: _box_path отводит клетке 4 бита
+DEEP_POLISH_LIGHT_MOVES = 4000
+DEEP_POLISH_HEAVY_MOVES = 400
+EXACT_MAX_CELLS = 9     # поля не больше стольких клеток (3 x 3, 2 x 4) решаются полным перебором расположений
+# варианты сборки: веса добавки за сдвиг (прочих фишек, фишек линии) и порядок у квадратной области
+# (True - сначала столбец). На полях до PORTFOLIO_MAX_CELLS клеток собираются все варианты и берётся лучший
+# (5 x 5 - 8 x 8: на 5-6% меньше ходов, 10 x 10 - 20 x 20: F на 1% больше); на больших полях выигрыш
+# меньше 1% при многократном времени, там только первый вариант. Если решение не длиннее
+# DEEP_POLISH_HEAVY_MOVES ходов, deep_polish доводит PORTFOLIO_DEEP лучших вариантов и первый
+CONSTRUCT_VARIANTS = tuple((away, col_first)
+                           for away in ((AWAY_OTHER, AWAY_LINE), (3, 6), (5, 10), (4, 12), (6, 8), (3, 10))
+                           for col_first in (False, True))
+PORTFOLIO_MAX_CELLS = 400
+PORTFOLIO_DEEP = 2
+# на полях больше стольких клеток (по условию поле не больше 100 x 100) полная сборка не делается, если даже
+# по нижней оценке она не окупится: там первая же её линия, после которой это видно (construct, give_up),
+# собирается от минуты (200 x 200) до часов (1000 x 1000). На меньших полях сборка всё равно делается:
+# её начало бывает выгодным, даже когда вся сборка не окупается (дорогие ходы)
+SKIP_HOPELESS_MIN_CELLS = 100 * 100
+# вывод хода решения (main.py включает его на больших полях, где решение идёт долго): None - решатель
+# ничего не сообщает, иначе функция progress(text, stage), которую решатель вызывает в начале каждого этапа
+# (stage=True, text - название этапа) и по ходу этапа (stage=False, text - сколько сделано)
+progress = None
 GREEDY_BLOCK = 8    # сторона квадратов, по которым жадная установка ищет ближайшие выгодные фишки
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
@@ -62,12 +94,29 @@ RING_CW_STEP = (STEP_RIGHT, STEP_DOWN, STEP_DOWN, STEP_LEFT, STEP_LEFT, STEP_UP,
 OPPOSITE_STEP = (STEP_UP, STEP_DOWN, STEP_LEFT, STEP_RIGHT)
 
 
+def _report(text, stage=False):
+    """Сообщает о ходе решения, если вывод включён (progress)"""
+    if progress is not None:
+        progress(text, stage)
+
+
 class Board:
     """Поле с быстрыми операциями над списками Python. Все перемещения записываются в self.moves"""
+    # таблицы, которые зависят только от размеров поля и цен ходов (_build_tables), и для каких они
+    # (строк, столбцов, цены): последние построенные общие у всех Board с теми же размерами и ценами -
+    # на поле 1000 x 1000 их построение занимает 15 секунд
+    _tables_key = None
+    _tables = None
 
     def __init__(self, field, costs):
         self.rows, self.cols = field.shape
         self.size = field.size
+        key = (self.rows, self.cols, tuple(int(c) for c in costs))
+        if Board._tables_key == key:
+            self.__dict__.update(Board._tables)
+        else:
+            self._build_tables(costs)
+            Board._tables_key, Board._tables = key, dict(self.__dict__)
         self.cells = field.flatten().tolist()
         self.pos = [0] * self.size      # pos[k] - индекс клетки фишки k
         for idx, v in enumerate(self.cells):
@@ -77,6 +126,22 @@ class Board:
         self.locked = bytearray(self.size)  # 1 - клетку трогать нельзя (фишка уже собрана)
         self.moves = []                     # [фишка, направление]
         self.barrier = 0                    # ходы до этого номера не сокращаются (для отката попыток)
+        # наибольшая добавка к стоимости шага свободной клетки, который сдвигает другую фишку от её места
+        # (по номеру клетки, где эта фишка должна стоять; см. _away_penalty). 2 - только выбор из путей
+        # одной цены (цены в поиске - цена * COST_SCALE + 1)
+        self.away = [2] * self.size
+        # рабочие массивы для A*, чтобы не создавать их заново
+        self._stamp = 0
+        self._seen = [0] * self.size
+        self._g = [0] * self.size
+        self._par = [0] * self.size
+        self._jseen = [0] * (4*self.size)   # то же для совместного поиска (фишка, сторона свободной клетки)
+        self._jg = [0] * (4*self.size)
+        self._jpar = [0] * (4*self.size)
+        self._jact = [None] * (4*self.size)
+
+    def _build_tables(self, costs):
+        """Соседи клеток, цены ходов, оценки путей фишек и переходы свободной клетки вокруг фишки"""
         self.row_of = [i // self.cols for i in range(self.size)]
         self.col_of = [i % self.cols for i in range(self.size)]
         self.nbrs = []                      # соседи клетки: (индекс, вид шага)
@@ -98,10 +163,6 @@ class Board:
         route_cost = {d: c*COST_SCALE + 1 for d, c in cost_of.items()}
         self.route_cost = route_cost        # стоимость хода для поиска путей
         self.reward = ud.TILE_REWARD * COST_SCALE   # выигрыш за фишку в тех же единицах
-        # наибольшая добавка к стоимости шага свободной клетки, который сдвигает другую фишку от её места
-        # (по номеру клетки, где эта фишка должна стоять; см. _away_penalty). 2 - только выбор из путей
-        # одной цены (цены в поиске - цена * COST_SCALE + 1)
-        self.away = [2] * self.size
         # стоимость шага свободной клетки = стоимость хода фишки, которая едет ей навстречу
         self.blank_costs = tuple(route_cost[d] for d in TILE_DIR_FOR_BLANK_STEP)
         cu, cd, cl, cr = (route_cost[d] for d in (ud.UP_IVAL, ud.DOWN_IVAL, ud.LEFT_IVAL, ud.RIGHT_IVAL))
@@ -176,21 +237,11 @@ class Board:
                                   self._ring_step_keys[s1][s2][self.relocation_masks[s1][s2][0][2]])
                                  for s2 in range(4) if s2 != s1] for s1 in range(4)]
         # 8 клеток кольца вокруг каждой клетки (-1 - за краем поля)
-        self.ring_cells = []
-        for i in range(self.size):
-            r, c = self.row_of[i], self.col_of[i]
-            self.ring_cells.append(tuple((r+dr)*self.cols + c+dc if 0 <= r+dr < self.rows and 0 <= c+dc < self.cols else -1
-                                         for dr, dc in RING_OFFSETS))
-
-        # рабочие массивы для A*, чтобы не создавать их заново
-        self._stamp = 0
-        self._seen = [0] * self.size
-        self._g = [0] * self.size
-        self._par = [0] * self.size
-        self._jseen = [0] * (4*self.size)   # то же для совместного поиска (фишка, сторона свободной клетки)
-        self._jg = [0] * (4*self.size)
-        self._jpar = [0] * (4*self.size)
-        self._jact = [None] * (4*self.size)
+        r = np.repeat(np.arange(self.rows), self.cols)
+        c = np.tile(np.arange(self.cols), self.rows)
+        ring = [np.where((r+dr >= 0) & (r+dr < self.rows) & (c+dc >= 0) & (c+dc < self.cols),
+                         (r+dr)*self.cols + c+dc, -1).tolist() for dr, dc in RING_OFFSETS]
+        self.ring_cells = list(zip(*ring))
 
     # ---------------------------------------- базовые операции ----------------------------------------
     def step_blank(self, j):
@@ -692,20 +743,25 @@ class Board:
         self.locked[x] = 0
 
     def _snapshot(self):
-        """Запоминает состояние, чтобы попробовать вариант и откатить его"""
-        snap = (self.cells[:], self.pos[:], self.blank, bytes(self.locked), len(self.moves), self.barrier)
+        """Запоминает состояние, чтобы попробовать вариант и откатить его: закреплённые клетки, число ходов
+        и границу сокращения ходов. Ходы после снимка не сокращаются с ходами до него, поэтому _restore
+        возвращает поле, отменяя их с конца (копия всего поля на 1000 x 1000 стоила 20 мс на попытку)"""
+        snap = (bytes(self.locked), len(self.moves), self.barrier)
         self.barrier = len(self.moves)
         return snap
 
     def _restore(self, snap):
-        self.cells, self.pos, self.blank = snap[0], snap[1], snap[2]
-        self.locked = bytearray(snap[3])
-        del self.moves[snap[4]:]
-        self.barrier = snap[5]
+        cells, pos = self.cells, self.pos
+        for tile, _ in reversed(self.moves[snap[1]:]):  # фишка возвращается в клетку, где сейчас свободная
+            z, x = self.blank, pos[tile]
+            cells[z], pos[tile], cells[x], self.blank = tile, z, EMPTY, x
+        del self.moves[snap[1]:]
+        self.locked = bytearray(snap[0])
+        self.barrier = snap[2]
 
     def _cost_since(self, snap):
         """Стоимость ходов после снимка (в единицах поиска путей)"""
-        return sum(self.route_cost[d] for _, d in self.moves[snap[4]:])
+        return sum(self.route_cost[d] for _, d in self.moves[snap[1]:])
 
     def _wdist(self, a, b, step_costs):
         """Взвешенное манхэттенское расстояние от клетки a до клетки b"""
@@ -729,6 +785,7 @@ class Board:
         for i in range(self.size - 1):
             if self.cells[i] == i+1:
                 self.locked[i] = 1
+        in_place = self.locked.count(1)     # для вывода хода решения
         min_step = min(self.step_lb_v, self.step_lb_h)
         # кандидаты разложены по квадратам GREEDY_BLOCK x GREEDY_BLOCK поля: квадраты просматриваются по
         # возрастанию оценки подвода свободной клетки, пока она не превысит лучшую найденную оценку
@@ -775,12 +832,14 @@ class Board:
                 placed = True
             except RuntimeError:
                 placed = False
-            moved = {tile for tile, _ in self.moves[snap[4]:]}
+            moved = {tile for tile, _ in self.moves[snap[1]:]}
             if placed and spent - (0 if pay_travel else best_travel) < self.reward:
                 for tile in moved:    # закрепляем и те, что попали на место попутно
-                    if self.pos[tile] == tile-1:
+                    if self.pos[tile] == tile-1 and not self.locked[tile-1]:
                         self.locked[tile-1] = 1
-                self.barrier = snap[5]
+                        in_place += 1
+                self.barrier = snap[2]
+                _report(f'на местах {in_place}, ходов {len(self.moves)}')
             else:
                 self._restore(snap)
             for tile in moved:      # сдвинутые кандидаты - в квадраты, где они теперь стоят
@@ -878,51 +937,125 @@ def solve(field, costs):
             board.route_blank(end)
             variants.append(best_prefix(field, costs, board.moves))
         return max(variants, key=lambda m: ch.check_order(field, costs, m).target)
+    if field.size <= EXACT_MAX_CELLS:   # Дейкстра по всем расположениям: максимум F
+        board = Board(field, costs)
+        board.solve_final_block(0, 0)
+        return board.moves
 
     # варианты: полная сборка (лучший префикс), жадная установка выгодных фишек,
     # и жадная установка после лучшего префикса полной сборки. Жадная установка - либо сразу без учёта
     # подвода свободной клетки, либо сначала с учётом, потом без (дальние группы фишек - в конце).
     # С нуля она пропускается, если сборка уже дала больше, чем сумма выгод всех фишек по отдельности
     # (жадная установка получает не больше ~80% этой суммы), а после сборки - если та поставила все фишки
-    prefix = best_prefix(field, costs, polish(field, costs, construct(field, costs, give_up=True)))
+    count = len(CONSTRUCT_VARIANTS) if field.size <= PORTFOLIO_MAX_CELLS else 1
+    lower, gain = full_solve_bounds(field, costs)
+    if field.size > SKIP_HOPELESS_MIN_CELLS and lower >= gain:
+        count = 0
+        _report(f'Полная сборка пропущена (стоит от {lower:_}, даёт {gain:_})'.replace('_', ' '), True)
+    built = []  # (F, номер варианта, лучший префикс переоптимизированной сборки)
+    for away, col_first in CONSTRUCT_VARIANTS[:count]:
+        _report('Сборка поля по линиям' + (f' (вариант {len(built)+1} из {count})' if count > 1 else ''), True)
+        moves = construct(field, costs, True, away, col_first)
+        _report('Переоптимизация ходов сборки', True)
+        moves = best_prefix(field, costs, polish(field, costs, moves))
+        built.append((ch.check_order(field, costs, moves).target, len(built), moves))
+    ranked = sorted(built, key=lambda v: (-v[0], v[1]))
+    prefix = ranked[0][2] if ranked else []
     result = ch.check_order(field, costs, prefix)
     starts = []
-    if result.target < Board(field, costs).single_tiles_bound():
+    if not prefix or result.target < Board(field, costs).single_tiles_bound():
         starts.append([])
     if prefix and result.placed < field.size - 1:
         starts.append(prefix)
     variants = [prefix]
     for start in starts:
         for passes in ((True, False), (False,)):
+            _report(f'Жадная установка фишек (вариант {len(variants)} из {2*len(starts)})', True)
             board = Board(field, costs)
             board.apply_moves(start)
             for pay_travel in passes:
                 board.place_cheap_tiles(pay_travel)
             variants.append(best_prefix(field, costs, board.moves))
     best = max(variants, key=lambda m: ch.check_order(field, costs, m).target)
-    if best is prefix:
-        return prefix   # уже переоптимизирован
-    return best_prefix(field, costs, polish(field, costs, best))
+    if best is not prefix:  # префиксы сборки уже переоптимизированы
+        _report('Переоптимизация ходов', True)
+        candidates = [polish(field, costs, best)]
+    elif built and len(prefix) <= DEEP_POLISH_HEAVY_MOVES:
+        chosen = sorted({v[1] for v in ranked[:PORTFOLIO_DEEP]} | {0})
+        candidates = [built[k][2] for k in chosen]
+    else:
+        candidates = [prefix]
+    finals = []
+    for m in candidates:
+        _report('Глубокая переоптимизация ходов', True)
+        finals.append(best_prefix(field, costs, deep_polish(field, costs, m)))
+    return max(finals, key=lambda m: ch.check_order(field, costs, m).target)
 
 
-def construct(field, costs, give_up=False):
+def full_solve_bounds(field, costs):
+    """Нижняя оценка стоимости полной сборки - каждая фишка проходит хотя бы расстояние до своего места
+    (сумма манхэттенских расстояний с ценами ходов по направлениям), и сколько она даёт: 100 за каждую
+    фишку не на месте"""
+    rows, cols = field.shape
+    flat = field.ravel()
+    cells = np.flatnonzero(flat != EMPTY)
+    goals = flat[cells] - 1     # фишка k должна стоять в клетке k-1
+    dr, dc = goals // cols - cells // cols, goals % cols - cells % cols
+    cost_of = {d: int(costs[ud.intdir2costidx[d]]) for d in ud.intdir2costidx}
+    lower = (np.where(dr > 0, dr * cost_of[ud.DOWN_IVAL], -dr * cost_of[ud.UP_IVAL]).sum() +
+             np.where(dc > 0, dc * cost_of[ud.RIGHT_IVAL], -dc * cost_of[ud.LEFT_IVAL]).sum())
+    return int(lower), ud.TILE_REWARD * int(np.count_nonzero(goals != cells))
+
+
+def deep_polish(field, costs, moves):
+    """Переоптимизация в прямоугольниках до 4 x 4 (3 x 5, 5 x 3) участками до 24-40 ходов. Каждый поиск
+    дороже, чем в polish, поэтому чем короче решение, тем больше проходов и длиннее участки: на малых полях
+    решение укорачивается на 10-25%, на полях 20 x 20 и больше - на 0,5%. На коротких решениях поиски
+    длинные, и в них окупается более точная оценка (конфликты в линиях): малые поля решаются на 15-20%
+    быстрее. На длинных решениях поиски в основном короткие, там она только добавляет время"""
+    if len(moves) > DEEP_POLISH_LIGHT_MOVES:
+        return polish(field, costs, moves, DEEP_POLISH_SHAPES, 5000, 24)
+    heavy = len(moves) <= DEEP_POLISH_HEAVY_MOVES
+    # (предел состояний в поиске, длина участка, сколько раз повторять, пока проход что-то даёт)
+    levels = [(20000, 30, 3 if heavy else 2)] + ([(50000, 40, 2)] if heavy else [])
+    cost_of = {d: int(costs[ud.intdir2costidx[d]]) for d in ud.intdir2costidx}
+
+    def price(m):
+        return sum(cost_of[d] for _, d in m), len(m)
+
+    current = price(moves)
+    for node_limit, max_len, repeats in levels:
+        for _ in range(repeats):
+            shorter = polish(field, costs, moves, DEEP_POLISH_SHAPES, node_limit, max_len, conflicts=heavy)
+            if price(shorter) >= current:
+                break
+            moves, current = shorter, price(shorter)
+    return moves
+
+
+def construct(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), col_first=False):
     """Сборка поля N x M (N, M >= 2) без обрезки. Если ходы дешевле 100 / 21 (последний блок окупается целиком),
     для решаемого поля собираются все фишки, для нерешаемого - все, кроме одной.
     give_up=True: сборка бросается, как только видно, что она не окупится (на больших случайных полях
     фишки в начале сборки едут издалека и стоят больше 100). Прогноз: стоимость фишки растёт с размером
-    оставшейся области, коэффициент берётся из уже собранных линий."""
+    оставшейся области, коэффициент берётся из уже собранных линий.
+    away - веса добавки за сдвиг фишек (прочих и текущей линии), col_first - у квадратной области собирать
+    сначала столбец: другие веса и порядок дают другую сборку, из нескольких вариантов берётся лучший"""
+    away_other, away_line = away
     rows, cols = field.shape
     board = Board(field, costs)
     # все фишки области ещё предстоит поставить, поэтому сдвиг фишки от её места обходится
     # примерно в один будущий шаг «лесенкой»: из путей свободной клетки выбираются те, что сдвигают фишки к местам.
     # Фишки текущей линии ставятся вот-вот, их сдвиг важнее
     step = min(board.step_lb_v, board.step_lb_h)
-    board.away = [max(2, AWAY_OTHER * step)] * board.size
+    board.away = [max(2, away_other * step)] * board.size
     cost_of = board.move_cost
     spent, counted, work = 0, 0, 0     # стоимость сделанных ходов, сколько ходов учтено, объём собранных линий
     r0 = c0 = 0     # левый верхний угол ещё не собранной области
+    lines = rows + cols - 5     # столько линий собирается до последнего блока 2 x 3 или 3 x 2
     while True:
         h, w = rows-r0, cols-c0
+        _report(f'собрано линий {r0+c0} из {lines}, ходов {len(board.moves)}')
         if h*w <= FINAL_BLOCK_MAX_CELLS and h <= 3 and w <= 3:
             board.solve_final_block(r0, c0)
             break
@@ -934,16 +1067,17 @@ def construct(field, costs, give_up=False):
             # F в конце сборки при прогнозе стоимости остатка (все фишки на местах)
             best_case = ud.TILE_REWARD * (board.size - 1) - spent - GIVE_UP_OPTIMISM * spent / work * _line_work(h, w)
             if best_case < 0:
+                _report(f'не окупится, остановлена: собрано линий {r0+c0} из {lines}')
                 break   # дальше собирать нет смысла: лучший префикс возьмётся из уже сделанного
-        if h >= w:  # собираем верхний ряд (здесь h >= 3)
+        if h > w or h == w and not col_first:  # собираем верхний ряд (здесь h >= 3)
             for j in range(w):
-                board.away[r0*cols + c0+j] = max(2, AWAY_LINE * step)
+                board.away[r0*cols + c0+j] = max(2, away_line * step)
             board.solve_line(lambda i, j, r0=r0, c0=c0: (r0+i)*cols + c0+j, w)
             work += w * (h + w)
             r0 += 1
-        else:       # собираем левый столбец (здесь w >= 4)
+        else:       # собираем левый столбец (здесь w >= 3)
             for i in range(h):
-                board.away[(r0+i)*cols + c0] = max(2, AWAY_LINE * step)
+                board.away[(r0+i)*cols + c0] = max(2, away_line * step)
             board.solve_line(lambda i, j, r0=r0, c0=c0: (r0+j)*cols + c0+i, h)
             work += h * (h + w)
             c0 += 1
@@ -963,12 +1097,13 @@ def _line_work(h, w):
     return work
 
 
-def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIMIT):
+def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIMIT, max_len=None, conflicts=False):
     """Удешевляет последовательность перемещений, не меняя конечного расположения фишек.
     От каждого хода берётся самый длинный участок пути свободной клетки, который целиком лежит в прямоугольнике
     одной из форм shapes, и заменяется самым дешёвым путём между теми же расположениями фишек в этом
     прямоугольнике (A*, не больше node_limit состояний). Так сокращаются лишние обходы, которые получаются,
-    когда путь выбирается ради попутного сдвига фишек к их местам (около 2,5% ходов полной сборки)"""
+    когда путь выбирается ради попутного сдвига фишек к их местам (около 2,5% ходов полной сборки).
+    conflicts=True - поиск с оценкой по конфликтам в линиях (_box_path_lc)"""
     rows, cols = field.shape
     state = field.flatten().tolist()
     cost_of = {d: int(costs[ud.intdir2costidx[d]]) * COST_SCALE + 1 for d in ud.intdir2costidx}
@@ -981,7 +1116,8 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
     for _, d in moves:
         path.append(path[-1] - offset[d])
     fits = {(h, w) for a, b in shapes for h in range(1, a+1) for w in range(1, b+1)}
-    geometry = {}   # (h, w) -> соседи клеток прямоугольника (номер, цена шага) и их строки, столбцы
+    geometry = {}   # (h, w) -> соседи клеток прямоугольника с ценами шагов и таблица расстояний (_box_geometry)
+    search = _box_path_lc if conflicts else _box_path
     start_state = state[:]
     # окно [s, e] пути двигается вперёд; границы охватывающего прямоугольника - по очередям номеров клеток
     # пути с возрастающими (для минимума) и убывающими (для максимума) строками и столбцами
@@ -1014,7 +1150,7 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
             restart = False
         r0, r1 = path[lo_r[0]] // cols, path[hi_r[0]] // cols
         c0, c1 = path[lo_c[0]] % cols, path[hi_c[0]] % cols
-        while e + 1 < len(path):
+        while e + 1 < len(path) and (max_len is None or e - s < max_len):
             r, c = path[e+1] // cols, path[e+1] % cols
             nr0, nr1, nc0, nc1 = min(r0, r), max(r1, r), min(c0, c), max(c1, c)
             if (nr1-nr0+1, nc1-nc0+1) not in fits:
@@ -1026,7 +1162,8 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
             h, w = r1-r0+1, c1-c0+1
             geom = geometry.get((h, w))
             if geom is None:
-                geom = geometry[h, w] = _box_geometry(h, w, step_cost[-cols], step_cost[cols], step_cost[-1], step_cost[1])
+                geom = geometry[h, w] = _box_geometry(h, w, step_cost[-cols], step_cost[cols], step_cost[-1], step_cost[1],
+                                                      tile_costs)
             start = [state[(r0+q//w)*cols + c0 + q % w] for q in range(h*w)]
             local = start[:]
             bound = 0
@@ -1036,16 +1173,19 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
                 qb = (b//cols - r0)*w + b % cols - c0
                 local[qa], local[qb] = local[qb], EMPTY
                 bound += step_cost[b - a]
-            new = _box_path(geom, tuple(start), tuple(local), bound, tile_costs, node_limit)
-            if new is not None:
+            new = search(geom, start, local, bound, node_limit)
+            if isinstance(new, list):
                 path[s:e+1] = [(r0+q//w)*cols + c0 + q % w for q in new]
                 failed_end = -1
                 restart = True
                 continue    # участок стал дешевле - пробуем ещё раз с того же места
-            failed_end = e
+            if new is None:     # доказано, что дешевле нет (а не кончился предел поиска)
+                failed_end = e
         a, b = path[s], path[s+1]
         state[a], state[b] = state[b], EMPTY
         s += 1
+        if progress is not None and s % 4096 == 0:
+            _report(f'пройдено {100*s // len(path)}% ходов')
         for q in (lo_r, hi_r, lo_c, hi_c):
             if q[0] < s:
                 q.popleft()
@@ -1063,11 +1203,16 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
     return out
 
 
-def _box_geometry(h, w, cost_up, cost_down, cost_left, cost_right):
-    """Соседи клеток прямоугольника h x w (номер клетки q = строка * w + столбец) с ценой шага свободной
-    клетки к ним, и строки, столбцы клеток"""
+def _box_geometry(h, w, cost_up, cost_down, cost_left, cost_right, tile_costs):
+    """Прямоугольник h x w (номер клетки q = строка * w + столбец) для _box_path: соседи клеток с ценой шага
+    свободной клетки к ним, dist[g][q] - оценка стоимости пути фишки из клетки q в клетку g (взвешенное
+    расстояние), сдвиги 4 бит клеток в числе-расположении по строкам и по столбцам, цены конфликтов в линиях
+    (фишка уходит из строки и возвращается: ход вверх + ход вниз; из столбца: влево + вправо) и память
+    для конфликтов в линиях по содержимому линии"""
+    c_down, c_up, c_right, c_left = tile_costs
+    n = h*w
     adj = []
-    for q in range(h*w):
+    for q in range(n):
         r, c = divmod(q, w)
         nb = []
         if r > 0:
@@ -1079,50 +1224,201 @@ def _box_geometry(h, w, cost_up, cost_down, cost_left, cost_right):
         if c+1 < w:
             nb.append((q+1, cost_right))
         adj.append(nb)
-    return adj, [q // w for q in range(h*w)], [q % w for q in range(h*w)]
+    dist = []
+    for g in range(n):
+        gr, gc = divmod(g, w)
+        row = []
+        for q in range(n):
+            dr, dc = gr - q // w, gc - q % w
+            row.append((dr*c_down if dr > 0 else -dr*c_up) + (dc*c_right if dc > 0 else -dc*c_left))
+        dist.append(row)
+    shift = [4*(n-1-q) for q in range(n)]                       # по строкам: клетка 0 - старшие 4 бита
+    tshift = [4*(n-1-(q % w)*h - q // w) for q in range(n)]      # по столбцам (транспонированное)
+    return adj, dist, shift, tshift, h, w, c_up + c_down, c_left + c_right, {}
 
 
-def _box_path(geom, start, goal, bound, tile_costs, node_limit):
+def _line_conflicts(content, length, blank, own, goal_pos):
+    """Сколько фишек линии должны выйти из неё и вернуться: фишки, чьё место в этой же линии (own),
+    стоят в ней в порядке goal_pos; уйти должны все, кроме самой длинной возрастающей цепочки.
+    content - номера фишек линии по 4 бита, первая клетка - старшие"""
+    seq = []
+    for k in range(length-1, -1, -1):
+        v = (content >> 4*k) & 15
+        if v != blank and own(v):
+            seq.append(goal_pos(v))
+    tails = []  # самая длинная возрастающая подпоследовательность
+    for x in seq:
+        k = bisect.bisect_left(tails, x)
+        if k == len(tails):
+            tails.append(x)
+        else:
+            tails[k] = x
+    return len(seq) - len(tails)
+
+
+def _box_path(geom, start, goal, bound, node_limit):
     """Самый дешёвый путь свободной клетки в прямоугольнике от расположения start до goal, если он дешевле
-    bound (иначе или при превышении node_limit - None). A*, оценка - сумма взвешенных расстояний фишек
-    до их мест в goal. Путь - список номеров клеток, где по очереди стоит свободная клетка"""
-    adj, rr, cc = geom
-    c_down, c_up, c_right, c_left = tile_costs
+    bound: список номеров клеток, где по очереди стоит свободная клетка. None - такого пути нет,
+    False - поиск превысил node_limit. A*, оценка - сумма взвешенных расстояний фишек до их мест в goal.
+    Фишки перенумеровываются номерами своих клеток в goal, так что goal - это (0, 1, 2, ...).
+    Расположение хранится одним числом (клетка q - 4 бита, первая клетка - старшие), элемент кучи - тоже
+    одно число ((f * bound + h) * 16 + клетка свободной) * 16^n + расположение: числа сравниваются быстрее
+    кортежей (поиск быстрее на четверть), а порядок тот же, что у кортежей (f, h, g, клетка свободной,
+    расположение)"""
+    adj, dist, shift = geom[:3]
     goal_q = {v: q for q, v in enumerate(goal)}
-
-    def hc(v, q):
-        g = goal_q[v]
-        dr, dc = rr[g] - rr[q], cc[g] - cc[q]
-        return (dr*c_down if dr > 0 else -dr*c_up) + (dc*c_right if dc > 0 else -dc*c_left)
-
-    h0 = sum(hc(v, q) for q, v in enumerate(start) if v != EMPTY)
+    blank = goal_q[EMPTY]
+    start = [goal_q[v] for v in start]
+    h0 = sum(dist[v][q] for q, v in enumerate(start) if v != blank)
     if h0 >= bound:
         return None
-    best = {start: 0}
-    parent = {start: None}
-    heap = [(h0, h0, 0, start.index(EMPTY), start)]
-    while heap and node_limit > 0:
+    bits = 4*len(goal)
+    mask = (1 << bits) - 1
+    code = 0
+    for v in start:
+        code = code*16 + v
+    best = {code: 0}
+    parent = {code: None}   # расположение -> (предыдущее, клетка свободной в нём)
+    heap = [((h0*bound + h0)*16 + start.index(blank) << bits) | code]
+    while heap:
         node_limit -= 1
-        _, h, g, zq, st = heapq.heappop(heap)
+        if node_limit < 0:
+            return False
+        item = heapq.heappop(heap)
+        st = item & mask
+        rest = item >> bits
+        zq = rest & 15
+        f, h = divmod(rest >> 4, bound)
+        g = f - h
         if g > best[st]:
             continue
         if h == 0:  # все фишки на местах goal, значит и свободная клетка
-            path = []
-            while st is not None:
-                path.append(st.index(EMPTY))
-                st = parent[st]
+            path = [zq]
+            link = parent[st]
+            while link is not None:
+                st, z = link
+                path.append(z)
+                link = parent[st]
             return path[::-1]
+        sz = shift[zq]
         for jq, c in adj[zq]:
             ng = g + c
-            v = st[jq]
-            nh = h - hc(v, jq) + hc(v, zq)
-            if ng + nh >= bound:
+            sj = shift[jq]
+            v = (st >> sj) & 15
+            nh = h - dist[v][jq] + dist[v][zq]
+            nf = ng + nh
+            if nf >= bound:
                 continue
-            nt = list(st)
-            nt[zq], nt[jq] = v, EMPTY
-            nt = tuple(nt)
+            nt = st + ((v - blank) << sz) + ((blank - v) << sj)    # фишка v из jq в zq, свободная - в jq
             if ng < best.get(nt, bound):
                 best[nt] = ng
-                parent[nt] = st
-                heapq.heappush(heap, (ng + nh, nh, ng, jq, nt))
+                parent[nt] = (st, zq)
+                heapq.heappush(heap, ((nf*bound + nh)*16 + jq << bits) | nt)
+    return None
+
+
+def _box_path_lc(geom, start, goal, bound, node_limit):
+    """Самый дешёвый путь свободной клетки в прямоугольнике от расположения start до goal, если он дешевле
+    bound: список номеров клеток, где по очереди стоит свободная клетка. None - такого пути нет,
+    False - поиск превысил node_limit. Фишки перенумеровываются номерами своих клеток в goal,
+    так что goal - это (0, 1, 2, ...).
+    A*, оценка - сумма взвешенных расстояний фишек до их мест в goal плюс конфликты в линиях: если две фишки
+    стоят в строке, где их места, но в обратном порядке, одна из них должна выйти из строки и вернуться
+    (ход вверх и ход вниз), то же для столбцов. С конфликтами поиск раскрывает вдвое меньше состояний.
+    Расположение хранится числом по строкам и числом по столбцам (клетка - 4 бита): содержимое строки или
+    столбца - часть числа, конфликты в линии запоминаются по содержимому. Элемент кучи - тоже одно число
+    ((f * bound + h) * 16 + клетка свободной) * 16^2n + расположения: числа сравниваются быстрее кортежей"""
+    adj, dist, shift, tshift, h, w, vcost, hcost, memo = geom
+    n = h*w
+    goal_q = {v: q for q, v in enumerate(goal)}
+    blank = goal_q[EMPTY]
+    start = [goal_q[v] for v in start]
+    tables = memo.get(blank)
+    if tables is None:  # конфликты в строке r / столбце c по содержимому
+        tables = memo[blank] = ([{} for _ in range(h)], [{} for _ in range(w)])
+    row_memo, col_memo = tables
+    row_sh = [4*(n-(r+1)*w) for r in range(h)]  # строка r - биты row_sh[r] .. row_sh[r] + 4w числа по строкам
+    col_sh = [4*(n-(c+1)*h) for c in range(w)]
+    row_mask, col_mask = (1 << 4*w) - 1, (1 << 4*h) - 1
+    row_of, col_of = [q // w for q in range(n)], [q % w for q in range(n)]
+
+    def row_cost(r, content):
+        cost = row_memo[r][content] = vcost * _line_conflicts(content, w, blank, lambda v: v // w == r,
+                                                               lambda v: v % w)
+        return cost
+
+    def col_cost(c, content):
+        cost = col_memo[c][content] = hcost * _line_conflicts(content, h, blank, lambda v: v % w == c,
+                                                               lambda v: v // w)
+        return cost
+
+    code = tcode = 0
+    for q, v in enumerate(start):
+        code |= v << shift[q]
+        tcode |= v << tshift[q]
+    h0 = sum(dist[v][q] for q, v in enumerate(start) if v != blank)
+    h0 += sum(row_cost(r, (code >> row_sh[r]) & row_mask) for r in range(h))
+    h0 += sum(col_cost(c, (tcode >> col_sh[c]) & col_mask) for c in range(w))
+    if h0 >= bound:
+        return None
+    bits = 4*n
+    mask = (1 << bits) - 1
+    best = {code: 0}
+    parent = {code: None}   # расположение -> (предыдущее, клетка свободной в нём)
+    heap = [(((h0*bound + h0)*16 + start.index(blank) << bits | code) << bits) | tcode]
+    while heap:
+        node_limit -= 1
+        if node_limit < 0:
+            return False
+        item = heapq.heappop(heap)
+        tt = item & mask
+        rest = item >> bits
+        st = rest & mask
+        rest >>= bits
+        zq = rest & 15
+        f, hh = divmod(rest >> 4, bound)
+        g = f - hh
+        if g > best[st]:
+            continue
+        if hh == 0:  # все фишки на местах goal, значит и свободная клетка
+            path = [zq]
+            link = parent[st]
+            while link is not None:
+                st, z = link
+                path.append(z)
+                link = parent[st]
+            return path[::-1]
+        rz, cz = row_of[zq], col_of[zq]
+        sz, tz = shift[zq], tshift[zq]
+        for jq, c in adj[zq]:
+            ng = g + c
+            sj, tj = shift[jq], tshift[jq]
+            v = (st >> sj) & 15
+            nt = st + ((v - blank) << sz) + ((blank - v) << sj)     # фишка v из jq в zq, свободная - в jq
+            ntt = tt + ((v - blank) << tz) + ((blank - v) << tj)
+            nh = hh - dist[v][jq] + dist[v][zq]
+            # фишка v меняется местами со свободной клеткой, поэтому порядок фишек меняется только в одной
+            # линии: при ходе по вертикали - в строке, где место v (если v входит в неё или выходит из неё),
+            # по горизонтали - в таком же столбце
+            if row_of[jq] != rz:
+                r = row_of[v]
+                if r == rz or r == row_of[jq]:
+                    m, sh = row_memo[r], row_sh[r]
+                    x, y = (st >> sh) & row_mask, (nt >> sh) & row_mask
+                    a, b = m.get(x), m.get(y)
+                    nh += (row_cost(r, y) if b is None else b) - (row_cost(r, x) if a is None else a)
+            else:
+                r = col_of[v]
+                if r == cz or r == col_of[jq]:
+                    m, sh = col_memo[r], col_sh[r]
+                    x, y = (tt >> sh) & col_mask, (ntt >> sh) & col_mask
+                    a, b = m.get(x), m.get(y)
+                    nh += (col_cost(r, y) if b is None else b) - (col_cost(r, x) if a is None else a)
+            nf = ng + nh
+            if nf >= bound:
+                continue
+            if ng < best.get(nt, bound):
+                best[nt] = ng
+                parent[nt] = (st, zq)
+                heapq.heappush(heap, (((nf*bound + nh)*16 + jq << bits | nt) << bits) | ntt)
     return None
