@@ -31,6 +31,20 @@ class TestConstruct(unittest.TestCase):
                 want = rows*cols-1 if ch.is_solvable(field) else rows*cols-2
                 self.assertEqual(result.placed, want)
 
+    def test_variants(self):
+        """Все варианты сборки (веса добавки, сначала столбец у квадратной области) собирают поле так же полно"""
+        rng = random.Random(6)
+        for _ in range(40):
+            n = rng.randint(3, 7)
+            rows, cols = n, n + rng.choice([0, 0, 1])
+            field = random_field(rng, rows, cols)
+            costs = np.array([rng.randint(1, 4) for _ in range(4)])
+            want = rows*cols-1 if ch.is_solvable(field) else rows*cols-2
+            for away, col_first in sv.CONSTRUCT_VARIANTS:
+                with self.subTest(field=field.tolist(), costs=costs.tolist(), away=away, col_first=col_first):
+                    moves = sv.construct(field, costs, away=away, col_first=col_first)
+                    self.assertEqual(ch.check_order(field, costs, moves).placed, want)
+
     def test_narrow_boards(self):
         """Поля шириной или высотой 2: последние две фишки линии часто требуют перебора в окне"""
         rng = random.Random(2)

@@ -12,7 +12,10 @@
    с максимумом 100 * P - стоимость. Для нерешаемого поля так получается P = N*M - 2.
 3. Готовые ходы переоптимизируются (polish): каждый участок пути свободной клетки, лежащий в прямоугольнике
    до 3 x 3 (или 2 x 4), заменяется самым дешёвым путём между теми же расположениями фишек. Так убираются
-   лишние обходы, на которые идёт сборка ради попутных сдвигов, - около 2,5% ходов.
+   лишние обходы, на которые идёт сборка ради попутных сдвигов, - около 2,5% ходов. Готовый ответ ещё раз
+   переоптимизируется в прямоугольниках до 4 x 4 (deep_polish), на малых полях многократно.
+   На полях до 400 клеток сборка делается в 12 вариантах (веса добавки за сдвиг, порядок ряд/столбец),
+   берётся лучший. Поля до 9 клеток решаются перебором всех расположений.
 4. Из всей последовательности перемещений берётся префикс с наибольшей целевой функцией F.
    Если уже по первым линиям видно, что сборка не окупится (большие случайные поля), она бросается.
 5. Отдельно пробуется жадная установка только выгодных фишек (каждая дешевле 100), с нуля и после
@@ -51,6 +54,16 @@ DEEP_POLISH_SHAPES = ((4, 4), (3, 5), (5, 3))
 DEEP_POLISH_LIGHT_MOVES = 4000
 DEEP_POLISH_HEAVY_MOVES = 400
 EXACT_MAX_CELLS = 9     # поля не больше стольких клеток (3 x 3, 2 x 4) решаются полным перебором расположений
+# варианты сборки: веса добавки за сдвиг (прочих фишек, фишек линии) и порядок у квадратной области
+# (True - сначала столбец). На полях до PORTFOLIO_MAX_CELLS клеток собираются все варианты и берётся лучший
+# (5 x 5 - 8 x 8: на 5-6% меньше ходов, 10 x 10 - 20 x 20: F на 1% больше); на больших полях выигрыш
+# меньше 1% при многократном времени, там только первый вариант. Если решение не длиннее
+# DEEP_POLISH_HEAVY_MOVES ходов, deep_polish доводит PORTFOLIO_DEEP лучших вариантов и первый
+CONSTRUCT_VARIANTS = tuple((away, col_first)
+                           for away in ((AWAY_OTHER, AWAY_LINE), (3, 6), (5, 10), (4, 12), (6, 8), (3, 10))
+                           for col_first in (False, True))
+PORTFOLIO_MAX_CELLS = 400
+PORTFOLIO_DEEP = 2
 GREEDY_BLOCK = 8    # сторона квадратов, по которым жадная установка ищет ближайшие выгодные фишки
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
@@ -894,7 +907,13 @@ def solve(field, costs):
     # подвода свободной клетки, либо сначала с учётом, потом без (дальние группы фишек - в конце).
     # С нуля она пропускается, если сборка уже дала больше, чем сумма выгод всех фишек по отдельности
     # (жадная установка получает не больше ~80% этой суммы), а после сборки - если та поставила все фишки
-    prefix = best_prefix(field, costs, polish(field, costs, construct(field, costs, give_up=True)))
+    count = len(CONSTRUCT_VARIANTS) if field.size <= PORTFOLIO_MAX_CELLS else 1
+    built = []  # (F, номер варианта, лучший префикс переоптимизированной сборки)
+    for away, col_first in CONSTRUCT_VARIANTS[:count]:
+        moves = best_prefix(field, costs, polish(field, costs, construct(field, costs, True, away, col_first)))
+        built.append((ch.check_order(field, costs, moves).target, len(built), moves))
+    ranked = sorted(built, key=lambda v: (-v[0], v[1]))
+    prefix = ranked[0][2]
     result = ch.check_order(field, costs, prefix)
     starts = []
     if result.target < Board(field, costs).single_tiles_bound():
@@ -910,9 +929,15 @@ def solve(field, costs):
                 board.place_cheap_tiles(pay_travel)
             variants.append(best_prefix(field, costs, board.moves))
     best = max(variants, key=lambda m: ch.check_order(field, costs, m).target)
-    if best is not prefix:  # префикс сборки уже переоптимизирован
-        best = polish(field, costs, best)
-    return best_prefix(field, costs, deep_polish(field, costs, best))
+    if best is not prefix:  # префиксы сборки уже переоптимизированы
+        candidates = [polish(field, costs, best)]
+    elif len(prefix) <= DEEP_POLISH_HEAVY_MOVES:
+        chosen = sorted({v[1] for v in ranked[:PORTFOLIO_DEEP]} | {0})
+        candidates = [built[k][2] for k in chosen]
+    else:
+        candidates = [prefix]
+    finals = [best_prefix(field, costs, deep_polish(field, costs, m)) for m in candidates]
+    return max(finals, key=lambda m: ch.check_order(field, costs, m).target)
 
 
 def deep_polish(field, costs, moves):
@@ -939,19 +964,22 @@ def deep_polish(field, costs, moves):
     return moves
 
 
-def construct(field, costs, give_up=False):
+def construct(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), col_first=False):
     """Сборка поля N x M (N, M >= 2) без обрезки. Если ходы дешевле 100 / 21 (последний блок окупается целиком),
     для решаемого поля собираются все фишки, для нерешаемого - все, кроме одной.
     give_up=True: сборка бросается, как только видно, что она не окупится (на больших случайных полях
     фишки в начале сборки едут издалека и стоят больше 100). Прогноз: стоимость фишки растёт с размером
-    оставшейся области, коэффициент берётся из уже собранных линий."""
+    оставшейся области, коэффициент берётся из уже собранных линий.
+    away - веса добавки за сдвиг фишек (прочих и текущей линии), col_first - у квадратной области собирать
+    сначала столбец: другие веса и порядок дают другую сборку, из нескольких вариантов берётся лучший"""
+    away_other, away_line = away
     rows, cols = field.shape
     board = Board(field, costs)
     # все фишки области ещё предстоит поставить, поэтому сдвиг фишки от её места обходится
     # примерно в один будущий шаг «лесенкой»: из путей свободной клетки выбираются те, что сдвигают фишки к местам.
     # Фишки текущей линии ставятся вот-вот, их сдвиг важнее
     step = min(board.step_lb_v, board.step_lb_h)
-    board.away = [max(2, AWAY_OTHER * step)] * board.size
+    board.away = [max(2, away_other * step)] * board.size
     cost_of = board.move_cost
     spent, counted, work = 0, 0, 0     # стоимость сделанных ходов, сколько ходов учтено, объём собранных линий
     r0 = c0 = 0     # левый верхний угол ещё не собранной области
@@ -969,15 +997,15 @@ def construct(field, costs, give_up=False):
             best_case = ud.TILE_REWARD * (board.size - 1) - spent - GIVE_UP_OPTIMISM * spent / work * _line_work(h, w)
             if best_case < 0:
                 break   # дальше собирать нет смысла: лучший префикс возьмётся из уже сделанного
-        if h >= w:  # собираем верхний ряд (здесь h >= 3)
+        if h > w or h == w and not col_first:  # собираем верхний ряд (здесь h >= 3)
             for j in range(w):
-                board.away[r0*cols + c0+j] = max(2, AWAY_LINE * step)
+                board.away[r0*cols + c0+j] = max(2, away_line * step)
             board.solve_line(lambda i, j, r0=r0, c0=c0: (r0+i)*cols + c0+j, w)
             work += w * (h + w)
             r0 += 1
-        else:       # собираем левый столбец (здесь w >= 4)
+        else:       # собираем левый столбец (здесь w >= 3)
             for i in range(h):
-                board.away[(r0+i)*cols + c0] = max(2, AWAY_LINE * step)
+                board.away[(r0+i)*cols + c0] = max(2, away_line * step)
             board.solve_line(lambda i, j, r0=r0, c0=c0: (r0+j)*cols + c0+i, h)
             work += h * (h + w)
             c0 += 1
