@@ -1,5 +1,7 @@
 from enum import Enum
+from colorama import Fore
 
+DEFAULT_OUT_FNAME_SUFFIX = '_SOLVED.txt'
 
 # ключеные слова/знаки в исходном файле
 BLOCK_END = '/'  # конец блока
@@ -67,3 +69,12 @@ class parser_state(Enum):   # состояния конечного автома
 
 
 EMPTY_CELL_VALUE = -1   # значение пустой клетки в массиве поля
+
+PROGRESS_MIN_CELLS = 500   # на полях больше стольких клеток в консоль выводится ход решения
+PROGRESS_TTY_PERIOD = 2   # период вывода хода решения в терминал
+PROGRESS_FILE_PERIOD = 10  # период вывода в файл
+
+TIME_LOG_KW = Fore.GREEN + '[ ВРЕМЯ]'
+INFO_LOG_KW = '[ИНФОРМ]'
+WARN_LOG_KW = Fore.YELLOW + '[ПРЕДУП]'
+ERROR_LOG_KW = Fore.RED + '[ОШИБКА]'
