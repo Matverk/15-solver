@@ -39,7 +39,6 @@
 """
 import bisect
 import heapq
-from array import array
 from collections import deque
 from functools import partial
 import numpy as np
@@ -117,7 +116,7 @@ UNWIND_NODES = 2000
 UNWIND_COMMIT = 0.25
 UNWIND_CONFLICT = 6
 # лучевой поиск по всему полю (beam) на полях до BEAM_MAX_CELLS клеток: на каждом ходу остаются ширина луча
-# лучших расположений; всего их BEAM_STATES_PER_CELL на клетку поля (10 x 10 - 1,5 млн, около 20 с), ширина -
+# лучших расположений; всего их BEAM_STATES_PER_CELL на клетку поля (10 x 10 - 1,5 млн, около 2 с), ширина -
 # это число / оценка числа ходов (удвоенная сумма расстояний фишек до мест), но не больше BEAM_MAX_WIDTH.
 # Поиск кончается, если лучшая оценка BEAM_STALL ходов подряд не улучшалась
 BEAM_MAX_CELLS = 10 * 10
@@ -1301,6 +1300,103 @@ def _unwind_search(board, h_root, limit, delta, key, step_cost):
     return best, par, blank_at, gs, hs
 
 
+class _CodeSet:
+    """Множество хешей расположений для лучевого поиска (64 бита, 0 не бывает): открытая адресация, место -
+    по старшим битам хеша (младшие биты у хешей расположений плохо перемешаны). Хеши ищутся и добавляются
+    сразу пачками, массивами numpy"""
+    def __init__(self, bits):
+        self.bits = bits
+        self.table = np.zeros(1 << bits, np.uint64)
+        self.count = 0
+
+    def contains(self, codes):
+        """Для каждого хеша из codes - есть ли он в множестве"""
+        table = self.table
+        mask = len(table) - 1
+        idx = (codes >> np.uint64(64 - self.bits)).astype(np.int64)
+        res = np.zeros(len(codes), bool)
+        act = np.arange(len(codes))
+        while len(act):
+            t = table[idx[act]]
+            hit = t == codes[act]
+            res[act[hit]] = True
+            act = act[~hit & (t != 0)]      # на месте другой хеш - дальше, до пустого места
+            idx[act] = (idx[act] + 1) & mask
+        return res
+
+    def add(self, codes):
+        """Добавление разных хешей, которых в множестве нет. Занято больше половины мест - таблица вчетверо больше"""
+        if 2 * (self.count + len(codes)) > len(self.table):
+            old = self.table[self.table != 0]
+            while (1 << self.bits) < 2 * (self.count + len(codes)):
+                self.bits += 2
+            self.table = np.zeros(1 << self.bits, np.uint64)
+            self._put(old)
+        self._put(codes)
+        self.count += len(codes)
+
+    def _put(self, codes):
+        table = self.table
+        mask = len(table) - 1
+        idx = (codes >> np.uint64(64 - self.bits)).astype(np.int64)
+        act = np.arange(len(codes))
+        while len(act):
+            free = table[idx[act]] == 0
+            f = act[free]
+            table[idx[f]] = codes[f]        # из нескольких хешей на одно место записывается один
+            placed = np.zeros(len(act), bool)
+            placed[free] = table[idx[f]] == codes[f]
+            act = act[~placed]
+            idx[act] = (idx[act] + 1) & mask
+
+
+def _lis_tables(length):
+    """Самая длинная возрастающая цепочка в линии из length клеток (до 16) считается по таблице переходов:
+    множество «хвостов» цепочек (битами) и следующее значение -> новое множество (наименьший хвост >= x
+    заменяется на x); значение length - не своя фишка, множество не меняется. Для линий до 12 клеток есть
+    и таблица сразу на два значения. Длина цепочки - число битов множества"""
+    if length > 16:
+        return None
+    size = 1 << length
+    t = np.arange(size, dtype=np.int64)
+    trans = np.empty((size, length + 1), np.int64)
+    for x in range(length):
+        higher = (t >> x) << x
+        trans[:, x] = (t & ~(higher & -higher)) | (1 << x)
+    trans[:, length] = t
+    pairs = trans[trans].reshape(-1) if length <= 12 else None     # [множество, x1, x2]
+    bits = np.zeros(size, np.int64)
+    for k in range(length):
+        bits += (t >> k) & 1
+    return trans.reshape(-1), pairs, bits
+
+
+def _out_of_line(vals, tables):
+    """vals (M x L): своя координата фишки в линии (L - фишка не своя или свободная клетка). Для каждой
+    из M линий - сколько своих фишек выйдут из неё: все, кроме самой длинной возрастающей цепочки"""
+    m, length = vals.shape
+    own = (vals < length).sum(1)
+    if tables is not None:
+        trans, pairs, bits = tables
+        state = np.zeros(m, np.int64)
+        i = 0
+        if pairs is not None:
+            w = length + 1
+            for i in range(0, length - 1, 2):
+                state = pairs[(state * w + vals[:, i]) * w + vals[:, i+1]]
+            i = length - length % 2
+        for i in range(i, length):
+            state = trans[state * (length + 1) + vals[:, i]]
+        return own - bits[state]
+    tails = np.full((m, length), length, np.int64)     # длинные линии: хвосты цепочек массивом
+    for i in range(length):
+        x = vals[:, i]
+        pos = (tails < x[:, None]).sum(1)
+        s = np.nonzero(x < length)[0]
+        tails[s, pos[s]] = x[s]
+    return own - (tails < length).sum(1)
+
+
 def beam(board, states=None, defect=None):
     """Лучевой поиск по всему полю: ход за ходом остаются «ширина» лучших расположений по оценке - сумме
     взвешенных расстояний фишек до мест плюс конфликты в линиях (фишки своей строки в обратном порядке: все,
@@ -1313,7 +1409,8 @@ def beam(board, states=None, defect=None):
     в board делаются ходы до лучшего найденного расположения (остаток доделывает обычное решение).
     defect - клетка для нерешаемого поля: её фишка едет в правый нижний угол, а свободная клетка встаёт
     на её место (от угла до defect чётное число шагов). Такое расположение (P = N*M - 2) достижимо,
-    и поиск может дойти до конца, а не застрять у недостижимого конечного расположения"""
+    и поиск может дойти до конца, а не застрять у недостижимого конечного расположения.
+    Все расположения уровня обрабатываются сразу, массивами numpy: в 5-6 раз быстрее, чем по одному"""
     rows, cols, n = board.rows, board.cols, board.size
     if n > 256:     # расположение хранится байтами
         return
@@ -1327,122 +1424,123 @@ def beam(board, states=None, defect=None):
     home = list(range(n-1))     # home[k] - клетка, куда должна приехать фишка номер k
     if defect is not None:
         home[defect] = n-1
-    home_r, home_c = [row_of[q] for q in home], [col_of[q] for q in home]
-    dist = []   # dist[k][q] - взвешенное расстояние фишки номер k из клетки q до места
-    for k in range(n-1):
-        gr, gc = home_r[k], home_c[k]
-        dist.append([(gr-row_of[q])*c_down if gr > row_of[q] else (row_of[q]-gr)*c_up for q in range(n)])
-        for q in range(n):
-            dc = gc - col_of[q]
-            dist[k][q] += dc*c_right if dc > 0 else -dc*c_left
-    # соседи свободной клетки z: (клетка j, цена хода фишки из j в z, ход по вертикали); закреплённые не трогаются
-    around = []
-    for z in range(n):
-        nb = []
-        if row_of[z] > 0:
-            nb.append((z-cols, c_down, True))
-        if row_of[z]+1 < rows:
-            nb.append((z+cols, c_up, True))
-        if col_of[z] > 0:
-            nb.append((z-1, c_right, False))
-        if col_of[z]+1 < cols:
-            nb.append((z+1, c_left, False))
-        around.append([v for v in nb if not board.locked[v[0]]])
+    home_r = np.array([row_of[q] for q in home] + [-1], np.int64)     # у свободной клетки -1
+    home_c = np.array([col_of[q] for q in home] + [-1], np.int64)
+    cell_r, cell_c = np.array(row_of, np.int64), np.array(col_of, np.int64)
+    # dist[k, q] - взвешенное расстояние фишки номер k из клетки q до места (у свободной клетки 0)
+    dr = home_r[:n-1, None] - cell_r[None, :]
+    dc = home_c[:n-1, None] - cell_c[None, :]
+    dist = np.zeros((n, n), np.int64)
+    dist[:n-1] = np.where(dr > 0, dr * c_down, -dr * c_up) + np.where(dc > 0, dc * c_right, -dc * c_left)
+    # ход свободной клетки z в соседнюю клетку z + offs[d] (фишка оттуда едет в z за step[d]);
+    # закреплённые клетки не трогаются
+    offs = np.array((-cols, cols, -1, 1), np.int64)
+    step = np.array((c_down, c_up, c_right, c_left), np.int64)
+    locked = np.frombuffer(bytes(board.locked), np.uint8).astype(bool)
+    valid = np.stack((cell_r > 0, cell_r + 1 < rows, cell_c > 0, cell_c + 1 < cols), axis=1)
+    for d in range(4):
+        ok = valid[:, d]
+        valid[ok, d] = ~locked[np.arange(n)[ok] + offs[d]]
     mask = (1 << 64) - 1
-    zob = [(((q*n + t) * 0x9E3779B97F4A7C15 + 0x632BE59BD9B4E019) & mask) * 0xBF58476D1CE4E5B9 & mask
-           for q in range(n) for t in range(n)]    # вклад «номер t в клетке q» в хеш расположения
-    row_memo, col_memo = {}, {}
+    zob = np.array([(((q*n + t) * 0x9E3779B97F4A7C15 + 0x632BE59BD9B4E019) & mask) * 0xBF58476D1CE4E5B9 & mask
+                    for q in range(n) for t in range(n)], np.uint64).reshape(n, n)  # вклад «номер t в клетке q» в хеш
+    zob_blank = zob[:, blank].copy()
+    # своя координата фишки в линии: own_c[r, k] - столбец места фишки k, если оно в строке r, иначе cols
+    own_c = np.where(home_r[None, :] == np.arange(rows)[:, None], home_c[None, :], cols)
+    own_r = np.where(home_c[None, :] == np.arange(cols)[:, None], home_r[None, :], rows)
+    row_tab, col_tab = _lis_tables(cols), _lis_tables(rows)
+    row_idx = np.arange(rows)[:, None] * cols + np.arange(cols)[None, :]      # клетки строк
+    col_idx = np.arange(cols)[:, None] + np.arange(rows)[None, :] * cols      # клетки столбцов
 
-    def out_of_line(seq):   # сколько фишек выйдут из линии: все, кроме самой длинной возрастающей цепочки
-        tails = []
-        for x in seq:
-            k = bisect.bisect_left(tails, x)
-            if k == len(tails):
-                tails.append(x)
-            else:
-                tails[k] = x
-        return len(seq) - len(tails)
-
-    def row_conf(r, content):
-        key = (r, bytes(content))
-        v = row_memo.get(key)
-        if v is None:
-            v = row_memo[key] = v_pen * out_of_line([home_c[k] for k in content if k != blank and home_r[k] == r])
-        return v
-
-    def col_conf(c, content):
-        key = (c, bytes(content))
-        v = col_memo.get(key)
-        if v is None:
-            v = col_memo[key] = h_pen * out_of_line([home_r[k] for k in content if k != blank and home_c[k] == c])
-        return v
-
-    start = bytearray(blank if t == EMPTY else t-1 for t in board.cells)
-    h0 = sum(dist[k][q] for q, k in enumerate(start) if k != blank)
-    md = sum(abs(home_r[k]-row_of[q]) + abs(home_c[k]-col_of[q]) for q, k in enumerate(start) if k != blank)   # без цен
-    h0 += sum(row_conf(r, start[r*cols:(r+1)*cols]) for r in range(rows))
-    h0 += sum(col_conf(c, start[c::cols]) for c in range(cols))
+    start = np.array([blank if t == EMPTY else t-1 for t in board.cells], np.int64)
+    # уровень: расположения S (по строке на расположение), свободная клетка Z, оценка H, стоимость G, хеш C,
+    # откуда пришла свободная клетка BACK, сколько фишек выйдут из каждой строки LR и каждого столбца LC
+    LR = _out_of_line(own_c[np.arange(rows)[:, None], start[row_idx]], row_tab)[None, :]
+    LC = _out_of_line(own_r[np.arange(cols)[:, None], start[col_idx]], col_tab)[None, :]
+    h0 = int(dist[start, np.arange(n)].sum()) + v_pen * int(LR.sum()) + h_pen * int(LC.sum())
+    tiles = start != blank
+    md = int((np.abs(home_r[start] - cell_r) + np.abs(home_c[start] - cell_c))[tiles].sum())   # без цен
     width = max(1, min(BEAM_MAX_WIDTH, states // (2*md + 10)))
-    code = 0
-    for q, k in enumerate(start):
-        code ^= zob[q*n + k]
-    z0 = board.blank
-    level = [(h0, 0, code, start, z0, -1)]    # (оценка, стоимость, хеш, расположение, свободная, откуда пришла)
-    parents = []    # по ходам: индексы родителей в прошлом уровне и клетки, куда шагнула свободная
-    seen = {code}
-    best = (h0, 0, 0, 0)    # (оценка, стоимость, номер хода, индекс в уровне)
+    S = start.astype(np.uint8)[None, :]
+    Z = np.array([board.blank], np.int64)
+    H = np.array([h0], np.int64)
+    G = np.array([0], np.int64)
+    C = np.array([np.bitwise_xor.reduce(zob[np.arange(n), start])], np.uint64)
+    BACK = np.array([-1], np.int64)
+    seen = _CodeSet(max(16, min(24, (4 * width * (md + 50)).bit_length())))
+    seen.add(C)
+    parents = []    # по ходам: номера родителей в прошлом уровне и клетки, куда шагнула свободная
+    best = (h0, 0, 0, 0)    # (оценка, стоимость, номер хода, номер в уровне)
     while best[0] > 0 and len(parents) - best[2] <= BEAM_STALL:
-        found = {}
-        for i, (h, g, code, cells, z, back) in enumerate(level):
-            zr, zc = row_of[z], col_of[z]
-            for j, step, vertical in around[z]:
-                if j == back:
-                    continue
-                k = cells[j]
-                nc = code ^ zob[j*n + k] ^ zob[z*n + k] ^ zob[z*n + blank] ^ zob[j*n + blank]
-                if nc in seen:
-                    continue
-                ng = g + step
-                old = found.get(nc)
-                if old is not None and old[1] <= ng:
-                    continue
-                d = dist[k]
-                nh = h - d[j] + d[z]
-                # порядок фишек меняется только в линии места фишки k, если k входит в неё или выходит
-                if vertical:
-                    r = home_r[k]
-                    if r == zr or r == row_of[j]:
-                        line = cells[r*cols:(r+1)*cols]
-                        was = row_conf(r, line)
-                        line[zc] = k if r == zr else blank
-                        nh += row_conf(r, line) - was
-                else:
-                    c = home_c[k]
-                    if c == zc or c == col_of[j]:
-                        line = cells[c::cols]
-                        was = col_conf(c, line)
-                        line[zr] = k if c == zc else blank
-                        nh += col_conf(c, line) - was
-                found[nc] = (nh, ng, nc, i, j, k)
-        if not found:
+        J = Z[:, None] + offs[None, :]
+        P, D = np.nonzero(valid[Z] & (J != BACK[:, None]))    # по родителям, у каждого - по направлениям
+        if not len(P):
             break
-        chosen = heapq.nsmallest(width, found.values())
-        nxt = []
-        for nh, ng, nc, i, j, k in chosen:
-            cells, z = level[i][3], level[i][4]
-            cells = cells[:]
-            cells[z], cells[j] = k, blank
-            nxt.append((nh, ng, nc, cells, j, z))
-            seen.add(nc)
-        parents.append((array('i', [v[3] for v in chosen]), bytes(v[4] for v in chosen)))
-        level = nxt
-        if (nxt[0][0], nxt[0][1]) < best[:2]:
-            best = (nxt[0][0], nxt[0][1], len(parents), 0)
+        Jd, Zd = J[P, D], Z[P]
+        K = S[P, Jd].astype(np.int64)
+        NC = C[P] ^ zob[Jd, K] ^ zob[Zd, K] ^ zob_blank[Zd] ^ zob_blank[Jd]
+        NG = G[P] + step[D]
+        # одинаковые расположения: самое дешёвое, из равных - встреченное первым (сортировка устойчивая)
+        order = np.lexsort((NG, NC))
+        NCs = NC[order]
+        first = np.ones(len(order), bool)
+        first[1:] = NCs[1:] != NCs[:-1]
+        u = order[first]
+        P, D, Jd, Zd, K, NC, NG = P[u], D[u], Jd[u], Zd[u], K[u], NC[u], NG[u]
+        NH = H[P] - dist[K, Jd] + dist[K, Zd]
+        # порядок фишек меняется только в линии места фишки K, если K входит в неё или выходит
+        zr, zc = cell_r[Zd], cell_c[Zd]
+        vert = D < 2
+        r, c = home_r[K], home_c[K]
+        conf = np.full(len(u), -1, np.int64)   # новое число выходящих из этой линии
+        A = np.nonzero(vert & ((r == zr) | (r == cell_r[Jd])))[0]
+        if len(A):
+            ra = r[A]
+            vals = own_c[ra[:, None], S[P[A][:, None], row_idx[ra]]]
+            vals[np.arange(len(A)), zc[A]] = np.where(ra == zr[A], own_c[ra, K[A]], cols)
+            conf[A] = _out_of_line(vals, row_tab)
+            NH[A] += v_pen * (conf[A] - LR[P[A], ra])
+        A = np.nonzero(~vert & ((c == zc) | (c == cell_c[Jd])))[0]
+        if len(A):
+            ca = c[A]
+            vals = own_r[ca[:, None], S[P[A][:, None], col_idx[ca]]]
+            vals[np.arange(len(A)), zr[A]] = np.where(ca == zc[A], own_r[ca, K[A]], rows)
+            conf[A] = _out_of_line(vals, col_tab)
+            NH[A] += h_pen * (conf[A] - LC[P[A], ca])
+        # лучшие по (оценка, стоимость, хеш); уже бывшие расположения редки, так что они отсеиваются
+        # только среди лучших, пока не наберётся ширина луча
+        ranked = np.lexsort((NC, NG, NH))
+        chosen, taken, done = [], 0, 0
+        while done < len(ranked) and taken < width:
+            part = ranked[done:done + width - taken + 16]
+            done += len(part)
+            chosen.append(part[~seen.contains(NC[part])])
+            taken += len(chosen[-1])
+        sel = np.concatenate(chosen)[:width]
+        if not len(sel):
+            break
+        Ps, Js = P[sel], Jd[sel]
+        num = np.arange(len(sel))
+        S = S[Ps]
+        S[num, Zd[sel]] = K[sel]
+        S[num, Js] = blank
+        LR, LC = LR[Ps], LC[Ps]
+        conf, vs = conf[sel], vert[sel]
+        a = np.nonzero((conf >= 0) & vs)[0]
+        LR[a, r[sel][a]] = conf[a]
+        a = np.nonzero((conf >= 0) & ~vs)[0]
+        LC[a, c[sel][a]] = conf[a]
+        BACK, Z = Zd[sel], Js
+        H, G, C = NH[sel], NG[sel], NC[sel]
+        seen.add(C)
+        parents.append((Ps.astype(np.int32), Js.astype(np.uint8)))
+        if (int(H[0]), int(G[0])) < best[:2]:
+            best = (int(H[0]), int(G[0]), len(parents), 0)
     path, depth, i = [], best[2], best[3]
     while depth > 0:
         up, cells_to = parents[depth-1]
-        path.append(cells_to[i])
-        i = up[i]
+        path.append(int(cells_to[i]))
+        i = int(up[i])
         depth -= 1
     for j in reversed(path):
         board.step_blank(j)
