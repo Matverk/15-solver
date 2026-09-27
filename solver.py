@@ -27,10 +27,14 @@
    как у поля, перемешанного ходами от собранного) ещё и распутывается (unwind): свободная клетка ведётся так,
    чтобы фишки шли к своим местам (у перемешанного поля - назад по следу перемешивания), остаток решается
    как обычно.
+7. Поле до 100 клеток ещё и решается лучевым поиском (beam): ход за ходом остаются тысячи лучших расположений
+   по оценке «расстояния фишек до мест + конфликты в линиях», так что ходы выбираются по всему полю сразу
+   (на 6 x 6 - 10 x 10 до 20% меньше ходов, чем у сборки по линиям); остаток тоже решается как обычно.
    В ответ идёт вариант с наибольшей F.
 """
 import bisect
 import heapq
+from array import array
 from collections import deque
 import numpy as np
 import defines as ud
@@ -98,6 +102,14 @@ UNWIND_ALWAYS_CELLS = 25 * 25
 UNWIND_NODES = 2000
 UNWIND_COMMIT = 0.25
 UNWIND_CONFLICT = 6
+# лучевой поиск по всему полю (beam) на полях до BEAM_MAX_CELLS клеток: на каждом ходу остаются ширина луча
+# лучших расположений; всего их BEAM_STATES_PER_CELL на клетку поля (10 x 10 - 1,5 млн, около 20 с), ширина -
+# это число / оценка числа ходов (удвоенная сумма расстояний фишек до мест), но не больше BEAM_MAX_WIDTH.
+# Поиск кончается, если лучшая оценка BEAM_STALL ходов подряд не улучшалась
+BEAM_MAX_CELLS = 10 * 10
+BEAM_STATES_PER_CELL = 15000
+BEAM_MAX_WIDTH = 20000
+BEAM_STALL = 40
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
 COST_SCALE = 10**6
@@ -962,15 +974,20 @@ def solve(field, costs):
         board.solve_final_block(0, 0)
         return board.moves
     best = _solve_general(field, costs)
+    # распутывание и лучевой поиск: начало решения, остаток - обычным решением, из ответов лучший
+    starts = []
     if field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field):
-        # распутывание, остаток - обычным решением, и из двух ответов лучший
-        _report('Распутывание поля', True)
+        starts.append(('Распутывание поля', unwind))
+    if field.size <= BEAM_MAX_CELLS:
+        starts.append(('Лучевой поиск', beam))
+    for title, method in starts:
+        _report(title, True)
         board = Board(field, costs)
-        unwind(board)
+        method(board)
         if board.moves:
             rest = np.array(board.cells).reshape(rows, cols)
             moves = board.moves + (_solve_general(rest, costs) if mean_shift(rest) > 0 else [])
-            _report('Переоптимизация ходов распутывания', True)
+            _report('Переоптимизация ходов', True)
             moves = best_prefix(field, costs, deep_polish(field, costs, polish(field, costs, moves)))
             if ch.check_order(field, costs, moves).target > ch.check_order(field, costs, best).target:
                 best = moves
@@ -1213,6 +1230,146 @@ def _unwind_search(board, h_root, limit, delta, key, step_cost):
         if path:
             cells[z], cells[root] = cells[root], EMPTY
     return best, par, blank_at, gs, hs
+
+
+def beam(board, states=None):
+    """Лучевой поиск по всему полю: ход за ходом остаются «ширина» лучших расположений по оценке - сумме
+    взвешенных расстояний фишек до мест плюс конфликты в линиях (фишки своей строки в обратном порядке: все,
+    кроме самой длинной упорядоченной цепочки, выйдут из строки и вернутся - ход вверх и ход вниз; то же
+    для столбцов). Из расположений с одной оценкой - более дешёвые. Уже бывшие расположения не повторяются.
+    В отличие от сборки по линиям, ходы выбираются по всему полю сразу, так что каждый ход старается двигать
+    к месту какую-нибудь фишку: на полях 6 x 6 - 10 x 10 ходов до 20% меньше. На больших полях свободная
+    клетка упирается в край, где все соседние фишки хотят от неё уйти, и поиск застревает в начале.
+    Кончается, когда все фишки на местах или лучшая оценка BEAM_STALL ходов подряд не улучшалась;
+    в board делаются ходы до лучшего найденного расположения (остаток доделывает обычное решение)"""
+    rows, cols, n = board.rows, board.cols, board.size
+    if n > 256:     # расположение хранится байтами
+        return
+    if states is None:
+        states = BEAM_STATES_PER_CELL * n
+    blank = n - 1   # в расположении фишка t - это номер t-1 (клетка её места), свободная клетка - n-1
+    rc = board.route_cost
+    c_up, c_down, c_left, c_right = (rc[d] for d in (ud.UP_IVAL, ud.DOWN_IVAL, ud.LEFT_IVAL, ud.RIGHT_IVAL))
+    v_pen, h_pen = c_up + c_down, c_left + c_right
+    row_of, col_of = board.row_of, board.col_of
+    dist = []   # dist[k][q] - взвешенное расстояние фишки номер k из клетки q до места
+    for k in range(n-1):
+        gr, gc = row_of[k], col_of[k]
+        dist.append([(gr-row_of[q])*c_down if gr > row_of[q] else (row_of[q]-gr)*c_up for q in range(n)])
+        for q in range(n):
+            dc = gc - col_of[q]
+            dist[k][q] += dc*c_right if dc > 0 else -dc*c_left
+    # соседи свободной клетки z: (клетка j, цена хода фишки из j в z, ход по вертикали); закреплённые не трогаются
+    around = []
+    for z in range(n):
+        nb = []
+        if row_of[z] > 0:
+            nb.append((z-cols, c_down, True))
+        if row_of[z]+1 < rows:
+            nb.append((z+cols, c_up, True))
+        if col_of[z] > 0:
+            nb.append((z-1, c_right, False))
+        if col_of[z]+1 < cols:
+            nb.append((z+1, c_left, False))
+        around.append([v for v in nb if not board.locked[v[0]]])
+    mask = (1 << 64) - 1
+    zob = [(((q*n + t) * 0x9E3779B97F4A7C15 + 0x632BE59BD9B4E019) & mask) * 0xBF58476D1CE4E5B9 & mask
+           for q in range(n) for t in range(n)]    # вклад «номер t в клетке q» в хеш расположения
+    row_memo, col_memo = {}, {}
+
+    def out_of_line(seq):   # сколько фишек выйдут из линии: все, кроме самой длинной возрастающей цепочки
+        tails = []
+        for x in seq:
+            k = bisect.bisect_left(tails, x)
+            if k == len(tails):
+                tails.append(x)
+            else:
+                tails[k] = x
+        return len(seq) - len(tails)
+
+    def row_conf(r, content):
+        key = (r, bytes(content))
+        v = row_memo.get(key)
+        if v is None:
+            v = row_memo[key] = v_pen * out_of_line([col_of[k] for k in content if k != blank and row_of[k] == r])
+        return v
+
+    def col_conf(c, content):
+        key = (c, bytes(content))
+        v = col_memo.get(key)
+        if v is None:
+            v = col_memo[key] = h_pen * out_of_line([row_of[k] for k in content if k != blank and col_of[k] == c])
+        return v
+
+    start = bytearray(blank if t == EMPTY else t-1 for t in board.cells)
+    h0 = sum(dist[k][q] for q, k in enumerate(start) if k != blank)
+    md = sum(abs(row_of[k]-row_of[q]) + abs(col_of[k]-col_of[q]) for q, k in enumerate(start) if k != blank)   # без цен
+    h0 += sum(row_conf(r, start[r*cols:(r+1)*cols]) for r in range(rows))
+    h0 += sum(col_conf(c, start[c::cols]) for c in range(cols))
+    width = max(1, min(BEAM_MAX_WIDTH, states // (2*md + 10)))
+    code = 0
+    for q, k in enumerate(start):
+        code ^= zob[q*n + k]
+    z0 = board.blank
+    level = [(h0, 0, code, start, z0, -1)]    # (оценка, стоимость, хеш, расположение, свободная, откуда пришла)
+    parents = []    # по ходам: индексы родителей в прошлом уровне и клетки, куда шагнула свободная
+    seen = {code}
+    best = (h0, 0, 0, 0)    # (оценка, стоимость, номер хода, индекс в уровне)
+    while best[0] > 0 and len(parents) - best[2] <= BEAM_STALL:
+        found = {}
+        for i, (h, g, code, cells, z, back) in enumerate(level):
+            zr, zc = row_of[z], col_of[z]
+            for j, step, vertical in around[z]:
+                if j == back:
+                    continue
+                k = cells[j]
+                nc = code ^ zob[j*n + k] ^ zob[z*n + k] ^ zob[z*n + blank] ^ zob[j*n + blank]
+                if nc in seen:
+                    continue
+                ng = g + step
+                old = found.get(nc)
+                if old is not None and old[1] <= ng:
+                    continue
+                d = dist[k]
+                nh = h - d[j] + d[z]
+                # порядок фишек меняется только в линии места фишки k, если k входит в неё или выходит
+                if vertical:
+                    r = row_of[k]
+                    if r == zr or r == row_of[j]:
+                        line = cells[r*cols:(r+1)*cols]
+                        was = row_conf(r, line)
+                        line[zc] = k if r == zr else blank
+                        nh += row_conf(r, line) - was
+                else:
+                    c = col_of[k]
+                    if c == zc or c == col_of[j]:
+                        line = cells[c::cols]
+                        was = col_conf(c, line)
+                        line[zr] = k if c == zc else blank
+                        nh += col_conf(c, line) - was
+                found[nc] = (nh, ng, nc, i, j, k)
+        if not found:
+            break
+        chosen = heapq.nsmallest(width, found.values())
+        nxt = []
+        for nh, ng, nc, i, j, k in chosen:
+            cells, z = level[i][3], level[i][4]
+            cells = cells[:]
+            cells[z], cells[j] = k, blank
+            nxt.append((nh, ng, nc, cells, j, z))
+            seen.add(nc)
+        parents.append((array('i', [v[3] for v in chosen]), bytes(v[4] for v in chosen)))
+        level = nxt
+        if (nxt[0][0], nxt[0][1]) < best[:2]:
+            best = (nxt[0][0], nxt[0][1], len(parents), 0)
+    path, depth, i = [], best[2], best[3]
+    while depth > 0:
+        up, cells_to = parents[depth-1]
+        path.append(cells_to[i])
+        i = up[i]
+        depth -= 1
+    for j in reversed(path):
+        board.step_blank(j)
 
 
 def deep_polish(field, costs, moves, conflicts=True):

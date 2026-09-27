@@ -303,6 +303,34 @@ class TestUnwind(unittest.TestCase):
         self.assertTrue(sv.nearly_solved(scrambled_field(rng, 5, 5, 40)))
 
 
+class TestBeam(unittest.TestCase):
+    def test_solves_6x6(self):
+        """Лучевой поиск сам собирает случайное поле 6 x 6, и ходов у него на треть меньше, чем у сборки
+        по линиям с переоптимизацией"""
+        field = random_field(random.Random(2), 6, 6)
+        costs = np.array([1, 1, 1, 1])
+        board = sv.Board(field, costs)
+        sv.beam(board, 100_000)
+        self.assertEqual(ch.check_order(field, costs, board.moves).placed, 35)
+        built = sv.polish(field, costs, sv.construct(field, costs))
+        self.assertLess(len(board.moves), 0.75 * len(built))
+
+    def test_small_boards(self):
+        """Малые поля, нерешаемые тоже, с разными ценами (и нулевыми): поиск кончается, ходы корректны,
+        и после него сборка ставит на места все фишки (у нерешаемого поля - все, кроме одной)"""
+        rng = random.Random(21)
+        for _ in range(12):
+            rows, cols = rng.randint(2, 5), rng.randint(3, 6)
+            field = random_field(rng, rows, cols)
+            costs = np.array([rng.choice([0, 1, 2, 4]) for _ in range(4)])
+            with self.subTest(field=field.tolist(), costs=costs.tolist()):
+                board = sv.Board(field, costs)
+                sv.beam(board, 50_000)
+                moves = board.moves + sv.construct(np.array(board.cells).reshape(rows, cols), costs)
+                want = rows*cols-1 if ch.is_solvable(field) else rows*cols-2
+                self.assertEqual(ch.check_order(field, costs, moves).placed, want)
+
+
 class TestProgress(unittest.TestCase):
     def test_solver_reports(self):
         """Решатель сообщает об этапах и ходе сборки. На поле больше 100 x 100, где полная сборка заведомо
