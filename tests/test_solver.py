@@ -86,8 +86,36 @@ class TestPolish(unittest.TestCase):
                 saved += before.cost - after.cost
         self.assertGreater(saved, 0)
 
+    def test_deep_polish(self):
+        """Глубокая переоптимизация тоже не меняет конечное поле и не повышает стоимость, а на 4 x 4 заметно
+        укорачивает сборку"""
+        rng = random.Random(11)
+        before_total = after_total = 0
+        for _ in range(6):
+            rows, cols = rng.choice([(4, 4), (3, 5), (3, 4)])
+            field = random_field(rng, rows, cols)
+            costs = np.array([rng.choice([0, 1, 1, 2, 7]) for _ in range(4)])
+            moves = sv.polish(field, costs, sv.construct(field, costs))
+            with self.subTest(field=field.tolist(), costs=costs.tolist()):
+                before = ch.check_order(field, costs, moves)
+                after = ch.check_order(field, costs, sv.deep_polish(field, costs, moves))
+                self.assertTrue(np.array_equal(before.final_field, after.final_field))
+                self.assertLessEqual(after.cost, before.cost)
+                before_total += before.cost
+                after_total += after.cost
+        self.assertLess(after_total, 0.9 * before_total)
+
 
 class TestSolve(unittest.TestCase):
+    def test_hardest_3x3(self):
+        """Поля до 9 клеток решаются перебором: самые трудные расположения 3 x 3 - за оптимальный 31 ход"""
+        costs = np.array([1, 1, 1, 1])
+        for rows in ([[8, 6, 7], [2, 5, 4], [3, E, 1]], [[6, 4, 7], [8, 5, E], [3, 2, 1]]):
+            field = np.array(rows)
+            moves = sv.solve(field, costs)
+            self.assertEqual(len(moves), 31)
+            self.assertEqual(ch.check_order(field, costs, moves).target, 800 - 31)
+
     def test_not_worse_than_full_or_nothing(self):
         """Обрезка до лучшего префикса не хуже ни полной сборки, ни пустого ORDER"""
         rng = random.Random(3)

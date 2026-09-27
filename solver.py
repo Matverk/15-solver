@@ -45,6 +45,12 @@ FINAL_BLOCK_MAX_CELLS = 6   # последний блок, который реш
 # свободной клетки заменяется самым дешёвым, и предел числа состояний в одном поиске
 POLISH_SHAPES = ((3, 3), (2, 4), (4, 2))
 POLISH_NODE_LIMIT = 300
+# дополнительная переоптимизация результата (deep_polish): формы прямоугольников; решения длиннее
+# LIGHT ходов получают один лёгкий проход, не длиннее HEAVY - ещё и проходы участками до 40 ходов
+DEEP_POLISH_SHAPES = ((4, 4), (3, 5), (5, 3))
+DEEP_POLISH_LIGHT_MOVES = 4000
+DEEP_POLISH_HEAVY_MOVES = 400
+EXACT_MAX_CELLS = 9     # поля не больше стольких клеток (3 x 3, 2 x 4) решаются полным перебором расположений
 GREEDY_BLOCK = 8    # сторона квадратов, по которым жадная установка ищет ближайшие выгодные фишки
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
@@ -878,6 +884,10 @@ def solve(field, costs):
             board.route_blank(end)
             variants.append(best_prefix(field, costs, board.moves))
         return max(variants, key=lambda m: ch.check_order(field, costs, m).target)
+    if field.size <= EXACT_MAX_CELLS:   # Дейкстра по всем расположениям: максимум F
+        board = Board(field, costs)
+        board.solve_final_block(0, 0)
+        return board.moves
 
     # варианты: полная сборка (лучший префикс), жадная установка выгодных фишек,
     # и жадная установка после лучшего префикса полной сборки. Жадная установка - либо сразу без учёта
@@ -900,9 +910,33 @@ def solve(field, costs):
                 board.place_cheap_tiles(pay_travel)
             variants.append(best_prefix(field, costs, board.moves))
     best = max(variants, key=lambda m: ch.check_order(field, costs, m).target)
-    if best is prefix:
-        return prefix   # уже переоптимизирован
-    return best_prefix(field, costs, polish(field, costs, best))
+    if best is not prefix:  # префикс сборки уже переоптимизирован
+        best = polish(field, costs, best)
+    return best_prefix(field, costs, deep_polish(field, costs, best))
+
+
+def deep_polish(field, costs, moves):
+    """Переоптимизация в прямоугольниках до 4 x 4 (3 x 5, 5 x 3) участками до 24-40 ходов. Каждый поиск
+    дороже, чем в polish, поэтому чем короче решение, тем больше проходов и длиннее участки: на малых полях
+    решение укорачивается на 10-25%, на полях 20 x 20 и больше - на 0,5%"""
+    if len(moves) > DEEP_POLISH_LIGHT_MOVES:
+        return polish(field, costs, moves, DEEP_POLISH_SHAPES, 5000, 24)
+    heavy = len(moves) <= DEEP_POLISH_HEAVY_MOVES
+    # (предел состояний в поиске, длина участка, сколько раз повторять, пока проход что-то даёт)
+    levels = [(20000, 30, 3 if heavy else 2)] + ([(50000, 40, 2)] if heavy else [])
+    cost_of = {d: int(costs[ud.intdir2costidx[d]]) for d in ud.intdir2costidx}
+
+    def price(m):
+        return sum(cost_of[d] for _, d in m), len(m)
+
+    current = price(moves)
+    for node_limit, max_len, repeats in levels:
+        for _ in range(repeats):
+            shorter = polish(field, costs, moves, DEEP_POLISH_SHAPES, node_limit, max_len)
+            if price(shorter) >= current:
+                break
+            moves, current = shorter, price(shorter)
+    return moves
 
 
 def construct(field, costs, give_up=False):
@@ -963,7 +997,7 @@ def _line_work(h, w):
     return work
 
 
-def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIMIT):
+def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIMIT, max_len=None):
     """Удешевляет последовательность перемещений, не меняя конечного расположения фишек.
     От каждого хода берётся самый длинный участок пути свободной клетки, который целиком лежит в прямоугольнике
     одной из форм shapes, и заменяется самым дешёвым путём между теми же расположениями фишек в этом
@@ -981,7 +1015,7 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
     for _, d in moves:
         path.append(path[-1] - offset[d])
     fits = {(h, w) for a, b in shapes for h in range(1, a+1) for w in range(1, b+1)}
-    geometry = {}   # (h, w) -> соседи клеток прямоугольника (номер, цена шага) и их строки, столбцы
+    geometry = {}   # (h, w) -> соседи клеток прямоугольника с ценами шагов и таблица расстояний (_box_geometry)
     start_state = state[:]
     # окно [s, e] пути двигается вперёд; границы охватывающего прямоугольника - по очередям номеров клеток
     # пути с возрастающими (для минимума) и убывающими (для максимума) строками и столбцами
@@ -1014,7 +1048,7 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
             restart = False
         r0, r1 = path[lo_r[0]] // cols, path[hi_r[0]] // cols
         c0, c1 = path[lo_c[0]] % cols, path[hi_c[0]] % cols
-        while e + 1 < len(path):
+        while e + 1 < len(path) and (max_len is None or e - s < max_len):
             r, c = path[e+1] // cols, path[e+1] % cols
             nr0, nr1, nc0, nc1 = min(r0, r), max(r1, r), min(c0, c), max(c1, c)
             if (nr1-nr0+1, nc1-nc0+1) not in fits:
@@ -1026,7 +1060,8 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
             h, w = r1-r0+1, c1-c0+1
             geom = geometry.get((h, w))
             if geom is None:
-                geom = geometry[h, w] = _box_geometry(h, w, step_cost[-cols], step_cost[cols], step_cost[-1], step_cost[1])
+                geom = geometry[h, w] = _box_geometry(h, w, step_cost[-cols], step_cost[cols], step_cost[-1], step_cost[1],
+                                                      tile_costs)
             start = [state[(r0+q//w)*cols + c0 + q % w] for q in range(h*w)]
             local = start[:]
             bound = 0
@@ -1036,13 +1071,14 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
                 qb = (b//cols - r0)*w + b % cols - c0
                 local[qa], local[qb] = local[qb], EMPTY
                 bound += step_cost[b - a]
-            new = _box_path(geom, tuple(start), tuple(local), bound, tile_costs, node_limit)
-            if new is not None:
+            new = _box_path(geom, start, local, bound, node_limit)
+            if isinstance(new, list):
                 path[s:e+1] = [(r0+q//w)*cols + c0 + q % w for q in new]
                 failed_end = -1
                 restart = True
                 continue    # участок стал дешевле - пробуем ещё раз с того же места
-            failed_end = e
+            if new is None:     # доказано, что дешевле нет (а не кончился предел поиска)
+                failed_end = e
         a, b = path[s], path[s+1]
         state[a], state[b] = state[b], EMPTY
         s += 1
@@ -1063,9 +1099,10 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
     return out
 
 
-def _box_geometry(h, w, cost_up, cost_down, cost_left, cost_right):
-    """Соседи клеток прямоугольника h x w (номер клетки q = строка * w + столбец) с ценой шага свободной
-    клетки к ним, и строки, столбцы клеток"""
+def _box_geometry(h, w, cost_up, cost_down, cost_left, cost_right, tile_costs):
+    """Прямоугольник h x w (номер клетки q = строка * w + столбец): соседи клеток с ценой шага свободной
+    клетки к ним и dist[g][q] - оценка стоимости пути фишки из клетки q в клетку g (взвешенное расстояние)"""
+    c_down, c_up, c_right, c_left = tile_costs
     adj = []
     for q in range(h*w):
         r, c = divmod(q, w)
@@ -1079,47 +1116,53 @@ def _box_geometry(h, w, cost_up, cost_down, cost_left, cost_right):
         if c+1 < w:
             nb.append((q+1, cost_right))
         adj.append(nb)
-    return adj, [q // w for q in range(h*w)], [q % w for q in range(h*w)]
+    dist = []
+    for g in range(h*w):
+        gr, gc = divmod(g, w)
+        row = []
+        for q in range(h*w):
+            dr, dc = gr - q // w, gc - q % w
+            row.append((dr*c_down if dr > 0 else -dr*c_up) + (dc*c_right if dc > 0 else -dc*c_left))
+        dist.append(row)
+    return adj, dist
 
 
-def _box_path(geom, start, goal, bound, tile_costs, node_limit):
+def _box_path(geom, start, goal, bound, node_limit):
     """Самый дешёвый путь свободной клетки в прямоугольнике от расположения start до goal, если он дешевле
-    bound (иначе или при превышении node_limit - None). A*, оценка - сумма взвешенных расстояний фишек
-    до их мест в goal. Путь - список номеров клеток, где по очереди стоит свободная клетка"""
-    adj, rr, cc = geom
-    c_down, c_up, c_right, c_left = tile_costs
+    bound: список номеров клеток, где по очереди стоит свободная клетка. None - такого пути нет,
+    False - поиск превысил node_limit. A*, оценка - сумма взвешенных расстояний фишек до их мест в goal.
+    Фишки перенумеровываются номерами своих клеток в goal, так что goal - это (0, 1, 2, ...)"""
+    adj, dist = geom
     goal_q = {v: q for q, v in enumerate(goal)}
-
-    def hc(v, q):
-        g = goal_q[v]
-        dr, dc = rr[g] - rr[q], cc[g] - cc[q]
-        return (dr*c_down if dr > 0 else -dr*c_up) + (dc*c_right if dc > 0 else -dc*c_left)
-
-    h0 = sum(hc(v, q) for q, v in enumerate(start) if v != EMPTY)
+    blank = goal_q[EMPTY]
+    start = tuple(goal_q[v] for v in start)
+    h0 = sum(dist[v][q] for q, v in enumerate(start) if v != blank)
     if h0 >= bound:
         return None
     best = {start: 0}
     parent = {start: None}
-    heap = [(h0, h0, 0, start.index(EMPTY), start)]
-    while heap and node_limit > 0:
+    heap = [(h0, h0, 0, start.index(blank), start)]
+    while heap:
         node_limit -= 1
+        if node_limit < 0:
+            return False
         _, h, g, zq, st = heapq.heappop(heap)
         if g > best[st]:
             continue
         if h == 0:  # все фишки на местах goal, значит и свободная клетка
             path = []
             while st is not None:
-                path.append(st.index(EMPTY))
+                path.append(st.index(blank))
                 st = parent[st]
             return path[::-1]
         for jq, c in adj[zq]:
             ng = g + c
             v = st[jq]
-            nh = h - hc(v, jq) + hc(v, zq)
+            nh = h - dist[v][jq] + dist[v][zq]
             if ng + nh >= bound:
                 continue
             nt = list(st)
-            nt[zq], nt[jq] = v, EMPTY
+            nt[zq], nt[jq] = v, blank
             nt = tuple(nt)
             if ng < best.get(nt, bound):
                 best[nt] = ng
