@@ -30,11 +30,13 @@
 7. Поле до 100 клеток ещё и решается лучевым поиском (beam): ход за ходом остаются тысячи лучших расположений
    по оценке «расстояния фишек до мест + конфликты в линиях», так что ходы выбираются по всему полю сразу
    (на 6 x 6 - 10 x 10 до 20% меньше ходов, чем у сборки по линиям); остаток тоже решается как обычно.
-   Решаемое поле от 36 клеток ищется ещё и втрое более широким лучом.
+   Решаемое поле от 36 клеток ищется ещё и втрое более широким лучом и очень широким (15 млн расположений,
+   на 10 x 10 вдесятеро больше обычного).
    Нерешаемое поле поиск ведёт ещё и к расположениям с P = N*M - 2: в правом нижнем углу фишка одной
    из клеток на чётном расстоянии от угла, свободная клетка - на её месте. До такого расположения поиск
    может дойти до конца, а сборка оставляет лишнюю фишку только в последнем блоке. На полях до 16 клеток
-   пробуются все такие клетки (на 4 x 4 - точный оптимум на 22 полях из 24), на больших - три.
+   пробуются все такие клетки (на 4 x 4 - точный оптимум на 22 полях из 24), на больших - три, а от 36 клеток
+   к лучшей из них ищет ещё и очень широкий луч.
    В ответ идёт вариант с наибольшей F.
 """
 import bisect
@@ -136,6 +138,11 @@ BEAM_DEFECTS_DEEP = 2   # из них глубокая переоптимиза�
 # полях разные решения и так дают поиски к расположениям с фишкой в углу
 BEAM_WIDE = 3
 BEAM_WIDE_MIN_CELLS = 36
+# и там же ещё поиск с BEAM_HUGE_STATES расположений (на 10 x 10 вдесятеро больше обычного, на 6 x 6 - в 28 раз,
+# 13-19 с), ширина луча до BEAM_HUGE_MAX_WIDTH; на нерешаемом поле - к лучшей из клеток defect_cells. На 34 полях
+# 6 x 6 - 10 x 10 лучше на 27, хуже ни на одном: решаемые в среднем +26 F, нерешаемые +160 F
+BEAM_HUGE_STATES = 15_000_000
+BEAM_HUGE_MAX_WIDTH = 100_000
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
 COST_SCALE = 10**6
@@ -1024,17 +1031,22 @@ def solve(field, costs):
         begun.append(begin('Распутывание поля', unwind))
     if field.size <= BEAM_MAX_CELLS:
         begun.append(begin('Лучевой поиск', beam))
+        huge = partial(beam, states=BEAM_HUGE_STATES, max_width=BEAM_HUGE_MAX_WIDTH)
         if solvable and field.size >= BEAM_WIDE_MIN_CELLS:
             wide = partial(beam, states=BEAM_WIDE * BEAM_STATES_PER_CELL * field.size)
             begun.append(begin('Широкий лучевой поиск', wide))
+            begun.append(begin('Очень широкий лучевой поиск', huge))
         if not solvable:
             # поиски к расположениям с фишкой в углу: глубокая переоптимизация (она дольше всего) - у лучших
             defects = defect_cells(field, costs)
             if field.size > BEAM_ALL_DEFECTS_CELLS:
                 defects = defects[:BEAM_DEFECTS]
-            tried = [begin('Лучевой поиск к фишке в углу', partial(beam, defect=x)) for x in defects]
-            tried = sorted((m for m in tried if m is not None), key=lambda m: -score(best_prefix(field, costs, m)))
-            begun += tried[:BEAM_DEFECTS_DEEP]
+            tried = [(begin('Лучевой поиск к фишке в углу', partial(beam, defect=x)), x) for x in defects]
+            tried = sorted(((m, x) for m, x in tried if m is not None),
+                           key=lambda v: -score(best_prefix(field, costs, v[0])))
+            begun += [m for m, _ in tried[:BEAM_DEFECTS_DEEP]]
+            if tried and field.size >= BEAM_WIDE_MIN_CELLS:
+                begun.append(begin('Очень широкий лучевой поиск к фишке в углу', partial(huge, defect=tried[0][1])))
     for moves in begun:
         if moves is not None:
             _report('Переоптимизация ходов', True)
