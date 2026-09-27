@@ -180,7 +180,7 @@ class TestSolve(unittest.TestCase):
     def test_not_worse_than_full_or_nothing(self):
         """Обрезка до лучшего префикса не хуже ни полной сборки, ни пустого ORDER"""
         rng = random.Random(3)
-        for _ in range(100):
+        for _ in range(50):     # с распутыванием полей до 25 x 25 каждое поле решается дольше
             rows, cols = rng.randint(2, 7), rng.randint(2, 7)
             field = random_field(rng, rows, cols)
             costs = np.array([rng.randint(0, 60) for _ in range(4)])
@@ -221,6 +221,79 @@ class TestSolve(unittest.TestCase):
                 got = ch.check_order(field, costs, sv.solve(field, costs)).target
                 best = max(ch.check_order(field, costs, walk).target for walk in _blank_walks(field))
                 self.assertEqual(got, best)
+
+
+def scrambled_field(rng, rows, cols, steps):
+    """Собранное поле, перемешанное случайными ходами (свободная клетка не шагает сразу назад)"""
+    field = np.array(list(range(1, rows*cols)) + [E]).reshape(rows, cols)
+    r, c, back = rows-1, cols-1, None
+    for _ in range(steps):
+        dr, dc = rng.choice([(a, b) for a, b in ((-1, 0), (1, 0), (0, -1), (0, 1))
+                             if 0 <= r+a < rows and 0 <= c+b < cols and (a, b) != back])
+        field[r, c], field[r+dr, c+dc] = field[r+dr, c+dc], E
+        r, c, back = r+dr, c+dc, (-dr, -dc)
+    return field
+
+
+class TestUnwind(unittest.TestCase):
+    def check_unwind(self, field, costs):
+        """Распутывание: ходы корректны, расстояния фишек до мест сокращаются больше чем вдвое"""
+        self.assertTrue(sv.nearly_solved(field))
+        board = sv.Board(field, costs)
+        sv.unwind(board)
+        result = ch.check_order(field, costs, board.moves)
+        self.assertTrue(np.array_equal(result.final_field, np.array(board.cells).reshape(field.shape)))
+        self.assertLess(sv.full_solve_bounds(result.final_field, costs)[0],
+                        0.4 * sv.full_solve_bounds(field, costs)[0])
+
+    def test_scrambled(self):
+        """Перемешанные поля 6 x 6: решение с распутыванием дешевле обычного"""
+        rng = random.Random(21)
+        costs = np.array([1, 1, 1, 1])
+        general = total = 0
+        for _ in range(4):
+            field = scrambled_field(rng, 6, 6, 60)
+            self.check_unwind(field, costs)
+            total += ch.check_order(field, costs, sv.solve(field, costs)).cost
+            general += ch.check_order(field, costs, sv._solve_general(field, costs)).cost
+        self.assertLess(total, 0.9 * general)
+
+    def test_scrambled_large(self):
+        """Распутывание полей 10 x 10 и 8 x 12 (случайные цены), перемешанных 300 ходами"""
+        rng = random.Random(23)
+        self.check_unwind(scrambled_field(rng, 10, 10, 300), np.array([1, 1, 1, 1]))
+        self.check_unwind(scrambled_field(rng, 8, 12, 300), np.array([2, 1, 1, 3]))
+
+    def test_zero_cost_stops(self):
+        """При нулевой цене хода вверх расположение повторяется (после начала пути оценка может вырасти),
+        и без проверки повтора распутывание шло бы по кругу бесконечно"""
+        field = np.array([[25, 44, 10, 28, 38], [41, 2, 8, 23, 7], [42, 32, 35, 5, 14], [16, 19, 22, 1, 18],
+                          [3, 20, 12, 36, 15], [31, 39, 30, 37, 43], [21, 24, 9, 11, E], [13, 4, 26, 27, 33],
+                          [17, 29, 6, 34, 40]])
+        costs = np.array([0, 1, 60, 3])
+        search, calls = sv._unwind_search, []
+
+        def counted(*args):
+            calls.append(1)
+            self.assertLess(len(calls), 2000, 'распутывание не останавливается')
+            return search(*args)
+        sv._unwind_search = counted
+        try:
+            board = sv.Board(field, costs)
+            sv.unwind(board)
+        finally:
+            sv._unwind_search = search
+        result = ch.check_order(field, costs, board.moves)
+        self.assertTrue(np.array_equal(result.final_field, np.array(board.cells).reshape(field.shape)))
+
+    def test_random_board_skipped(self):
+        """Случайные поля распутывание не пробует (у 10 x 10 фишки смещены в среднем на 6,6 клетки, у 4 x 4 -
+        на 2,5, как и у перемешанного поля побольше), перемешанные ходами от собранного - пробует"""
+        rng = random.Random(22)
+        self.assertFalse(sv.nearly_solved(random_field(rng, 10, 10)))
+        self.assertFalse(any(sv.nearly_solved(random_field(rng, 4, 4)) for _ in range(30)))
+        self.assertTrue(sv.nearly_solved(scrambled_field(rng, 10, 10, 300)))
+        self.assertTrue(sv.nearly_solved(scrambled_field(rng, 5, 5, 40)))
 
 
 class TestProgress(unittest.TestCase):
