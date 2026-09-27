@@ -169,6 +169,18 @@ class TestFiles(unittest.TestCase):
             os.remove(f.name)
         self.assertEqual(ch.check_order(field, costs, order).target, 499)
 
+    def test_bom_and_windows_1251(self):
+        """Файл с меткой BOM (Блокнот) и файл в Windows-1251 с русскими комментариями читаются"""
+        text = 'DATA -- поле 2 x 3\r\nSIZE 2 3\r\n1 2 3\r\n4 = 5\r\n/\r\nORDER\r\n5 L -- влево\r\n/\r\n'
+        for data in (b'\xef\xbb\xbf' + text.encode('utf-8'), text.encode('cp1251')):
+            with tempfile.NamedTemporaryFile('wb', suffix='.txt', delete=False) as f:
+                f.write(data)
+            try:
+                field, costs, order = process_input_data(f.name)
+            finally:
+                os.remove(f.name)
+            self.assertEqual(ch.check_order(field, costs, order).target, 499)
+
 
 if __name__ == '__main__':
     unittest.main()

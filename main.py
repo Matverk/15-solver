@@ -21,7 +21,9 @@ def process_input_data(in_fpath):
         raise ValueError(f'Неверный формат входа в строке: \'{' '.join(l)}\'')
 
     processed_blocks = []   # список уже обработанных блоков
-    with open(in_fpath, 'rt', encoding='utf-8') as fin:
+    # utf-8-sig: файл из Блокнота может начинаться с метки BOM; errors='replace': русские комментарии
+    # в кодировке Windows-1251 не ломают чтение (комментарии всё равно отбрасываются)
+    with open(in_fpath, 'rt', encoding='utf-8-sig', errors='replace') as fin:
         for line in fin:
             line = line.upper().partition(ud.COMMENT)[0].strip().split()    # приводим строку к списку "слов"
             # print(f'{state} {line}')
