@@ -2,13 +2,10 @@ import shutil
 import sys
 import time
 import numpy as np
-from time import perf_counter
-from colorama import Fore, Back, init, Style
+from colorama import init
 import defines as ud    # константы и типы хранить здесь
 import checker as ch    # проверка ORDER и подсчёт целевой функции
 import solver as sv     # построение ORDER
-
-PROGRESS_MIN_CELLS = 1000   # на полях больше стольких клеток решение идёт долго: в консоль выводится его ход
 
 
 class ConsoleProgress:
@@ -20,7 +17,7 @@ class ConsoleProgress:
     def __init__(self, stream=sys.stderr):
         self.stream = stream
         self.inplace = stream.isatty()
-        self.period = 1 if self.inplace else 10
+        self.period = ud.PROGRESS_TTY_PERIOD if self.inplace else ud.PROGRESS_FILE_PERIOD
         self.start = self.shown = time.monotonic()
         self.stage = ''         # название текущего этапа
         self.pending = None     # последнее ещё не выведенное сообщение о ходе этапа
@@ -187,15 +184,21 @@ def writeout_result(out_fpath, target_val, field_data, costs, res_order):
 
 # ======================== Программа начинается тут ========================
 if __name__ == '__main__':
-    if len(sys.argv) > 2:
-        init(autoreset=1)
+    input_fpath, output_fpath = None, None
+    argvlen = len(sys.argv)
+    if argvlen > 2:
         input_fpath, output_fpath = sys.argv[1], sys.argv[2]
+    elif argvlen > 1:
+        input_fpath = sys.argv[1]
+        output_fpath = input_fpath + ud.DEFAULT_OUT_FNAME_SUFFIX
+    init(autoreset=1)
+
+    if input_fpath is not None:
         print(f'{ud.INFO_LOG_KW} Исходный файл: {input_fpath}')
-        print(f'{ud.INFO_LOG_KW} Результат будет в {output_fpath}')
-        time_input_read_start = perf_counter()
+        time_input_read_start = time.perf_counter()
         field, costs, order = process_input_data(input_fpath)
         ch.validate_field(field)
-        time_validate_end = perf_counter()
+        time_validate_end = time.perf_counter()
         print(f'{ud.TIME_LOG_KW} Чтение входного файла и валидация - за {time_validate_end-time_input_read_start:f} с')
         if not ch.is_solvable(field):
             print(f'{ud.WARN_LOG_KW} Из этого расположения нельзя собрать поле полностью')
@@ -207,26 +210,26 @@ if __name__ == '__main__':
                 sys.exit(1)
             print(f'{ud.INFO_LOG_KW} ORDER корректен')
         else:           # ORDER не задан - режим решения
-            if field.size > PROGRESS_MIN_CELLS:
+            if field.size > ud.PROGRESS_MIN_CELLS:
                 sv.progress = ConsoleProgress()
-            time_solve_start = perf_counter()
+            time_solve_start = time.perf_counter()
             order = np.array(sv.solve(field, costs), dtype=int).reshape(-1, 2)
-            time_solve_end = perf_counter()
-            print(f'{ud.TIME_LOG_KW} Решение - за {time_solve_end-time_solve_start:f} с')
+            time_solve_end = time.perf_counter()
             if sv.progress is not None:
                 sv.progress.done()
+            print(f'{ud.TIME_LOG_KW} Решение - за {time_solve_end-time_solve_start:f} с')
             result = ch.check_order(field, costs, order)    # решение проверяется независимо
-            time_chk_end = perf_counter()
+            time_chk_end = time.perf_counter()
             print(f'{ud.TIME_LOG_KW} Проверка решения - за {time_chk_end-time_solve_end:f} с')
             print(f'{ud.INFO_LOG_KW} ORDER построен')
+            time_write_start = time.perf_counter()
+            writeout_result(output_fpath, result.target, field, costs, order)
+            time_write_end = time.perf_counter()
+            print(f'{ud.TIME_LOG_KW} Выгрузка решения в {output_fpath} - за {time_write_end-time_write_start:f} с')
 
-        time_write_start = perf_counter()
-        writeout_result(output_fpath, result.target, field, costs, order)
-        time_write_end = perf_counter()
-        print(f'{ud.TIME_LOG_KW} Выгрузка решения - за {time_write_end-time_write_start:f} с')
         moves_str = ', '.join(f'{kw}: {n}' for kw, n in zip(ud.DIRS_ORDER_KWS, result.moves_count))
         print(f'\n{ud.INFO_LOG_KW} Перемещений: {result.moves_count.sum()} ({moves_str}), стоимость: {result.cost}')
         print(f'{ud.INFO_LOG_KW} Фишек на своих местах: {result.placed} из {field.size-1}')
         print(f'{ud.INFO_LOG_KW} Целевая функция F = {ud.TILE_REWARD} * {result.placed} - {result.cost} = {result.target}')
     else:
-        raise ValueError("\nИспользование:\n<python exec> <файл .py> <входной файл> <выходной файл>")
+        raise ValueError("\nИспользование:\n<python exec> <файл .py> <входной файл> [<выходной файл>]")
