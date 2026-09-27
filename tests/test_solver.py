@@ -188,6 +188,13 @@ class TestSolve(unittest.TestCase):
             got = ch.check_order(field, costs, sv.solve(field, costs)).target
             self.assertGreaterEqual(got, max(full, ud.TILE_REWARD * ch.count_placed(field)))
 
+    def test_polish_both_searches(self):
+        """Короткие решения доводятся поиском с конфликтами в линиях и без них, берётся лучшее: на этом поле
+        4 x 4 без конфликтов выходит F 1324, с ними 1319 (из-за этого F упала после 4627cb5)"""
+        field = np.array([[13, 11, 1, 10], [4, 12, 6, 15], [9, 14, 5, 3], [8, E, 7, 2]])
+        costs = np.array([2, 1, 1, 1])
+        self.assertGreaterEqual(ch.check_order(field, costs, sv._solve_general(field, costs)).target, 1324)
+
     def test_cheap_tiles(self):
         """Жадная установка: ходы корректны, закреплённые клетки заняты своими фишками,
         на случайном 30 x 30 (полная сборка там почти не окупается) F заметно больше нуля"""

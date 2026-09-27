@@ -13,7 +13,8 @@
 3. Готовые ходы переоптимизируются (polish): каждый участок пути свободной клетки, лежащий в прямоугольнике
    до 3 x 3 (или 2 x 4), заменяется самым дешёвым путём между теми же расположениями фишек. Так убираются
    лишние обходы, на которые идёт сборка ради попутных сдвигов, - около 2,5% ходов. Готовый ответ ещё раз
-   переоптимизируется в прямоугольниках до 4 x 4 (deep_polish), на малых полях многократно.
+   переоптимизируется в прямоугольниках до 4 x 4 (deep_polish), на малых полях многократно и двумя
+   поисками (с оценкой по конфликтам в линиях и без неё), из двух результатов берётся лучший.
    На полях до 400 клеток сборка делается в 12 вариантах (веса добавки за сдвиг, порядок ряд/столбец),
    берётся лучший. Поля до 9 клеток решаются перебором всех расположений.
 4. Из всей последовательности перемещений берётся префикс с наибольшей целевой функцией F.
@@ -57,7 +58,7 @@ POLISH_SHAPES = ((3, 3), (2, 4), (4, 2))
 POLISH_NODE_LIMIT = 300
 # дополнительная переоптимизация результата (deep_polish): формы прямоугольников; решения длиннее
 # LIGHT ходов получают один лёгкий проход, не длиннее HEAVY - ещё и проходы участками до 40 ходов
-# с оценкой по конфликтам в линиях (_box_path_lc)
+# с оценкой по конфликтам в линиях (_box_path_lc) и отдельно без неё, берётся лучшее
 DEEP_POLISH_SHAPES = ((4, 4), (3, 5), (5, 3))     # не больше 16 клеток: _box_path отводит клетке 4 бита
 DEEP_POLISH_LIGHT_MOVES = 4000
 DEEP_POLISH_HEAVY_MOVES = 400
@@ -1021,10 +1022,14 @@ def _solve_general(field, costs):
         candidates = [built[k][2] for k in chosen]
     else:
         candidates = [prefix]
+    # короткие решения доводятся и с оценкой по конфликтам в линиях, и без неё: поиски идут разными путями,
+    # и то один, то другой вариант дешевле (на 54 полях 4 x 4 с конфликтами - на 12, без них - на 2).
+    # Из двух берётся лучший, так что ответ не хуже, чем был до появления этой оценки (97e5226)
     finals = []
     for m in candidates:
-        _report('Глубокая переоптимизация ходов', True)
-        finals.append(best_prefix(field, costs, deep_polish(field, costs, m)))
+        for conflicts in (True, False) if len(m) <= DEEP_POLISH_HEAVY_MOVES else (True,):
+            _report('Глубокая переоптимизация ходов', True)
+            finals.append(best_prefix(field, costs, deep_polish(field, costs, m, conflicts)))
     return max(finals, key=lambda m: ch.check_order(field, costs, m).target)
 
 
@@ -1210,12 +1215,14 @@ def _unwind_search(board, h_root, limit, delta, key, step_cost):
     return best, par, blank_at, gs, hs
 
 
-def deep_polish(field, costs, moves):
+def deep_polish(field, costs, moves, conflicts=True):
     """Переоптимизация в прямоугольниках до 4 x 4 (3 x 5, 5 x 3) участками до 24-40 ходов. Каждый поиск
     дороже, чем в polish, поэтому чем короче решение, тем больше проходов и длиннее участки: на малых полях
     решение укорачивается на 10-25%, на полях 20 x 20 и больше - на 0,5%. На коротких решениях поиски
     длинные, и в них окупается более точная оценка (конфликты в линиях): малые поля решаются на 15-20%
-    быстрее. На длинных решениях поиски в основном короткие, там она только добавляет время"""
+    быстрее. На длинных решениях поиски в основном короткие, там она только добавляет время.
+    conflicts=False - и на коротких решениях без неё (так было до её появления): поиски тогда находят
+    другие пути, и на части полей результат выходит дешевле"""
     if len(moves) > DEEP_POLISH_LIGHT_MOVES:
         return polish(field, costs, moves, DEEP_POLISH_SHAPES, 5000, 24)
     heavy = len(moves) <= DEEP_POLISH_HEAVY_MOVES
@@ -1227,9 +1234,10 @@ def deep_polish(field, costs, moves):
         return sum(cost_of[d] for _, d in m), len(m)
 
     current = price(moves)
+    conflicts = heavy and conflicts
     for node_limit, max_len, repeats in levels:
         for _ in range(repeats):
-            shorter = polish(field, costs, moves, DEEP_POLISH_SHAPES, node_limit, max_len, conflicts=heavy)
+            shorter = polish(field, costs, moves, DEEP_POLISH_SHAPES, node_limit, max_len, conflicts=conflicts)
             if price(shorter) >= current:
                 break
             moves, current = shorter, price(shorter)
