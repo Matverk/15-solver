@@ -1,1 +1,1 @@
-### шо-то тут надо написать
+"тест" `test_write_rand_field_to_file`, он создаёт файл со случайной задачей, потом запускай `python main.py testgenout.txt`
