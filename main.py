@@ -132,14 +132,14 @@ if __name__ == '__main__':
         init(autoreset=1)
         input_fpath, output_fpath = sys.argv[1], sys.argv[2]
         print(f'{ud.INFO_LOG_KW} Исходный файл: {input_fpath}')
-        print(f'{ud.INFO_LOG_KW} Результат будет в {output_fpath}\n')
+        print(f'{ud.INFO_LOG_KW} Результат будет в {output_fpath}')
         time_input_read_start = perf_counter()
         field, costs, order = process_input_data(input_fpath)
         ch.validate_field(field)
         time_validate_end = perf_counter()
         print(f'{ud.TIME_LOG_KW} Чтение входного файла и валидация - за {time_validate_end-time_input_read_start:f} с')
         if not ch.is_solvable(field):
-            print(f'{ud.WARN_LOG_KW} Из этого расположения нельзя собрать поле полностью\n')
+            print(f'{ud.WARN_LOG_KW} Из этого расположения нельзя собрать поле полностью')
         if len(order):  # задан ORDER - режим проверки
             try:
                 result = ch.check_order(field, costs, order)
