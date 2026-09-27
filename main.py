@@ -1,5 +1,7 @@
 import sys
 import numpy as np
+from time import perf_counter
+from colorama import Fore, Back, init, Style
 import defines as ud    # константы и типы хранить здесь
 import checker as ch    # проверка ORDER и подсчёт целевой функции
 import solver as sv     # построение ORDER
@@ -127,31 +129,41 @@ def writeout_result(out_fpath, target_val, field_data, costs, res_order):
 # ======================== Программа начинается тут ========================
 if __name__ == '__main__':
     if len(sys.argv) > 2:
+        init(autoreset=1)
         input_fpath, output_fpath = sys.argv[1], sys.argv[2]
-        print(f'Исходный файл: {input_fpath}')
-        print(f'Результат будет в {output_fpath}\n')
+        print(f'{ud.INFO_LOG_KW} Исходный файл: {input_fpath}')
+        print(f'{ud.INFO_LOG_KW} Результат будет в {output_fpath}\n')
+        time_input_read_start = perf_counter()
         field, costs, order = process_input_data(input_fpath)
         ch.validate_field(field)
+        time_validate_end = perf_counter()
+        print(f'{ud.TIME_LOG_KW} Чтение входного файла и валидация - за {time_validate_end-time_input_read_start:f} с')
         if not ch.is_solvable(field):
-            print('Решения нет: из этого расположения нельзя собрать поле полностью\n')
-
+            print(f'{ud.WARN_LOG_KW} Из этого расположения нельзя собрать поле полностью\n')
         if len(order):  # задан ORDER - режим проверки
             try:
                 result = ch.check_order(field, costs, order)
             except ch.OrderError as e:
-                print(f'ORDER некорректен. {e}')
+                print(f'{ud.ERROR_LOG_KW} ORDER некорректен. {e}')
                 sys.exit(1)
-            print('ORDER корректен')
+            print(f'{ud.INFO_LOG_KW} ORDER корректен')
         else:           # ORDER не задан - режим решения
+            time_solve_start = perf_counter()
             order = np.array(sv.solve(field, costs), dtype=int).reshape(-1, 2)
+            time_solve_end = perf_counter()
+            print(f'{ud.TIME_LOG_KW} Решение - за {time_solve_end-time_solve_start:f} с')
             result = ch.check_order(field, costs, order)    # решение проверяется независимо
-            print('ORDER построен')
+            time_chk_end = perf_counter()
+            print(f'{ud.TIME_LOG_KW} Проверка решения - за {time_chk_end-time_solve_end:f} с')
+            print(f'{ud.INFO_LOG_KW} ORDER построен')
 
-        moves_str = ', '.join(f'{kw}: {n}' for kw, n in zip(ud.DIRS_ORDER_KWS, result.moves_count))
-        print(f'Перемещений: {result.moves_count.sum()} ({moves_str})')
-        print(f'Стоимость перемещений: {result.cost}')
-        print(f'Фишек на своих местах: {result.placed} из {field.size-1}')
-        print(f'Целевая функция F = {ud.TILE_REWARD} * {result.placed} - {result.cost} = {result.target}')
+        time_write_start = perf_counter()
         writeout_result(output_fpath, result.target, field, costs, order)
+        time_write_end = perf_counter()
+        print(f'{ud.TIME_LOG_KW} Выгрузка решения - за {time_write_end-time_write_start:f} с')
+        moves_str = ', '.join(f'{kw}: {n}' for kw, n in zip(ud.DIRS_ORDER_KWS, result.moves_count))
+        print(f'\n{ud.INFO_LOG_KW} Перемещений: {result.moves_count.sum()} ({moves_str}), стоимость: {result.cost}')
+        print(f'{ud.INFO_LOG_KW} Фишек на своих местах: {result.placed} из {field.size-1}')
+        print(f'{ud.INFO_LOG_KW} Целевая функция F = {ud.TILE_REWARD} * {result.placed} - {result.cost} = {result.target}')
     else:
         raise ValueError("\nИспользование:\n<python exec> <файл .py> <входной файл> <выходной файл>")

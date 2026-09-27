@@ -6,15 +6,29 @@ import numpy as np
 
 import checker as ch
 import defines as ud
+from main import writeout_result
 import solver as sv
 
 E = ud.EMPTY_CELL_VALUE
+OUT_FPATH = 'testgenout.txt'
 
 
 def random_field(rng, rows, cols):
     vals = list(range(1, rows*cols)) + [E]
     rng.shuffle(vals)
     return np.array(vals).reshape(rows, cols)
+
+
+class GenRandomField(unittest.TestCase):
+    def test_write_rand_field_to_file(self):
+        """Создание 1 случайной задачи в новом файле"""
+        rng = random.Random()
+        rows, cols = 4, 4
+        field = random_field(rng, rows, cols)
+        costs = np.array([2, 1, 1, 1], dtype=int)
+        order = []
+        ch_res = ch.check_order(field, costs, order)
+        writeout_result(OUT_FPATH, ch_res.target, ch_res.final_field, costs, order)
 
 
 class TestConstruct(unittest.TestCase):

@@ -1,4 +1,5 @@
 from enum import Enum
+from colorama import Fore, Back, init, Style
 
 
 # ключеные слова/знаки в исходном файле
@@ -67,3 +68,8 @@ class parser_state(Enum):   # состояния конечного автома
 
 
 EMPTY_CELL_VALUE = -1   # значение пустой клетки в массиве поля
+
+TIME_LOG_KW = Fore.GREEN + '[ ВРЕМЯ]'
+INFO_LOG_KW = '[ИНФОРМ]'
+WARN_LOG_KW = Fore.YELLOW + '[ПРЕДУП]'
+ERROR_LOG_KW = Fore.RED + '[ОШИБКА]'
