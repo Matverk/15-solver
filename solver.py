@@ -22,6 +22,9 @@
    расстояний фишек до мест с ценами ходов).
 5. Отдельно пробуется жадная установка только выгодных фишек (каждая дешевле 100), с нуля и после
    лучшего префикса полной сборки. На больших случайных полях выигрывает этот вариант.
+6. Почти собранное поле (фишки смещены в среднем не больше чем на 2 клетки, как у поля, перемешанного
+   ходами от собранного) ещё и распутывается: свободная клетка ведётся назад по следу перемешивания
+   (unwind), остаток решается как обычно.
    В ответ идёт вариант с наибольшей F.
 """
 import bisect
@@ -78,6 +81,18 @@ SKIP_HOPELESS_MIN_CELLS = 100 * 100
 # (stage=True, text - название этапа) и по ходу этапа (stage=False, text - сколько сделано)
 progress = None
 GREEDY_BLOCK = 8    # сторона квадратов, по которым жадная установка ищет ближайшие выгодные фишки
+# распутывание почти собранного поля (unwind): оно пробуется, если фишки смещены от мест в среднем не больше
+# чем на UNWIND_MAX_SHIFT клеток (у поля, перемешанного случайными ходами от собранного, - 1-2 клетки,
+# у случайного поля 10 x 10 - около 6,6) и не больше доли UNWIND_REL_SHIFT от среднего смещения
+# у случайного поля того же размера (у малых полей оно само около 2 клеток). Поиск - не больше UNWIND_NODES
+# состояний (если он ничего не нашёл - ещё раз с вчетверо большим пределом), выполняется доля UNWIND_COMMIT
+# пути к лучшему узлу; штраф за пару фишек своей линии в обратном порядке - UNWIND_CONFLICT выходов из линии
+# и возвратов в неё
+UNWIND_MAX_SHIFT = 2.0
+UNWIND_REL_SHIFT = 0.6
+UNWIND_NODES = 2000
+UNWIND_COMMIT = 0.25
+UNWIND_CONFLICT = 6
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
 COST_SCALE = 10**6
@@ -941,7 +956,24 @@ def solve(field, costs):
         board = Board(field, costs)
         board.solve_final_block(0, 0)
         return board.moves
+    best = _solve_general(field, costs)
+    if nearly_solved(field):
+        # почти собранное поле: распутывание, остаток - обычным решением, и из двух ответов лучший
+        _report('Распутывание перемешанного поля', True)
+        board = Board(field, costs)
+        unwind(board)
+        if board.moves:
+            rest = np.array(board.cells).reshape(rows, cols)
+            moves = board.moves + (_solve_general(rest, costs) if mean_shift(rest) > 0 else [])
+            _report('Переоптимизация ходов распутывания', True)
+            moves = best_prefix(field, costs, deep_polish(field, costs, polish(field, costs, moves)))
+            if ch.check_order(field, costs, moves).target > ch.check_order(field, costs, best).target:
+                best = moves
+    return best
 
+
+def _solve_general(field, costs):
+    """Решение поля не меньше 2 x 2 и больше EXACT_MAX_CELLS клеток: варианты сборки и жадной установки"""
     # варианты: полная сборка (лучший префикс), жадная установка выгодных фишек,
     # и жадная установка после лучшего префикса полной сборки. Жадная установка - либо сразу без учёта
     # подвода свободной клетки, либо сначала с учётом, потом без (дальние группы фишек - в конце).
@@ -1005,6 +1037,162 @@ def full_solve_bounds(field, costs):
     lower = (np.where(dr > 0, dr * cost_of[ud.DOWN_IVAL], -dr * cost_of[ud.UP_IVAL]).sum() +
              np.where(dc > 0, dc * cost_of[ud.RIGHT_IVAL], -dc * cost_of[ud.LEFT_IVAL]).sum())
     return int(lower), ud.TILE_REWARD * int(np.count_nonzero(goals != cells))
+
+
+def mean_shift(field):
+    """На сколько клеток в среднем фишки смещены от своих мест (по строкам + по столбцам)"""
+    cols = field.shape[1]
+    flat = field.ravel()
+    cells = np.flatnonzero(flat != EMPTY)
+    goals = flat[cells] - 1
+    return float((np.abs(goals // cols - cells // cols) + np.abs(goals % cols - cells % cols)).mean())
+
+
+def nearly_solved(field):
+    """Почти собранное ли поле, то есть стоит ли его распутывать (unwind): фишки смещены от мест в среднем
+    не больше чем на UNWIND_MAX_SHIFT клеток и не больше доли UNWIND_REL_SHIFT от смещения у случайного поля
+    того же размера (в среднем (n - 1/n) / 3 по строкам плюс то же по столбцам)"""
+    rows, cols = field.shape
+    random_shift = (rows - 1/rows + cols - 1/cols) / 3
+    return mean_shift(field) <= min(UNWIND_MAX_SHIFT, UNWIND_REL_SHIFT * random_shift)
+
+
+def unwind(board):
+    """Распутывание почти собранного поля. Если поле перемешано ходами от собранного, смещённые фишки лежат
+    вдоль следа свободной клетки, и дешевле всего вести её назад по следу, возвращая фишки на места
+    по одной (сборка по линиям тратит на фишку, смещённую на 1-2 клетки, 5-9 ходов). Путь назад неизвестен,
+    поэтому повторяется: ограниченный A* от текущего поля (не больше UNWIND_NODES состояний) по оценке
+    «взвешенные расстояния фишек до мест + штраф за пары фишек своей линии в обратном порядке», из пути
+    к узлу с наименьшей оценкой выполняется доля UNWIND_COMMIT. Штраф нужен, чтобы не оставлять позади
+    переставленные пары: оценка у них мала, а исправлять их долго. Останавливается, когда поиск не находит,
+    как уменьшить оценку: остаются разрозненные перестановки или запутанные участки следа, их доделывает
+    обычное решение. Ходы добавляются в board"""
+    cells, cols = board.cells, board.cols
+    row_of, col_of, nbrs = board.row_of, board.col_of, board.nbrs
+    rc = board.route_cost
+    c_up, c_down, c_left, c_right = (rc[d] for d in (ud.UP_IVAL, ud.DOWN_IVAL, ud.LEFT_IVAL, ud.RIGHT_IVAL))
+    step_cost = board.blank_costs
+    v_pen, h_pen = UNWIND_CONFLICT * (c_up + c_down), UNWIND_CONFLICT * (c_left + c_right)
+    mask = (1 << 64) - 1
+    salt = [(q * 0x9E3779B97F4A7C15 + 0x632BE59BD9B4E019) & mask for q in range(board.size)]
+
+    def key(q, t):  # вклад «фишка t в клетке q» в хеш расположения
+        return ((salt[q] ^ (t + 2)) * 0xBF58476D1CE4E5B9) & mask
+
+    def dist(t, q):
+        g = t - 1
+        dr, dc = row_of[g] - row_of[q], col_of[g] - col_of[q]
+        return (dr*c_down if dr > 0 else -dr*c_up) + (dc*c_right if dc > 0 else -dc*c_left)
+
+    def row_pairs(t, q):    # фишки строки клетки q, чьё место в этой строке, в обратном порядке с t в q
+        r, c, gc = row_of[q], col_of[q], col_of[t-1]
+        n = 0
+        for x, u in enumerate(cells[r*cols:(r+1)*cols]):
+            if x != c and u != EMPTY and row_of[u-1] == r and (x < c) != (col_of[u-1] < gc):
+                n += 1
+        return n
+
+    def col_pairs(t, q):
+        r, c, gr = row_of[q], col_of[q], row_of[t-1]
+        n = 0
+        for y, u in enumerate(cells[c::cols]):
+            if y != r and u != EMPTY and col_of[u-1] == c and (y < r) != (row_of[u-1] < gr):
+                n += 1
+        return n
+
+    def delta(t, j, z):     # изменение оценки: фишка t едет из клетки j в свободную клетку z
+        dh = dist(t, z) - dist(t, j)
+        g = t - 1
+        if row_of[j] != row_of[z]:  # ход по вертикали: t входит в свою строку или выходит из неё
+            if row_of[g] == row_of[z]:
+                dh += v_pen * row_pairs(t, z)
+            elif row_of[g] == row_of[j]:
+                dh -= v_pen * row_pairs(t, j)
+        elif col_of[g] == col_of[z]:
+            dh += h_pen * col_pairs(t, z)
+        elif col_of[g] == col_of[j]:
+            dh -= h_pen * col_pairs(t, j)
+        return dh
+
+    h_root = v_pairs = h_pairs = 0
+    for q, t in enumerate(cells):
+        if t != EMPTY:
+            h_root += dist(t, q)
+            if row_of[t-1] == row_of[q]:
+                v_pairs += row_pairs(t, q)
+            if col_of[t-1] == col_of[q]:
+                h_pairs += col_pairs(t, q)
+    h_root += v_pen * v_pairs // 2 + h_pen * h_pairs // 2    # каждая пара посчитана от обеих фишек
+    h_start = h_root
+    while h_root > 0:
+        for limit in (UNWIND_NODES, 4*UNWIND_NODES):
+            best, par, blank_at, gs, hs = _unwind_search(board, h_root, limit, delta, key, step_cost)
+            if hs[best] < h_root:
+                break
+        else:
+            break   # оценку не уменьшить: остаток доделывает обычное решение
+        path = []
+        while best > 0:
+            path.append(blank_at[best])
+            best = par[best]
+        path.reverse()
+        for j in path[:max(1, int(len(path) * UNWIND_COMMIT))]:
+            h_root += delta(cells[j], j, board.blank)
+            board.step_blank(j)
+        _report(f'оценка {h_root // COST_SCALE} из {h_start // COST_SCALE}, ходов {len(board.moves)}')
+
+
+def _unwind_search(board, h_root, limit, delta, key, step_cost):
+    """Поиск распутывания (unwind): A* от текущего поля board, не больше limit раскрытых состояний.
+    Возвращает лучший узел (с наименьшей оценкой, из равных - с наименьшей стоимостью пути) и массивы узлов:
+    родитель, клетка свободной, стоимость пути, оценка"""
+    cells, nbrs = board.cells, board.nbrs
+    root = board.blank
+    # узлы поиска: родитель, клетка свободной, g, оценка, хеш (относительно корня)
+    par, blank_at, gs, hs, keys = [-1], [root], [0], [h_root], [0]
+    heap = [(h_root, h_root, 0)]
+    seen = {0: 0}
+    best = expanded = 0
+    while heap and expanded < limit:
+        _, h, k = heapq.heappop(heap)
+        g = gs[k]
+        if seen[keys[k]] < g:
+            continue
+        expanded += 1
+        path = []   # поле узла: ходы от корня выполняются и потом отменяются
+        node = k
+        while node > 0:
+            path.append(blank_at[node])
+            node = par[node]
+        z = root
+        for j in reversed(path):
+            cells[z], cells[j] = cells[j], EMPTY
+            z = j
+        back = blank_at[par[k]] if k else -1
+        for j, kind in nbrs[z]:
+            if j == back:
+                continue
+            t = cells[j]
+            nh = h + delta(t, j, z)
+            ng = g + step_cost[kind]
+            nk = keys[k] ^ key(j, t) ^ key(z, t) ^ key(z, EMPTY) ^ key(j, EMPTY)
+            if seen.get(nk, ng + 1) <= ng:
+                continue
+            seen[nk] = ng
+            par.append(k)
+            blank_at.append(j)
+            gs.append(ng)
+            hs.append(nh)
+            keys.append(nk)
+            heapq.heappush(heap, (ng + nh, nh, len(par) - 1))
+            if nh < hs[best] or nh == hs[best] and ng < gs[best]:
+                best = len(par) - 1
+        for j in path[1:]:      # отмена: свободная клетка возвращается к корню
+            cells[z], cells[j] = cells[j], EMPTY
+            z = j
+        if path:
+            cells[z], cells[root] = cells[root], EMPTY
+    return best, par, blank_at, gs, hs
 
 
 def deep_polish(field, costs, moves):

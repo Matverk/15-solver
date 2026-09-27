@@ -209,6 +209,57 @@ class TestSolve(unittest.TestCase):
                 self.assertEqual(got, best)
 
 
+def scrambled_field(rng, rows, cols, steps):
+    """Собранное поле, перемешанное случайными ходами (свободная клетка не шагает сразу назад)"""
+    field = np.array(list(range(1, rows*cols)) + [E]).reshape(rows, cols)
+    r, c, back = rows-1, cols-1, None
+    for _ in range(steps):
+        dr, dc = rng.choice([(a, b) for a, b in ((-1, 0), (1, 0), (0, -1), (0, 1))
+                             if 0 <= r+a < rows and 0 <= c+b < cols and (a, b) != back])
+        field[r, c], field[r+dr, c+dc] = field[r+dr, c+dc], E
+        r, c, back = r+dr, c+dc, (-dr, -dc)
+    return field
+
+
+class TestUnwind(unittest.TestCase):
+    def check_unwind(self, field, costs):
+        """Распутывание: ходы корректны, расстояния фишек до мест сокращаются больше чем вдвое"""
+        self.assertTrue(sv.nearly_solved(field))
+        board = sv.Board(field, costs)
+        sv.unwind(board)
+        result = ch.check_order(field, costs, board.moves)
+        self.assertTrue(np.array_equal(result.final_field, np.array(board.cells).reshape(field.shape)))
+        self.assertLess(sv.full_solve_bounds(result.final_field, costs)[0],
+                        0.4 * sv.full_solve_bounds(field, costs)[0])
+
+    def test_scrambled(self):
+        """Перемешанные поля 6 x 6: решение с распутыванием дешевле обычного"""
+        rng = random.Random(21)
+        costs = np.array([1, 1, 1, 1])
+        general = total = 0
+        for _ in range(4):
+            field = scrambled_field(rng, 6, 6, 60)
+            self.check_unwind(field, costs)
+            total += ch.check_order(field, costs, sv.solve(field, costs)).cost
+            general += ch.check_order(field, costs, sv._solve_general(field, costs)).cost
+        self.assertLess(total, 0.9 * general)
+
+    def test_scrambled_large(self):
+        """Распутывание полей 10 x 10 и 8 x 12 (случайные цены), перемешанных 300 ходами"""
+        rng = random.Random(23)
+        self.check_unwind(scrambled_field(rng, 10, 10, 300), np.array([1, 1, 1, 1]))
+        self.check_unwind(scrambled_field(rng, 8, 12, 300), np.array([2, 1, 1, 3]))
+
+    def test_random_board_skipped(self):
+        """Случайные поля распутывание не пробует (у 10 x 10 фишки смещены в среднем на 6,6 клетки, у 4 x 4 -
+        на 2,5, как и у перемешанного поля побольше), перемешанные ходами от собранного - пробует"""
+        rng = random.Random(22)
+        self.assertFalse(sv.nearly_solved(random_field(rng, 10, 10)))
+        self.assertFalse(any(sv.nearly_solved(random_field(rng, 4, 4)) for _ in range(30)))
+        self.assertTrue(sv.nearly_solved(scrambled_field(rng, 10, 10, 300)))
+        self.assertTrue(sv.nearly_solved(scrambled_field(rng, 5, 5, 40)))
+
+
 class TestProgress(unittest.TestCase):
     def test_solver_reports(self):
         """Решатель сообщает об этапах и ходе сборки. На поле больше 100 x 100, где полная сборка заведомо
