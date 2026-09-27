@@ -195,6 +195,13 @@ class TestSolve(unittest.TestCase):
         costs = np.array([2, 1, 1, 1])
         self.assertGreaterEqual(ch.check_order(field, costs, sv._solve_general(field, costs)).target, 1324)
 
+    def test_unsolvable_optimum(self):
+        """Нерешаемое поле 4 x 4 (поле Миши): лучевой поиск к расположениям «одна фишка в углу» даёт точный
+        оптимум 1357 (проверен полным перебором с базами образцов), раньше было 1346"""
+        field = np.array([[15, 6, 8, 12], [1, 9, 4, 7], [11, E, 5, 2], [13, 10, 14, 3]])
+        costs = np.array([2, 1, 1, 1])
+        self.assertEqual(ch.check_order(field, costs, sv.solve(field, costs)).target, 1357)
+
     def test_cheap_tiles(self):
         """Жадная установка: ходы корректны, закреплённые клетки заняты своими фишками,
         на случайном 30 x 30 (полная сборка там почти не окупается) F заметно больше нуля"""
@@ -329,6 +336,25 @@ class TestBeam(unittest.TestCase):
                 moves = board.moves + sv.construct(np.array(board.cells).reshape(rows, cols), costs)
                 want = rows*cols-1 if ch.is_solvable(field) else rows*cols-2
                 self.assertEqual(ch.check_order(field, costs, moves).placed, want)
+
+
+    def test_defect(self):
+        """Нерешаемое поле: поиск к расположению «фишка клетки x в правом нижнем углу, свободная клетка в x»
+        доходит до конца, на местах все фишки, кроме этой"""
+        rng = random.Random(22)
+        boards = 0
+        while boards < 3:
+            field = random_field(rng, 4, 5)
+            if ch.is_solvable(field):
+                continue
+            boards += 1
+            costs = np.array([rng.randint(1, 5) for _ in range(4)])
+            for x in sv.defect_cells(field, costs)[:2]:
+                with self.subTest(field=field.tolist(), costs=costs.tolist(), x=x):
+                    board = sv.Board(field, costs)
+                    sv.beam(board, defect=x)
+                    self.assertEqual(ch.check_order(field, costs, board.moves).placed, 18)
+                    self.assertEqual((board.cells[19], board.blank), (x+1, x))
 
 
 class TestProgress(unittest.TestCase):

@@ -30,12 +30,17 @@
 7. Поле до 100 клеток ещё и решается лучевым поиском (beam): ход за ходом остаются тысячи лучших расположений
    по оценке «расстояния фишек до мест + конфликты в линиях», так что ходы выбираются по всему полю сразу
    (на 6 x 6 - 10 x 10 до 20% меньше ходов, чем у сборки по линиям); остаток тоже решается как обычно.
+   Нерешаемое поле поиск ведёт ещё и к расположениям с P = N*M - 2: в правом нижнем углу фишка одной
+   из клеток на чётном расстоянии от угла, свободная клетка - на её месте. До такого расположения поиск
+   может дойти до конца, а сборка оставляет лишнюю фишку только в последнем блоке. На полях до 16 клеток
+   пробуются все такие клетки (на 4 x 4 - точный оптимум на 22 полях из 24), на больших - три.
    В ответ идёт вариант с наибольшей F.
 """
 import bisect
 import heapq
 from array import array
 from collections import deque
+from functools import partial
 import numpy as np
 import defines as ud
 import checker as ch
@@ -110,6 +115,13 @@ BEAM_MAX_CELLS = 10 * 10
 BEAM_STATES_PER_CELL = 15000
 BEAM_MAX_WIDTH = 20000
 BEAM_STALL = 40
+# нерешаемое поле: лучевой поиск ещё и ведётся к расположениям с P = N*M - 2 (фишка одной из клеток в правом
+# нижнем углу, свободная клетка на её месте). На полях до BEAM_ALL_DEFECTS_CELLS клеток пробуются все такие
+# клетки (на 4 x 4 так получился точный оптимум на 22 случайных полях из 24, на двух - на 1 и 5 меньше),
+# на больших - BEAM_DEFECTS клеток, для фишек которых путь в угол дешевле всего по сравнению с путём на своё место
+BEAM_ALL_DEFECTS_CELLS = 16
+BEAM_DEFECTS = 3
+BEAM_DEFECTS_DEEP = 2   # из них глубокая переоптимизация доводит столько лучших
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
 COST_SCALE = 10**6
@@ -974,22 +986,42 @@ def solve(field, costs):
         board.solve_final_block(0, 0)
         return board.moves
     best = _solve_general(field, costs)
-    # распутывание и лучевой поиск: начало решения, остаток - обычным решением, из ответов лучший
-    starts = []
-    if field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field):
-        starts.append(('Распутывание поля', unwind))
-    if field.size <= BEAM_MAX_CELLS:
-        starts.append(('Лучевой поиск', beam))
-    for title, method in starts:
+    solvable = ch.is_solvable(field)
+    most = field.size - (1 if solvable else 2)     # наибольшее P
+
+    def score(moves):
+        return ch.check_order(field, costs, moves).target
+
+    def begin(title, method):
+        """Начало решения методом method, остаток - обычным решением, переоптимизация в малых окнах"""
         _report(title, True)
         board = Board(field, costs)
         method(board)
-        if board.moves:
-            rest = np.array(board.cells).reshape(rows, cols)
-            moves = board.moves + (_solve_general(rest, costs) if mean_shift(rest) > 0 else [])
+        if not board.moves:
+            return None
+        rest = np.array(board.cells).reshape(rows, cols)
+        unfinished = ch.count_placed(rest) < most and mean_shift(rest) > 0
+        return polish(field, costs, board.moves + (_solve_general(rest, costs) if unfinished else []))
+
+    # распутывание и лучевой поиск, из ответов лучший
+    begun = []
+    if field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field):
+        begun.append(begin('Распутывание поля', unwind))
+    if field.size <= BEAM_MAX_CELLS:
+        begun.append(begin('Лучевой поиск', beam))
+        if not solvable:
+            # поиски к расположениям с фишкой в углу: глубокая переоптимизация (она дольше всего) - у лучших
+            defects = defect_cells(field, costs)
+            if field.size > BEAM_ALL_DEFECTS_CELLS:
+                defects = defects[:BEAM_DEFECTS]
+            tried = [begin('Лучевой поиск к фишке в углу', partial(beam, defect=x)) for x in defects]
+            tried = sorted((m for m in tried if m is not None), key=lambda m: -score(best_prefix(field, costs, m)))
+            begun += tried[:BEAM_DEFECTS_DEEP]
+    for moves in begun:
+        if moves is not None:
             _report('Переоптимизация ходов', True)
-            moves = best_prefix(field, costs, deep_polish(field, costs, polish(field, costs, moves)))
-            if ch.check_order(field, costs, moves).target > ch.check_order(field, costs, best).target:
+            moves = best_prefix(field, costs, deep_polish(field, costs, moves))
+            if score(moves) > score(best):
                 best = moves
     return best
 
@@ -1048,6 +1080,24 @@ def _solve_general(field, costs):
             _report('Глубокая переоптимизация ходов', True)
             finals.append(best_prefix(field, costs, deep_polish(field, costs, m, conflicts)))
     return max(finals, key=lambda m: ch.check_order(field, costs, m).target)
+
+
+def defect_cells(field, costs):
+    """Для нерешаемого поля: клетки, фишка которых может остаться в правом нижнем углу при P = N*M - 2
+    (свободная клетка тогда стоит на её месте, от угла до клетки чётное число шагов). По возрастанию того,
+    насколько путь фишки в угол дороже её пути на своё место (с ценами ходов)"""
+    rows, cols = field.shape
+    n = field.size
+    cost_of = {d: int(costs[ud.intdir2costidx[d]]) for d in ud.intdir2costidx}
+
+    def wdist(a, b):
+        dr, dc = b // cols - a // cols, b % cols - a % cols
+        return ((dr * cost_of[ud.DOWN_IVAL] if dr > 0 else -dr * cost_of[ud.UP_IVAL]) +
+                (dc * cost_of[ud.RIGHT_IVAL] if dc > 0 else -dc * cost_of[ud.LEFT_IVAL]))
+
+    pos = {v: i for i, v in enumerate(field.ravel().tolist())}
+    cells = [x for x in range(n-1) if (rows-1 - x // cols + cols-1 - x % cols) % 2 == 0]
+    return sorted(cells, key=lambda x: (wdist(pos[x+1], n-1) - wdist(pos[x+1], x), x))
 
 
 def full_solve_bounds(field, costs):
@@ -1232,7 +1282,7 @@ def _unwind_search(board, h_root, limit, delta, key, step_cost):
     return best, par, blank_at, gs, hs
 
 
-def beam(board, states=None):
+def beam(board, states=None, defect=None):
     """Лучевой поиск по всему полю: ход за ходом остаются «ширина» лучших расположений по оценке - сумме
     взвешенных расстояний фишек до мест плюс конфликты в линиях (фишки своей строки в обратном порядке: все,
     кроме самой длинной упорядоченной цепочки, выйдут из строки и вернутся - ход вверх и ход вниз; то же
@@ -1241,7 +1291,10 @@ def beam(board, states=None):
     к месту какую-нибудь фишку: на полях 6 x 6 - 10 x 10 ходов до 20% меньше. На больших полях свободная
     клетка упирается в край, где все соседние фишки хотят от неё уйти, и поиск застревает в начале.
     Кончается, когда все фишки на местах или лучшая оценка BEAM_STALL ходов подряд не улучшалась;
-    в board делаются ходы до лучшего найденного расположения (остаток доделывает обычное решение)"""
+    в board делаются ходы до лучшего найденного расположения (остаток доделывает обычное решение).
+    defect - клетка для нерешаемого поля: её фишка едет в правый нижний угол, а свободная клетка встаёт
+    на её место (от угла до defect чётное число шагов). Такое расположение (P = N*M - 2) достижимо,
+    и поиск может дойти до конца, а не застрять у недостижимого конечного расположения"""
     rows, cols, n = board.rows, board.cols, board.size
     if n > 256:     # расположение хранится байтами
         return
@@ -1252,9 +1305,13 @@ def beam(board, states=None):
     c_up, c_down, c_left, c_right = (rc[d] for d in (ud.UP_IVAL, ud.DOWN_IVAL, ud.LEFT_IVAL, ud.RIGHT_IVAL))
     v_pen, h_pen = c_up + c_down, c_left + c_right
     row_of, col_of = board.row_of, board.col_of
+    home = list(range(n-1))     # home[k] - клетка, куда должна приехать фишка номер k
+    if defect is not None:
+        home[defect] = n-1
+    home_r, home_c = [row_of[q] for q in home], [col_of[q] for q in home]
     dist = []   # dist[k][q] - взвешенное расстояние фишки номер k из клетки q до места
     for k in range(n-1):
-        gr, gc = row_of[k], col_of[k]
+        gr, gc = home_r[k], home_c[k]
         dist.append([(gr-row_of[q])*c_down if gr > row_of[q] else (row_of[q]-gr)*c_up for q in range(n)])
         for q in range(n):
             dc = gc - col_of[q]
@@ -1291,19 +1348,19 @@ def beam(board, states=None):
         key = (r, bytes(content))
         v = row_memo.get(key)
         if v is None:
-            v = row_memo[key] = v_pen * out_of_line([col_of[k] for k in content if k != blank and row_of[k] == r])
+            v = row_memo[key] = v_pen * out_of_line([home_c[k] for k in content if k != blank and home_r[k] == r])
         return v
 
     def col_conf(c, content):
         key = (c, bytes(content))
         v = col_memo.get(key)
         if v is None:
-            v = col_memo[key] = h_pen * out_of_line([row_of[k] for k in content if k != blank and col_of[k] == c])
+            v = col_memo[key] = h_pen * out_of_line([home_r[k] for k in content if k != blank and home_c[k] == c])
         return v
 
     start = bytearray(blank if t == EMPTY else t-1 for t in board.cells)
     h0 = sum(dist[k][q] for q, k in enumerate(start) if k != blank)
-    md = sum(abs(row_of[k]-row_of[q]) + abs(col_of[k]-col_of[q]) for q, k in enumerate(start) if k != blank)   # без цен
+    md = sum(abs(home_r[k]-row_of[q]) + abs(home_c[k]-col_of[q]) for q, k in enumerate(start) if k != blank)   # без цен
     h0 += sum(row_conf(r, start[r*cols:(r+1)*cols]) for r in range(rows))
     h0 += sum(col_conf(c, start[c::cols]) for c in range(cols))
     width = max(1, min(BEAM_MAX_WIDTH, states // (2*md + 10)))
@@ -1334,14 +1391,14 @@ def beam(board, states=None):
                 nh = h - d[j] + d[z]
                 # порядок фишек меняется только в линии места фишки k, если k входит в неё или выходит
                 if vertical:
-                    r = row_of[k]
+                    r = home_r[k]
                     if r == zr or r == row_of[j]:
                         line = cells[r*cols:(r+1)*cols]
                         was = row_conf(r, line)
                         line[zc] = k if r == zr else blank
                         nh += row_conf(r, line) - was
                 else:
-                    c = col_of[k]
+                    c = home_c[k]
                     if c == zc or c == col_of[j]:
                         line = cells[c::cols]
                         was = col_conf(c, line)
