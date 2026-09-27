@@ -54,13 +54,20 @@ class TestConstruct(unittest.TestCase):
             self.assertEqual(result.placed, rows*cols-1 if ch.is_solvable(field) else rows*cols-2)
 
     def test_cost_20x20(self):
-        """Полная сборка случайного поля 20 x 20 при единичных ценах дешевле 2 * 20^3 ходов
-        (без попутного сдвига фишек к их местам выходило около 2.4 * 20^3)"""
+        """Полная сборка случайного поля 20 x 20 при единичных ценах с переоптимизацией дешевле 1.8 * 20^3 ходов
+        (сейчас около 1.72 * 20^3, без переоптимизации около 1.77 * 20^3; с одинаковой добавкой за любой сдвиг
+        фишки от места выходило 1.84 * 20^3, без попутного сдвига фишек к их местам - около 2.4 * 20^3)"""
         rng = random.Random(6)
         costs = np.array([1, 1, 1, 1])
-        total = sum(ch.check_order(field, costs, sv.construct(field, costs)).cost
-                    for field in (random_field(rng, 20, 20) for _ in range(3)))
-        self.assertLess(total / 3, 2 * 20**3)
+        total = 0
+        for field in (random_field(rng, 20, 20) for _ in range(3)):
+            moves = sv.construct(field, costs)
+            polished = sv.polish(field, costs, moves)
+            before, after = ch.check_order(field, costs, moves), ch.check_order(field, costs, polished)
+            self.assertEqual(after.placed, before.placed)
+            self.assertLess(after.cost, before.cost)
+            total += after.cost
+        self.assertLess(total / 3, 1.8 * 20**3)
 
     def test_give_up(self):
         """Сборка бросается на большом случайном поле, где она не окупится, и доводится до конца там, где окупается"""
@@ -73,6 +80,25 @@ class TestConstruct(unittest.TestCase):
         field = random_field(rng, 20, 20)
         result = ch.check_order(field, costs, sv.construct(field, costs, give_up=True))
         self.assertEqual(result.placed, 399 if ch.is_solvable(field) else 398)
+
+
+class TestPolish(unittest.TestCase):
+    def test_same_final_field(self):
+        """Переоптимизация не меняет конечное поле и не повышает стоимость (цены с нулями и разные по направлениям)"""
+        rng = random.Random(8)
+        saved = 0
+        for _ in range(150):
+            rows, cols = rng.randint(2, 9), rng.randint(2, 9)
+            field = random_field(rng, rows, cols)
+            costs = np.array([rng.choice([0, 1, 2, 5, 30]) for _ in range(4)])
+            moves = sv.construct(field, costs)
+            with self.subTest(field=field.tolist(), costs=costs.tolist()):
+                before = ch.check_order(field, costs, moves)
+                after = ch.check_order(field, costs, sv.polish(field, costs, moves))
+                self.assertTrue(np.array_equal(before.final_field, after.final_field))
+                self.assertLessEqual(after.cost, before.cost)
+                saved += before.cost - after.cost
+        self.assertGreater(saved, 0)
 
 
 class TestSolve(unittest.TestCase):
