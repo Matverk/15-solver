@@ -2,7 +2,11 @@ import shutil
 import sys
 import time
 import numpy as np
-from colorama import init
+try:
+    from colorama import init
+except ImportError:     # без colorama вывод без цвета (см. defines.py)
+    def init(**kwargs):
+        pass
 import defines as ud    # константы и типы хранить здесь
 import checker as ch    # проверка ORDER и подсчёт целевой функции
 import solver as sv     # построение ORDER

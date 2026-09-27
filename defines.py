@@ -1,5 +1,9 @@
 from enum import Enum
-from colorama import Fore
+try:
+    from colorama import Fore
+except ImportError:     # без colorama вывод просто без цвета
+    class Fore:
+        GREEN = YELLOW = RED = ''
 
 DEFAULT_OUT_FNAME_SUFFIX = '_SOLVED.txt'
 
