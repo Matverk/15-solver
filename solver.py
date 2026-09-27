@@ -18,6 +18,8 @@
    берётся лучший. Поля до 9 клеток решаются перебором всех расположений.
 4. Из всей последовательности перемещений берётся префикс с наибольшей целевой функцией F.
    Если уже по первым линиям видно, что сборка не окупится (большие случайные поля), она бросается.
+   На полях больше 100 x 100 сборка не начинается, если не окупается даже по нижней оценке (сумма
+   расстояний фишек до мест с ценами ходов).
 5. Отдельно пробуется жадная установка только выгодных фишек (каждая дешевле 100), с нуля и после
    лучшего префикса полной сборки. На больших случайных полях выигрывает этот вариант.
    В ответ идёт вариант с наибольшей F.
@@ -64,6 +66,15 @@ CONSTRUCT_VARIANTS = tuple((away, col_first)
                            for col_first in (False, True))
 PORTFOLIO_MAX_CELLS = 400
 PORTFOLIO_DEEP = 2
+# на полях больше стольких клеток (по условию поле не больше 100 x 100) полная сборка не делается, если даже
+# по нижней оценке она не окупится: там первая же её линия, после которой это видно (construct, give_up),
+# собирается от минуты (200 x 200) до часов (1000 x 1000). На меньших полях сборка всё равно делается:
+# её начало бывает выгодным, даже когда вся сборка не окупается (дорогие ходы)
+SKIP_HOPELESS_MIN_CELLS = 100 * 100
+# вывод хода решения (main.py включает его на больших полях, где решение идёт долго): None - решатель
+# ничего не сообщает, иначе функция progress(text, stage), которую решатель вызывает в начале каждого этапа
+# (stage=True, text - название этапа) и по ходу этапа (stage=False, text - сколько сделано)
+progress = None
 GREEDY_BLOCK = 8    # сторона квадратов, по которым жадная установка ищет ближайшие выгодные фишки
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
@@ -81,12 +92,29 @@ RING_CW_STEP = (STEP_RIGHT, STEP_DOWN, STEP_DOWN, STEP_LEFT, STEP_LEFT, STEP_UP,
 OPPOSITE_STEP = (STEP_UP, STEP_DOWN, STEP_LEFT, STEP_RIGHT)
 
 
+def _report(text, stage=False):
+    """Сообщает о ходе решения, если вывод включён (progress)"""
+    if progress is not None:
+        progress(text, stage)
+
+
 class Board:
     """Поле с быстрыми операциями над списками Python. Все перемещения записываются в self.moves"""
+    # таблицы, которые зависят только от размеров поля и цен ходов (_build_tables), и для каких они
+    # (строк, столбцов, цены): последние построенные общие у всех Board с теми же размерами и ценами -
+    # на поле 1000 x 1000 их построение занимает 15 секунд
+    _tables_key = None
+    _tables = None
 
     def __init__(self, field, costs):
         self.rows, self.cols = field.shape
         self.size = field.size
+        key = (self.rows, self.cols, tuple(int(c) for c in costs))
+        if Board._tables_key == key:
+            self.__dict__.update(Board._tables)
+        else:
+            self._build_tables(costs)
+            Board._tables_key, Board._tables = key, dict(self.__dict__)
         self.cells = field.flatten().tolist()
         self.pos = [0] * self.size      # pos[k] - индекс клетки фишки k
         for idx, v in enumerate(self.cells):
@@ -96,6 +124,22 @@ class Board:
         self.locked = bytearray(self.size)  # 1 - клетку трогать нельзя (фишка уже собрана)
         self.moves = []                     # [фишка, направление]
         self.barrier = 0                    # ходы до этого номера не сокращаются (для отката попыток)
+        # наибольшая добавка к стоимости шага свободной клетки, который сдвигает другую фишку от её места
+        # (по номеру клетки, где эта фишка должна стоять; см. _away_penalty). 2 - только выбор из путей
+        # одной цены (цены в поиске - цена * COST_SCALE + 1)
+        self.away = [2] * self.size
+        # рабочие массивы для A*, чтобы не создавать их заново
+        self._stamp = 0
+        self._seen = [0] * self.size
+        self._g = [0] * self.size
+        self._par = [0] * self.size
+        self._jseen = [0] * (4*self.size)   # то же для совместного поиска (фишка, сторона свободной клетки)
+        self._jg = [0] * (4*self.size)
+        self._jpar = [0] * (4*self.size)
+        self._jact = [None] * (4*self.size)
+
+    def _build_tables(self, costs):
+        """Соседи клеток, цены ходов, оценки путей фишек и переходы свободной клетки вокруг фишки"""
         self.row_of = [i // self.cols for i in range(self.size)]
         self.col_of = [i % self.cols for i in range(self.size)]
         self.nbrs = []                      # соседи клетки: (индекс, вид шага)
@@ -117,10 +161,6 @@ class Board:
         route_cost = {d: c*COST_SCALE + 1 for d, c in cost_of.items()}
         self.route_cost = route_cost        # стоимость хода для поиска путей
         self.reward = ud.TILE_REWARD * COST_SCALE   # выигрыш за фишку в тех же единицах
-        # наибольшая добавка к стоимости шага свободной клетки, который сдвигает другую фишку от её места
-        # (по номеру клетки, где эта фишка должна стоять; см. _away_penalty). 2 - только выбор из путей
-        # одной цены (цены в поиске - цена * COST_SCALE + 1)
-        self.away = [2] * self.size
         # стоимость шага свободной клетки = стоимость хода фишки, которая едет ей навстречу
         self.blank_costs = tuple(route_cost[d] for d in TILE_DIR_FOR_BLANK_STEP)
         cu, cd, cl, cr = (route_cost[d] for d in (ud.UP_IVAL, ud.DOWN_IVAL, ud.LEFT_IVAL, ud.RIGHT_IVAL))
@@ -195,21 +235,11 @@ class Board:
                                   self._ring_step_keys[s1][s2][self.relocation_masks[s1][s2][0][2]])
                                  for s2 in range(4) if s2 != s1] for s1 in range(4)]
         # 8 клеток кольца вокруг каждой клетки (-1 - за краем поля)
-        self.ring_cells = []
-        for i in range(self.size):
-            r, c = self.row_of[i], self.col_of[i]
-            self.ring_cells.append(tuple((r+dr)*self.cols + c+dc if 0 <= r+dr < self.rows and 0 <= c+dc < self.cols else -1
-                                         for dr, dc in RING_OFFSETS))
-
-        # рабочие массивы для A*, чтобы не создавать их заново
-        self._stamp = 0
-        self._seen = [0] * self.size
-        self._g = [0] * self.size
-        self._par = [0] * self.size
-        self._jseen = [0] * (4*self.size)   # то же для совместного поиска (фишка, сторона свободной клетки)
-        self._jg = [0] * (4*self.size)
-        self._jpar = [0] * (4*self.size)
-        self._jact = [None] * (4*self.size)
+        r = np.repeat(np.arange(self.rows), self.cols)
+        c = np.tile(np.arange(self.cols), self.rows)
+        ring = [np.where((r+dr >= 0) & (r+dr < self.rows) & (c+dc >= 0) & (c+dc < self.cols),
+                         (r+dr)*self.cols + c+dc, -1).tolist() for dr, dc in RING_OFFSETS]
+        self.ring_cells = list(zip(*ring))
 
     # ---------------------------------------- базовые операции ----------------------------------------
     def step_blank(self, j):
@@ -800,6 +830,7 @@ class Board:
                     if self.pos[tile] == tile-1:
                         self.locked[tile-1] = 1
                 self.barrier = snap[5]
+                _report(f'на местах {self.locked.count(1)}, ходов {len(self.moves)}')
             else:
                 self._restore(snap)
             for tile in moved:      # сдвинутые кандидаты - в квадраты, где они теперь стоят
@@ -908,21 +939,29 @@ def solve(field, costs):
     # С нуля она пропускается, если сборка уже дала больше, чем сумма выгод всех фишек по отдельности
     # (жадная установка получает не больше ~80% этой суммы), а после сборки - если та поставила все фишки
     count = len(CONSTRUCT_VARIANTS) if field.size <= PORTFOLIO_MAX_CELLS else 1
+    lower, gain = full_solve_bounds(field, costs)
+    if field.size > SKIP_HOPELESS_MIN_CELLS and lower >= gain:
+        count = 0
+        _report(f'Полная сборка пропущена (стоит от {lower:_}, даёт {gain:_})'.replace('_', ' '), True)
     built = []  # (F, номер варианта, лучший префикс переоптимизированной сборки)
     for away, col_first in CONSTRUCT_VARIANTS[:count]:
-        moves = best_prefix(field, costs, polish(field, costs, construct(field, costs, True, away, col_first)))
+        _report('Сборка поля по линиям' + (f' (вариант {len(built)+1} из {count})' if count > 1 else ''), True)
+        moves = construct(field, costs, True, away, col_first)
+        _report('Переоптимизация ходов сборки', True)
+        moves = best_prefix(field, costs, polish(field, costs, moves))
         built.append((ch.check_order(field, costs, moves).target, len(built), moves))
     ranked = sorted(built, key=lambda v: (-v[0], v[1]))
-    prefix = ranked[0][2]
+    prefix = ranked[0][2] if ranked else []
     result = ch.check_order(field, costs, prefix)
     starts = []
-    if result.target < Board(field, costs).single_tiles_bound():
+    if not prefix or result.target < Board(field, costs).single_tiles_bound():
         starts.append([])
     if prefix and result.placed < field.size - 1:
         starts.append(prefix)
     variants = [prefix]
     for start in starts:
         for passes in ((True, False), (False,)):
+            _report(f'Жадная установка фишек (вариант {len(variants)} из {2*len(starts)})', True)
             board = Board(field, costs)
             board.apply_moves(start)
             for pay_travel in passes:
@@ -930,14 +969,33 @@ def solve(field, costs):
             variants.append(best_prefix(field, costs, board.moves))
     best = max(variants, key=lambda m: ch.check_order(field, costs, m).target)
     if best is not prefix:  # префиксы сборки уже переоптимизированы
+        _report('Переоптимизация ходов', True)
         candidates = [polish(field, costs, best)]
-    elif len(prefix) <= DEEP_POLISH_HEAVY_MOVES:
+    elif built and len(prefix) <= DEEP_POLISH_HEAVY_MOVES:
         chosen = sorted({v[1] for v in ranked[:PORTFOLIO_DEEP]} | {0})
         candidates = [built[k][2] for k in chosen]
     else:
         candidates = [prefix]
-    finals = [best_prefix(field, costs, deep_polish(field, costs, m)) for m in candidates]
+    finals = []
+    for m in candidates:
+        _report('Глубокая переоптимизация ходов', True)
+        finals.append(best_prefix(field, costs, deep_polish(field, costs, m)))
     return max(finals, key=lambda m: ch.check_order(field, costs, m).target)
+
+
+def full_solve_bounds(field, costs):
+    """Нижняя оценка стоимости полной сборки - каждая фишка проходит хотя бы расстояние до своего места
+    (сумма манхэттенских расстояний с ценами ходов по направлениям), и сколько она даёт: 100 за каждую
+    фишку не на месте"""
+    rows, cols = field.shape
+    flat = field.ravel()
+    cells = np.flatnonzero(flat != EMPTY)
+    goals = flat[cells] - 1     # фишка k должна стоять в клетке k-1
+    dr, dc = goals // cols - cells // cols, goals % cols - cells % cols
+    cost_of = {d: int(costs[ud.intdir2costidx[d]]) for d in ud.intdir2costidx}
+    lower = (np.where(dr > 0, dr * cost_of[ud.DOWN_IVAL], -dr * cost_of[ud.UP_IVAL]).sum() +
+             np.where(dc > 0, dc * cost_of[ud.RIGHT_IVAL], -dc * cost_of[ud.LEFT_IVAL]).sum())
+    return int(lower), ud.TILE_REWARD * int(np.count_nonzero(goals != cells))
 
 
 def deep_polish(field, costs, moves):
@@ -983,8 +1041,10 @@ def construct(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), col_fir
     cost_of = board.move_cost
     spent, counted, work = 0, 0, 0     # стоимость сделанных ходов, сколько ходов учтено, объём собранных линий
     r0 = c0 = 0     # левый верхний угол ещё не собранной области
+    lines = rows + cols - 5     # столько линий собирается до последнего блока 2 x 3 или 3 x 2
     while True:
         h, w = rows-r0, cols-c0
+        _report(f'собрано линий {r0+c0} из {lines}, ходов {len(board.moves)}')
         if h*w <= FINAL_BLOCK_MAX_CELLS and h <= 3 and w <= 3:
             board.solve_final_block(r0, c0)
             break
@@ -996,6 +1056,7 @@ def construct(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), col_fir
             # F в конце сборки при прогнозе стоимости остатка (все фишки на местах)
             best_case = ud.TILE_REWARD * (board.size - 1) - spent - GIVE_UP_OPTIMISM * spent / work * _line_work(h, w)
             if best_case < 0:
+                _report(f'не окупится, остановлена: собрано линий {r0+c0} из {lines}')
                 break   # дальше собирать нет смысла: лучший префикс возьмётся из уже сделанного
         if h > w or h == w and not col_first:  # собираем верхний ряд (здесь h >= 3)
             for j in range(w):
@@ -1110,6 +1171,8 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
         a, b = path[s], path[s+1]
         state[a], state[b] = state[b], EMPTY
         s += 1
+        if progress is not None and s % 4096 == 0:
+            _report(f'пройдено {100*s // len(path)}% ходов')
         for q in (lo_r, hi_r, lo_c, hi_c):
             if q[0] < s:
                 q.popleft()

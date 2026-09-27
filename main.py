@@ -1,8 +1,65 @@
+import shutil
 import sys
+import time
 import numpy as np
 import defines as ud    # константы и типы хранить здесь
 import checker as ch    # проверка ORDER и подсчёт целевой функции
 import solver as sv     # построение ORDER
+
+PROGRESS_MIN_CELLS = 1000   # на полях больше стольких клеток решение идёт долго: в консоль выводится его ход
+
+
+class ConsoleProgress:
+    """Ход решения в консоль, в поток ошибок (stderr), чтобы не мешать выводу результатов.
+    Каждый этап решения - строка со временем от начала. В терминале строка этапа обновляется на месте
+    не чаще раза в секунду; если вывод не в терминал (файл, консоль среды разработки), о ходе этапа
+    выводится новая строка не чаще раза в 10 секунд"""
+
+    def __init__(self, stream=sys.stderr):
+        self.stream = stream
+        self.inplace = stream.isatty()
+        self.period = 1 if self.inplace else 10
+        self.start = self.shown = time.monotonic()
+        self.stage = ''         # название текущего этапа
+        self.pending = None     # последнее ещё не выведенное сообщение о ходе этапа
+        self.width = 0          # длина строки, которая обновляется на месте (0 - такой строки нет)
+
+    def __call__(self, text, stage=False):
+        """Функция для solver.progress: начало этапа (stage=True) или сообщение о его ходе"""
+        if stage:
+            self._end_stage()
+            self.stage = text
+            self._show(text)
+        else:
+            self.pending = text
+            if time.monotonic() - self.shown >= self.period:
+                self._show(f'{self.stage}: {text}')
+
+    def done(self):
+        """Решение закончено: последнее состояние этапа и общее время"""
+        self._end_stage()
+        self._show('Решение готово')
+        self._end_stage()
+
+    def _end_stage(self):
+        if self.pending is not None:
+            self._show(f'{self.stage}: {self.pending}')
+        if self.width:
+            self.stream.write('\n')
+            self.width = 0
+
+    def _show(self, text):
+        self.shown = time.monotonic()
+        self.pending = None
+        seconds = int(self.shown - self.start)
+        line = f'[{seconds // 60:2d}:{seconds % 60:02d}] {text}'
+        if self.inplace:    # длиннее ширины окна строку на месте не обновить: она переносится
+            line = line[:shutil.get_terminal_size().columns - 1]
+            self.stream.write('\r' + line.ljust(self.width))
+            self.width = len(line)
+        else:
+            self.stream.write(line + '\n')
+        self.stream.flush()
 
 
 def process_input_data(in_fpath):
@@ -145,7 +202,11 @@ if __name__ == '__main__':
                 sys.exit(1)
             print('ORDER корректен')
         else:           # ORDER не задан - режим решения
+            if field.size > PROGRESS_MIN_CELLS:
+                sv.progress = ConsoleProgress()
             order = np.array(sv.solve(field, costs), dtype=int).reshape(-1, 2)
+            if sv.progress is not None:
+                sv.progress.done()
             result = ch.check_order(field, costs, order)    # решение проверяется независимо
             print('ORDER построен')
 

@@ -1,4 +1,5 @@
 """Тесты решателя. Запуск из корня репозитория: python -m unittest discover tests"""
+import io
 import random
 import unittest
 
@@ -7,6 +8,7 @@ import numpy as np
 import checker as ch
 import defines as ud
 import solver as sv
+from main import ConsoleProgress
 
 E = ud.EMPTY_CELL_VALUE
 
@@ -174,6 +176,77 @@ class TestSolve(unittest.TestCase):
                 got = ch.check_order(field, costs, sv.solve(field, costs)).target
                 best = max(ch.check_order(field, costs, walk).target for walk in _blank_walks(field))
                 self.assertEqual(got, best)
+
+
+class TestProgress(unittest.TestCase):
+    def test_solver_reports(self):
+        """Решатель сообщает об этапах и ходе сборки. На поле больше 100 x 100, где полная сборка заведомо
+        не окупится (ход стоит 60), она пропускается"""
+        calls = []
+        sv.progress = lambda text, stage: calls.append((text, stage))
+        try:
+            rng = random.Random(9)
+            sv.solve(random_field(rng, 12, 12), np.array([1, 1, 1, 1]))
+            self.assertEqual(calls[0], ('Сборка поля по линиям (вариант 1 из 12)', True))
+            self.assertIn(('собрано линий 0 из 19, ходов 0', False), calls)
+            calls.clear()
+            field, costs = random_field(rng, 101, 101), np.array([60, 60, 60, 60])
+            moves = sv.solve(field, costs)
+            self.assertTrue(calls[0][0].startswith('Полная сборка пропущена'))
+            self.assertFalse(any(text.startswith('Сборка поля') for text, _ in calls))
+            self.assertGreaterEqual(ch.check_order(field, costs, moves).target, ud.TILE_REWARD * ch.count_placed(field))
+        finally:
+            sv.progress = None
+
+    def test_full_solve_bounds(self):
+        """Нижняя оценка полной сборки: 2 едет вправо (цена 4), 1 - влево (3); выигрыш - за 2 фишки не на местах"""
+        field = np.array([[2, 1], [3, E]])
+        self.assertEqual(sv.full_solve_bounds(field, np.array([1, 2, 3, 4])), (7, 200))
+
+    def test_shared_tables(self):
+        """Таблицы Board общие у полей с теми же размерами и ценами, состояние поля - своё"""
+        rng = random.Random(10)
+        costs = np.array([1, 2, 3, 4])
+        a, b = sv.Board(random_field(rng, 5, 6), costs), sv.Board(random_field(rng, 5, 6), costs)
+        self.assertIs(a.nbrs, b.nbrs)
+        self.assertIsNot(a.cells, b.cells)
+        self.assertIsNot(a.away, b.away)
+        self.assertIsNot(sv.Board(random_field(rng, 5, 6), np.array([1, 1, 1, 1])).nbrs, a.nbrs)
+
+    def test_console_file(self):
+        """Вывод не в терминал: строка на этап, последнее сообщение о ходе этапа - перед следующим этапом
+        (сообщения выводятся не чаще раза в 10 секунд)"""
+        out = io.StringIO()
+        progress = ConsoleProgress(out)
+        progress('Этап 1', True)
+        progress('сделано 1')
+        progress('сделано 2')
+        progress('Этап 2', True)
+        progress.done()
+        lines = [line[8:] for line in out.getvalue().splitlines()]     # без времени «[ 0:00] »
+        self.assertEqual(lines, ['Этап 1', 'Этап 1: сделано 2', 'Этап 2', 'Решение готово'])
+
+    def test_console_terminal(self):
+        """В терминале строка этапа обновляется на месте (возврат каретки), остаток более длинной прежней
+        строки затирается"""
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+        out = Terminal()
+        progress = ConsoleProgress(out)
+        progress.period = 0     # каждое сообщение выводится сразу
+        progress('Этап 1', True)
+        progress('сделано 10 из 10')
+        progress('сделано 2')
+        progress('Этап 2', True)
+        progress.done()
+        screen = []     # что видно в терминале: каждый вывод после возврата каретки пишется поверх строки
+        for line in out.getvalue().split('\n'):
+            shown = ''
+            for part in line.split('\r'):
+                shown = part + shown[len(part):]
+            screen.append(shown[8:].rstrip())
+        self.assertEqual(screen, ['Этап 1: сделано 2', 'Этап 2', 'Решение готово', ''])
 
 
 def _blank_walks(field):
