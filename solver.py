@@ -52,7 +52,7 @@ POLISH_SHAPES = ((3, 3), (2, 4), (4, 2))
 POLISH_NODE_LIMIT = 300
 # дополнительная переоптимизация результата (deep_polish): формы прямоугольников; решения длиннее
 # LIGHT ходов получают один лёгкий проход, не длиннее HEAVY - ещё и проходы участками до 40 ходов
-DEEP_POLISH_SHAPES = ((4, 4), (3, 5), (5, 3))
+DEEP_POLISH_SHAPES = ((4, 4), (3, 5), (5, 3))     # не больше 16 клеток: _box_path отводит клетке 4 бита
 DEEP_POLISH_LIGHT_MOVES = 4000
 DEEP_POLISH_HEAVY_MOVES = 400
 EXACT_MAX_CELLS = 9     # поля не больше стольких клеток (3 x 3, 2 x 4) решаются полным перебором расположений
@@ -741,20 +741,25 @@ class Board:
         self.locked[x] = 0
 
     def _snapshot(self):
-        """Запоминает состояние, чтобы попробовать вариант и откатить его"""
-        snap = (self.cells[:], self.pos[:], self.blank, bytes(self.locked), len(self.moves), self.barrier)
+        """Запоминает состояние, чтобы попробовать вариант и откатить его: закреплённые клетки, число ходов
+        и границу сокращения ходов. Ходы после снимка не сокращаются с ходами до него, поэтому _restore
+        возвращает поле, отменяя их с конца (копия всего поля на 1000 x 1000 стоила 20 мс на попытку)"""
+        snap = (bytes(self.locked), len(self.moves), self.barrier)
         self.barrier = len(self.moves)
         return snap
 
     def _restore(self, snap):
-        self.cells, self.pos, self.blank = snap[0], snap[1], snap[2]
-        self.locked = bytearray(snap[3])
-        del self.moves[snap[4]:]
-        self.barrier = snap[5]
+        cells, pos = self.cells, self.pos
+        for tile, _ in reversed(self.moves[snap[1]:]):  # фишка возвращается в клетку, где сейчас свободная
+            z, x = self.blank, pos[tile]
+            cells[z], pos[tile], cells[x], self.blank = tile, z, EMPTY, x
+        del self.moves[snap[1]:]
+        self.locked = bytearray(snap[0])
+        self.barrier = snap[2]
 
     def _cost_since(self, snap):
         """Стоимость ходов после снимка (в единицах поиска путей)"""
-        return sum(self.route_cost[d] for _, d in self.moves[snap[4]:])
+        return sum(self.route_cost[d] for _, d in self.moves[snap[1]:])
 
     def _wdist(self, a, b, step_costs):
         """Взвешенное манхэттенское расстояние от клетки a до клетки b"""
@@ -778,6 +783,7 @@ class Board:
         for i in range(self.size - 1):
             if self.cells[i] == i+1:
                 self.locked[i] = 1
+        in_place = self.locked.count(1)     # для вывода хода решения
         min_step = min(self.step_lb_v, self.step_lb_h)
         # кандидаты разложены по квадратам GREEDY_BLOCK x GREEDY_BLOCK поля: квадраты просматриваются по
         # возрастанию оценки подвода свободной клетки, пока она не превысит лучшую найденную оценку
@@ -824,13 +830,14 @@ class Board:
                 placed = True
             except RuntimeError:
                 placed = False
-            moved = {tile for tile, _ in self.moves[snap[4]:]}
+            moved = {tile for tile, _ in self.moves[snap[1]:]}
             if placed and spent - (0 if pay_travel else best_travel) < self.reward:
                 for tile in moved:    # закрепляем и те, что попали на место попутно
-                    if self.pos[tile] == tile-1:
+                    if self.pos[tile] == tile-1 and not self.locked[tile-1]:
                         self.locked[tile-1] = 1
-                self.barrier = snap[5]
-                _report(f'на местах {self.locked.count(1)}, ходов {len(self.moves)}')
+                        in_place += 1
+                self.barrier = snap[2]
+                _report(f'на местах {in_place}, ходов {len(self.moves)}')
             else:
                 self._restore(snap)
             for tile in moved:      # сдвинутые кандидаты - в квадраты, где они теперь стоят
@@ -1192,7 +1199,8 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
 
 def _box_geometry(h, w, cost_up, cost_down, cost_left, cost_right, tile_costs):
     """Прямоугольник h x w (номер клетки q = строка * w + столбец): соседи клеток с ценой шага свободной
-    клетки к ним и dist[g][q] - оценка стоимости пути фишки из клетки q в клетку g (взвешенное расстояние)"""
+    клетки к ним, dist[g][q] - оценка стоимости пути фишки из клетки q в клетку g (взвешенное расстояние)
+    и сдвиги 4 бит клеток в числе-расположении (_box_path)"""
     c_down, c_up, c_right, c_left = tile_costs
     adj = []
     for q in range(h*w):
@@ -1215,21 +1223,68 @@ def _box_geometry(h, w, cost_up, cost_down, cost_left, cost_right, tile_costs):
             dr, dc = gr - q // w, gc - q % w
             row.append((dr*c_down if dr > 0 else -dr*c_up) + (dc*c_right if dc > 0 else -dc*c_left))
         dist.append(row)
-    return adj, dist
+    return adj, dist, [4*(h*w-1-q) for q in range(h*w)]
 
 
 def _box_path(geom, start, goal, bound, node_limit):
     """Самый дешёвый путь свободной клетки в прямоугольнике от расположения start до goal, если он дешевле
     bound: список номеров клеток, где по очереди стоит свободная клетка. None - такого пути нет,
     False - поиск превысил node_limit. A*, оценка - сумма взвешенных расстояний фишек до их мест в goal.
-    Фишки перенумеровываются номерами своих клеток в goal, так что goal - это (0, 1, 2, ...)"""
-    adj, dist = geom
+    Фишки перенумеровываются номерами своих клеток в goal, так что goal - это (0, 1, 2, ...).
+    Расположение хранится одним числом (клетка q - 4 бита, первая клетка - старшие), элемент кучи - тоже
+    одно число ((f * bound + h) * 16 + клетка свободной) * 16^n + расположение: числа сравниваются быстрее
+    кортежей (поиск быстрее на четверть), а порядок тот же, что у кортежей (f, h, g, клетка свободной,
+    расположение)"""
+    adj, dist, shift = geom
     goal_q = {v: q for q, v in enumerate(goal)}
     blank = goal_q[EMPTY]
-    start = tuple(goal_q[v] for v in start)
+    start = [goal_q[v] for v in start]
     h0 = sum(dist[v][q] for q, v in enumerate(start) if v != blank)
     if h0 >= bound:
         return None
+    bits = 4*len(goal)
+    mask = (1 << bits) - 1
+    code = 0
+    for v in start:
+        code = code*16 + v
+    best = {code: 0}
+    parent = {code: None}   # расположение -> (предыдущее, клетка свободной в нём)
+    heap = [((h0*bound + h0)*16 + start.index(blank) << bits) | code]
+    while heap:
+        node_limit -= 1
+        if node_limit < 0:
+            return False
+        item = heapq.heappop(heap)
+        st = item & mask
+        rest = item >> bits
+        zq = rest & 15
+        f, h = divmod(rest >> 4, bound)
+        g = f - h
+        if g > best[st]:
+            continue
+        if h == 0:  # все фишки на местах goal, значит и свободная клетка
+            path = [zq]
+            link = parent[st]
+            while link is not None:
+                st, z = link
+                path.append(z)
+                link = parent[st]
+            return path[::-1]
+        sz = shift[zq]
+        for jq, c in adj[zq]:
+            ng = g + c
+            sj = shift[jq]
+            v = (st >> sj) & 15
+            nh = h - dist[v][jq] + dist[v][zq]
+            nf = ng + nh
+            if nf >= bound:
+                continue
+            nt = st + ((v - blank) << sz) + ((blank - v) << sj)    # фишка v из jq в zq, свободная - в jq
+            if ng < best.get(nt, bound):
+                best[nt] = ng
+                parent[nt] = (st, zq)
+                heapq.heappush(heap, ((nf*bound + nh)*16 + jq << bits) | nt)
+    return None
     best = {start: 0}
     parent = {start: None}
     heap = [(h0, h0, 0, start.index(blank), start)]
