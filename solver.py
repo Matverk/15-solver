@@ -24,6 +24,7 @@
    лучшего префикса полной сборки. На больших случайных полях выигрывает этот вариант.
    В ответ идёт вариант с наибольшей F.
 """
+import bisect
 import heapq
 from collections import deque
 import numpy as np
@@ -52,6 +53,7 @@ POLISH_SHAPES = ((3, 3), (2, 4), (4, 2))
 POLISH_NODE_LIMIT = 300
 # дополнительная переоптимизация результата (deep_polish): формы прямоугольников; решения длиннее
 # LIGHT ходов получают один лёгкий проход, не длиннее HEAVY - ещё и проходы участками до 40 ходов
+# с оценкой по конфликтам в линиях (_box_path_lc)
 DEEP_POLISH_SHAPES = ((4, 4), (3, 5), (5, 3))     # не больше 16 клеток: _box_path отводит клетке 4 бита
 DEEP_POLISH_LIGHT_MOVES = 4000
 DEEP_POLISH_HEAVY_MOVES = 400
@@ -1008,7 +1010,9 @@ def full_solve_bounds(field, costs):
 def deep_polish(field, costs, moves):
     """Переоптимизация в прямоугольниках до 4 x 4 (3 x 5, 5 x 3) участками до 24-40 ходов. Каждый поиск
     дороже, чем в polish, поэтому чем короче решение, тем больше проходов и длиннее участки: на малых полях
-    решение укорачивается на 10-25%, на полях 20 x 20 и больше - на 0,5%"""
+    решение укорачивается на 10-25%, на полях 20 x 20 и больше - на 0,5%. На коротких решениях поиски
+    длинные, и в них окупается более точная оценка (конфликты в линиях): малые поля решаются на 15-20%
+    быстрее. На длинных решениях поиски в основном короткие, там она только добавляет время"""
     if len(moves) > DEEP_POLISH_LIGHT_MOVES:
         return polish(field, costs, moves, DEEP_POLISH_SHAPES, 5000, 24)
     heavy = len(moves) <= DEEP_POLISH_HEAVY_MOVES
@@ -1022,7 +1026,7 @@ def deep_polish(field, costs, moves):
     current = price(moves)
     for node_limit, max_len, repeats in levels:
         for _ in range(repeats):
-            shorter = polish(field, costs, moves, DEEP_POLISH_SHAPES, node_limit, max_len)
+            shorter = polish(field, costs, moves, DEEP_POLISH_SHAPES, node_limit, max_len, conflicts=heavy)
             if price(shorter) >= current:
                 break
             moves, current = shorter, price(shorter)
@@ -1093,12 +1097,13 @@ def _line_work(h, w):
     return work
 
 
-def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIMIT, max_len=None):
+def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIMIT, max_len=None, conflicts=False):
     """Удешевляет последовательность перемещений, не меняя конечного расположения фишек.
     От каждого хода берётся самый длинный участок пути свободной клетки, который целиком лежит в прямоугольнике
     одной из форм shapes, и заменяется самым дешёвым путём между теми же расположениями фишек в этом
     прямоугольнике (A*, не больше node_limit состояний). Так сокращаются лишние обходы, которые получаются,
-    когда путь выбирается ради попутного сдвига фишек к их местам (около 2,5% ходов полной сборки)"""
+    когда путь выбирается ради попутного сдвига фишек к их местам (около 2,5% ходов полной сборки).
+    conflicts=True - поиск с оценкой по конфликтам в линиях (_box_path_lc)"""
     rows, cols = field.shape
     state = field.flatten().tolist()
     cost_of = {d: int(costs[ud.intdir2costidx[d]]) * COST_SCALE + 1 for d in ud.intdir2costidx}
@@ -1112,6 +1117,7 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
         path.append(path[-1] - offset[d])
     fits = {(h, w) for a, b in shapes for h in range(1, a+1) for w in range(1, b+1)}
     geometry = {}   # (h, w) -> соседи клеток прямоугольника с ценами шагов и таблица расстояний (_box_geometry)
+    search = _box_path_lc if conflicts else _box_path
     start_state = state[:]
     # окно [s, e] пути двигается вперёд; границы охватывающего прямоугольника - по очередям номеров клеток
     # пути с возрастающими (для минимума) и убывающими (для максимума) строками и столбцами
@@ -1167,7 +1173,7 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
                 qb = (b//cols - r0)*w + b % cols - c0
                 local[qa], local[qb] = local[qb], EMPTY
                 bound += step_cost[b - a]
-            new = _box_path(geom, start, local, bound, node_limit)
+            new = search(geom, start, local, bound, node_limit)
             if isinstance(new, list):
                 path[s:e+1] = [(r0+q//w)*cols + c0 + q % w for q in new]
                 failed_end = -1
@@ -1198,12 +1204,15 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
 
 
 def _box_geometry(h, w, cost_up, cost_down, cost_left, cost_right, tile_costs):
-    """Прямоугольник h x w (номер клетки q = строка * w + столбец): соседи клеток с ценой шага свободной
-    клетки к ним, dist[g][q] - оценка стоимости пути фишки из клетки q в клетку g (взвешенное расстояние)
-    и сдвиги 4 бит клеток в числе-расположении (_box_path)"""
+    """Прямоугольник h x w (номер клетки q = строка * w + столбец) для _box_path: соседи клеток с ценой шага
+    свободной клетки к ним, dist[g][q] - оценка стоимости пути фишки из клетки q в клетку g (взвешенное
+    расстояние), сдвиги 4 бит клеток в числе-расположении по строкам и по столбцам, цены конфликтов в линиях
+    (фишка уходит из строки и возвращается: ход вверх + ход вниз; из столбца: влево + вправо) и память
+    для конфликтов в линиях по содержимому линии"""
     c_down, c_up, c_right, c_left = tile_costs
+    n = h*w
     adj = []
-    for q in range(h*w):
+    for q in range(n):
         r, c = divmod(q, w)
         nb = []
         if r > 0:
@@ -1216,14 +1225,35 @@ def _box_geometry(h, w, cost_up, cost_down, cost_left, cost_right, tile_costs):
             nb.append((q+1, cost_right))
         adj.append(nb)
     dist = []
-    for g in range(h*w):
+    for g in range(n):
         gr, gc = divmod(g, w)
         row = []
-        for q in range(h*w):
+        for q in range(n):
             dr, dc = gr - q // w, gc - q % w
             row.append((dr*c_down if dr > 0 else -dr*c_up) + (dc*c_right if dc > 0 else -dc*c_left))
         dist.append(row)
-    return adj, dist, [4*(h*w-1-q) for q in range(h*w)]
+    shift = [4*(n-1-q) for q in range(n)]                       # по строкам: клетка 0 - старшие 4 бита
+    tshift = [4*(n-1-(q % w)*h - q // w) for q in range(n)]      # по столбцам (транспонированное)
+    return adj, dist, shift, tshift, h, w, c_up + c_down, c_left + c_right, {}
+
+
+def _line_conflicts(content, length, blank, own, goal_pos):
+    """Сколько фишек линии должны выйти из неё и вернуться: фишки, чьё место в этой же линии (own),
+    стоят в ней в порядке goal_pos; уйти должны все, кроме самой длинной возрастающей цепочки.
+    content - номера фишек линии по 4 бита, первая клетка - старшие"""
+    seq = []
+    for k in range(length-1, -1, -1):
+        v = (content >> 4*k) & 15
+        if v != blank and own(v):
+            seq.append(goal_pos(v))
+    tails = []  # самая длинная возрастающая подпоследовательность
+    for x in seq:
+        k = bisect.bisect_left(tails, x)
+        if k == len(tails):
+            tails.append(x)
+        else:
+            tails[k] = x
+    return len(seq) - len(tails)
 
 
 def _box_path(geom, start, goal, bound, node_limit):
@@ -1235,7 +1265,7 @@ def _box_path(geom, start, goal, bound, node_limit):
     одно число ((f * bound + h) * 16 + клетка свободной) * 16^n + расположение: числа сравниваются быстрее
     кортежей (поиск быстрее на четверть), а порядок тот же, что у кортежей (f, h, g, клетка свободной,
     расположение)"""
-    adj, dist, shift = geom
+    adj, dist, shift = geom[:3]
     goal_q = {v: q for q, v in enumerate(goal)}
     blank = goal_q[EMPTY]
     start = [goal_q[v] for v in start]
@@ -1285,33 +1315,110 @@ def _box_path(geom, start, goal, bound, node_limit):
                 parent[nt] = (st, zq)
                 heapq.heappush(heap, ((nf*bound + nh)*16 + jq << bits) | nt)
     return None
-    best = {start: 0}
-    parent = {start: None}
-    heap = [(h0, h0, 0, start.index(blank), start)]
+
+
+def _box_path_lc(geom, start, goal, bound, node_limit):
+    """Самый дешёвый путь свободной клетки в прямоугольнике от расположения start до goal, если он дешевле
+    bound: список номеров клеток, где по очереди стоит свободная клетка. None - такого пути нет,
+    False - поиск превысил node_limit. Фишки перенумеровываются номерами своих клеток в goal,
+    так что goal - это (0, 1, 2, ...).
+    A*, оценка - сумма взвешенных расстояний фишек до их мест в goal плюс конфликты в линиях: если две фишки
+    стоят в строке, где их места, но в обратном порядке, одна из них должна выйти из строки и вернуться
+    (ход вверх и ход вниз), то же для столбцов. С конфликтами поиск раскрывает вдвое меньше состояний.
+    Расположение хранится числом по строкам и числом по столбцам (клетка - 4 бита): содержимое строки или
+    столбца - часть числа, конфликты в линии запоминаются по содержимому. Элемент кучи - тоже одно число
+    ((f * bound + h) * 16 + клетка свободной) * 16^2n + расположения: числа сравниваются быстрее кортежей"""
+    adj, dist, shift, tshift, h, w, vcost, hcost, memo = geom
+    n = h*w
+    goal_q = {v: q for q, v in enumerate(goal)}
+    blank = goal_q[EMPTY]
+    start = [goal_q[v] for v in start]
+    tables = memo.get(blank)
+    if tables is None:  # конфликты в строке r / столбце c по содержимому
+        tables = memo[blank] = ([{} for _ in range(h)], [{} for _ in range(w)])
+    row_memo, col_memo = tables
+    row_sh = [4*(n-(r+1)*w) for r in range(h)]  # строка r - биты row_sh[r] .. row_sh[r] + 4w числа по строкам
+    col_sh = [4*(n-(c+1)*h) for c in range(w)]
+    row_mask, col_mask = (1 << 4*w) - 1, (1 << 4*h) - 1
+    row_of, col_of = [q // w for q in range(n)], [q % w for q in range(n)]
+
+    def row_cost(r, content):
+        cost = row_memo[r][content] = vcost * _line_conflicts(content, w, blank, lambda v: v // w == r,
+                                                               lambda v: v % w)
+        return cost
+
+    def col_cost(c, content):
+        cost = col_memo[c][content] = hcost * _line_conflicts(content, h, blank, lambda v: v % w == c,
+                                                               lambda v: v // w)
+        return cost
+
+    code = tcode = 0
+    for q, v in enumerate(start):
+        code |= v << shift[q]
+        tcode |= v << tshift[q]
+    h0 = sum(dist[v][q] for q, v in enumerate(start) if v != blank)
+    h0 += sum(row_cost(r, (code >> row_sh[r]) & row_mask) for r in range(h))
+    h0 += sum(col_cost(c, (tcode >> col_sh[c]) & col_mask) for c in range(w))
+    if h0 >= bound:
+        return None
+    bits = 4*n
+    mask = (1 << bits) - 1
+    best = {code: 0}
+    parent = {code: None}   # расположение -> (предыдущее, клетка свободной в нём)
+    heap = [(((h0*bound + h0)*16 + start.index(blank) << bits | code) << bits) | tcode]
     while heap:
         node_limit -= 1
         if node_limit < 0:
             return False
-        _, h, g, zq, st = heapq.heappop(heap)
+        item = heapq.heappop(heap)
+        tt = item & mask
+        rest = item >> bits
+        st = rest & mask
+        rest >>= bits
+        zq = rest & 15
+        f, hh = divmod(rest >> 4, bound)
+        g = f - hh
         if g > best[st]:
             continue
-        if h == 0:  # все фишки на местах goal, значит и свободная клетка
-            path = []
-            while st is not None:
-                path.append(st.index(blank))
-                st = parent[st]
+        if hh == 0:  # все фишки на местах goal, значит и свободная клетка
+            path = [zq]
+            link = parent[st]
+            while link is not None:
+                st, z = link
+                path.append(z)
+                link = parent[st]
             return path[::-1]
+        rz, cz = row_of[zq], col_of[zq]
+        sz, tz = shift[zq], tshift[zq]
         for jq, c in adj[zq]:
             ng = g + c
-            v = st[jq]
-            nh = h - dist[v][jq] + dist[v][zq]
-            if ng + nh >= bound:
+            sj, tj = shift[jq], tshift[jq]
+            v = (st >> sj) & 15
+            nt = st + ((v - blank) << sz) + ((blank - v) << sj)     # фишка v из jq в zq, свободная - в jq
+            ntt = tt + ((v - blank) << tz) + ((blank - v) << tj)
+            nh = hh - dist[v][jq] + dist[v][zq]
+            # фишка v меняется местами со свободной клеткой, поэтому порядок фишек меняется только в одной
+            # линии: при ходе по вертикали - в строке, где место v (если v входит в неё или выходит из неё),
+            # по горизонтали - в таком же столбце
+            if row_of[jq] != rz:
+                r = row_of[v]
+                if r == rz or r == row_of[jq]:
+                    m, sh = row_memo[r], row_sh[r]
+                    x, y = (st >> sh) & row_mask, (nt >> sh) & row_mask
+                    a, b = m.get(x), m.get(y)
+                    nh += (row_cost(r, y) if b is None else b) - (row_cost(r, x) if a is None else a)
+            else:
+                r = col_of[v]
+                if r == cz or r == col_of[jq]:
+                    m, sh = col_memo[r], col_sh[r]
+                    x, y = (tt >> sh) & col_mask, (ntt >> sh) & col_mask
+                    a, b = m.get(x), m.get(y)
+                    nh += (col_cost(r, y) if b is None else b) - (col_cost(r, x) if a is None else a)
+            nf = ng + nh
+            if nf >= bound:
                 continue
-            nt = list(st)
-            nt[zq], nt[jq] = v, blank
-            nt = tuple(nt)
             if ng < best.get(nt, bound):
                 best[nt] = ng
-                parent[nt] = st
-                heapq.heappush(heap, (ng + nh, nh, ng, jq, nt))
+                parent[nt] = (st, zq)
+                heapq.heappush(heap, (((nf*bound + nh)*16 + jq << bits | nt) << bits) | ntt)
     return None

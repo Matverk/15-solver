@@ -121,6 +121,37 @@ class TestPolish(unittest.TestCase):
                 after_total += after.cost
         self.assertLess(after_total, 0.9 * before_total)
 
+    def test_box_path_conflicts(self):
+        """Поиск в окне с конфликтами в линиях находит пути той же стоимости, что и без них (оценка
+        не завышает стоимость), и найденный путь переводит расположение start в goal"""
+        rng = random.Random(12)
+        moved = 0
+        for k in range(60):
+            # окна до 9 клеток - случайные расположения, больше - недалеко от goal (иначе поиск долгий)
+            h, w, steps = rng.choice([(3, 3, 300), (2, 4, 300), (4, 2, 300), (2, 3, 300)] if k % 3 else
+                                     [(4, 4, 30), (3, 5, 30), (5, 3, 30), (3, 4, 40)])
+            tile = [rng.choice([1, 2, 5, 30]) for _ in range(4)]    # цены фишки вниз, вверх, вправо, влево
+            geom = sv._box_geometry(h, w, *tile, tile)
+            goal = list(range(1, h*w)) + [E]
+            rng.shuffle(goal)
+            start, z = goal[:], goal.index(E)
+            for _ in range(steps):  # случайный путь свободной клетки от goal
+                j = rng.choice(geom[0][z])[0]
+                start[z], start[j], z = start[j], E, j
+            with self.subTest(h=h, w=w, tile=tile, start=start, goal=goal):
+                paths = [search(geom, start, goal, 10**6, 10**6) for search in (sv._box_path, sv._box_path_lc)]
+                prices = []
+                for path in paths:
+                    cells, price = start[:], 0
+                    for a, b in zip(path, path[1:]):
+                        price += dict(geom[0][a])[b]    # KeyError - шаг не в соседнюю клетку
+                        cells[a], cells[b] = cells[b], E
+                    self.assertEqual(cells, goal)
+                    prices.append(price)
+                self.assertEqual(prices[0], prices[1])
+                moved += prices[0] > 0
+        self.assertGreater(moved, 50)
+
 
 class TestSolve(unittest.TestCase):
     def test_hardest_3x3(self):
