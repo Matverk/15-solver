@@ -40,13 +40,14 @@ class TestConstruct(unittest.TestCase):
             self.assertEqual(result.placed, rows*cols-1 if ch.is_solvable(field) else rows*cols-2)
 
     def test_cost_20x20(self):
-        """Полная сборка случайного поля 20 x 20 при единичных ценах дешевле 2 * 20^3 ходов
-        (без попутного сдвига фишек к их местам выходило около 2.4 * 20^3)"""
+        """Полная сборка случайного поля 20 x 20 при единичных ценах дешевле 1.8 * 20^3 ходов
+        (сейчас около 1.76 * 20^3; с одинаковой добавкой за любой сдвиг фишки от места выходило 1.84 * 20^3,
+        без попутного сдвига фишек к их местам - около 2.4 * 20^3)"""
         rng = random.Random(6)
         costs = np.array([1, 1, 1, 1])
         total = sum(ch.check_order(field, costs, sv.construct(field, costs)).cost
                     for field in (random_field(rng, 20, 20) for _ in range(3)))
-        self.assertLess(total / 3, 2 * 20**3)
+        self.assertLess(total / 3, 1.8 * 20**3)
 
     def test_give_up(self):
         """Сборка бросается на большом случайном поле, где она не окупится, и доводится до конца там, где окупается"""
