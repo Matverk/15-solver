@@ -1,0 +1,316 @@
+"""Тесты решателя. Запуск из корня репозитория: python -m unittest discover tests"""
+import io
+import random
+import unittest
+
+import numpy as np
+
+import checker as ch
+import defines as ud
+from main import writeout_result
+import solver as sv
+from main import ConsoleProgress
+
+E = ud.EMPTY_CELL_VALUE
+OUT_FPATH = 'testgenout.txt'
+
+
+def random_field(rng, rows, cols):
+    vals = list(range(1, rows*cols)) + [E]
+    rng.shuffle(vals)
+    return np.array(vals).reshape(rows, cols)
+
+
+class GenRandomField(unittest.TestCase):
+    def test_write_rand_field_to_file(self):
+        """Создание 1 случайной задачи в новом файле"""
+        rng = random.Random()
+        rows, cols = 4, 4
+        field = random_field(rng, rows, cols)
+        costs = np.array([2, 1, 1, 1], dtype=int)
+        order = []
+        ch_res = ch.check_order(field, costs, order)
+        writeout_result(OUT_FPATH, ch_res.target, ch_res.final_field, costs, order)
+
+
+class TestConstruct(unittest.TestCase):
+    def test_random_boards(self):
+        """Сборка без обрезки: решаемое поле собирается целиком, нерешаемое - кроме одной фишки.
+        Цены до 4, поэтому последний блок (не больше 21 хода) выгодно собирать полностью."""
+        rng = random.Random(1)
+        for _ in range(300):
+            rows, cols = rng.randint(2, 8), rng.randint(2, 8)
+            field = random_field(rng, rows, cols)
+            costs = np.array([rng.randint(1, 4) for _ in range(4)])
+            with self.subTest(field=field.tolist(), costs=costs.tolist()):
+                result = ch.check_order(field, costs, sv.construct(field, costs))
+                want = rows*cols-1 if ch.is_solvable(field) else rows*cols-2
+                self.assertEqual(result.placed, want)
+
+    def test_variants(self):
+        """Все варианты сборки (веса добавки, сначала столбец у квадратной области) собирают поле так же полно"""
+        rng = random.Random(6)
+        for _ in range(40):
+            n = rng.randint(3, 7)
+            rows, cols = n, n + rng.choice([0, 0, 1])
+            field = random_field(rng, rows, cols)
+            costs = np.array([rng.randint(1, 4) for _ in range(4)])
+            want = rows*cols-1 if ch.is_solvable(field) else rows*cols-2
+            for away, col_first in sv.CONSTRUCT_VARIANTS:
+                with self.subTest(field=field.tolist(), costs=costs.tolist(), away=away, col_first=col_first):
+                    moves = sv.construct(field, costs, away=away, col_first=col_first)
+                    self.assertEqual(ch.check_order(field, costs, moves).placed, want)
+
+    def test_narrow_boards(self):
+        """Поля шириной или высотой 2: последние две фишки линии часто требуют перебора в окне"""
+        rng = random.Random(2)
+        for rows, cols in [(2, 12), (12, 2), (3, 10), (10, 3)] * 10:
+            field = random_field(rng, rows, cols)
+            result = ch.check_order(field, np.array([1, 1, 1, 1]), sv.construct(field, np.array([1, 1, 1, 1])))
+            self.assertEqual(result.placed, rows*cols-1 if ch.is_solvable(field) else rows*cols-2)
+
+    def test_cost_20x20(self):
+        """Полная сборка случайного поля 20 x 20 при единичных ценах с переоптимизацией дешевле 1.8 * 20^3 ходов
+        (сейчас около 1.72 * 20^3, без переоптимизации около 1.77 * 20^3; с одинаковой добавкой за любой сдвиг
+        фишки от места выходило 1.84 * 20^3, без попутного сдвига фишек к их местам - около 2.4 * 20^3)"""
+        rng = random.Random(6)
+        costs = np.array([1, 1, 1, 1])
+        total = 0
+        for field in (random_field(rng, 20, 20) for _ in range(3)):
+            moves = sv.construct(field, costs)
+            polished = sv.polish(field, costs, moves)
+            before, after = ch.check_order(field, costs, moves), ch.check_order(field, costs, polished)
+            self.assertEqual(after.placed, before.placed)
+            self.assertLess(after.cost, before.cost)
+            total += after.cost
+        self.assertLess(total / 3, 1.8 * 20**3)
+
+    def test_give_up(self):
+        """Сборка бросается на большом случайном поле, где она не окупится, и доводится до конца там, где окупается"""
+        rng = random.Random(7)
+        costs = np.array([1, 1, 1, 1])
+        field = random_field(rng, 70, 70)
+        moves = sv.construct(field, costs, give_up=True)
+        self.assertLess(len(moves), 70**3 // 4)     # полная сборка - около 1.8 * 70^3 ходов
+        ch.check_order(field, costs, moves)
+        field = random_field(rng, 20, 20)
+        result = ch.check_order(field, costs, sv.construct(field, costs, give_up=True))
+        self.assertEqual(result.placed, 399 if ch.is_solvable(field) else 398)
+
+
+class TestPolish(unittest.TestCase):
+    def test_same_final_field(self):
+        """Переоптимизация не меняет конечное поле и не повышает стоимость (цены с нулями и разные по направлениям)"""
+        rng = random.Random(8)
+        saved = 0
+        for _ in range(150):
+            rows, cols = rng.randint(2, 9), rng.randint(2, 9)
+            field = random_field(rng, rows, cols)
+            costs = np.array([rng.choice([0, 1, 2, 5, 30]) for _ in range(4)])
+            moves = sv.construct(field, costs)
+            with self.subTest(field=field.tolist(), costs=costs.tolist()):
+                before = ch.check_order(field, costs, moves)
+                after = ch.check_order(field, costs, sv.polish(field, costs, moves))
+                self.assertTrue(np.array_equal(before.final_field, after.final_field))
+                self.assertLessEqual(after.cost, before.cost)
+                saved += before.cost - after.cost
+        self.assertGreater(saved, 0)
+
+    def test_deep_polish(self):
+        """Глубокая переоптимизация тоже не меняет конечное поле и не повышает стоимость, а на 4 x 4 заметно
+        укорачивает сборку"""
+        rng = random.Random(11)
+        before_total = after_total = 0
+        for _ in range(6):
+            rows, cols = rng.choice([(4, 4), (3, 5), (3, 4)])
+            field = random_field(rng, rows, cols)
+            costs = np.array([rng.choice([0, 1, 1, 2, 7]) for _ in range(4)])
+            moves = sv.polish(field, costs, sv.construct(field, costs))
+            with self.subTest(field=field.tolist(), costs=costs.tolist()):
+                before = ch.check_order(field, costs, moves)
+                after = ch.check_order(field, costs, sv.deep_polish(field, costs, moves))
+                self.assertTrue(np.array_equal(before.final_field, after.final_field))
+                self.assertLessEqual(after.cost, before.cost)
+                before_total += before.cost
+                after_total += after.cost
+        self.assertLess(after_total, 0.9 * before_total)
+
+    def test_box_path_conflicts(self):
+        """Поиск в окне с конфликтами в линиях находит пути той же стоимости, что и без них (оценка
+        не завышает стоимость), и найденный путь переводит расположение start в goal"""
+        rng = random.Random(12)
+        moved = 0
+        for k in range(60):
+            # окна до 9 клеток - случайные расположения, больше - недалеко от goal (иначе поиск долгий)
+            h, w, steps = rng.choice([(3, 3, 300), (2, 4, 300), (4, 2, 300), (2, 3, 300)] if k % 3 else
+                                     [(4, 4, 30), (3, 5, 30), (5, 3, 30), (3, 4, 40)])
+            tile = [rng.choice([1, 2, 5, 30]) for _ in range(4)]    # цены фишки вниз, вверх, вправо, влево
+            geom = sv._box_geometry(h, w, *tile, tile)
+            goal = list(range(1, h*w)) + [E]
+            rng.shuffle(goal)
+            start, z = goal[:], goal.index(E)
+            for _ in range(steps):  # случайный путь свободной клетки от goal
+                j = rng.choice(geom[0][z])[0]
+                start[z], start[j], z = start[j], E, j
+            with self.subTest(h=h, w=w, tile=tile, start=start, goal=goal):
+                paths = [search(geom, start, goal, 10**6, 10**6) for search in (sv._box_path, sv._box_path_lc)]
+                prices = []
+                for path in paths:
+                    cells, price = start[:], 0
+                    for a, b in zip(path, path[1:]):
+                        price += dict(geom[0][a])[b]    # KeyError - шаг не в соседнюю клетку
+                        cells[a], cells[b] = cells[b], E
+                    self.assertEqual(cells, goal)
+                    prices.append(price)
+                self.assertEqual(prices[0], prices[1])
+                moved += prices[0] > 0
+        self.assertGreater(moved, 50)
+
+
+class TestSolve(unittest.TestCase):
+    def test_hardest_3x3(self):
+        """Поля до 9 клеток решаются перебором: самые трудные расположения 3 x 3 - за оптимальный 31 ход"""
+        costs = np.array([1, 1, 1, 1])
+        for rows in ([[8, 6, 7], [2, 5, 4], [3, E, 1]], [[6, 4, 7], [8, 5, E], [3, 2, 1]]):
+            field = np.array(rows)
+            moves = sv.solve(field, costs)
+            self.assertEqual(len(moves), 31)
+            self.assertEqual(ch.check_order(field, costs, moves).target, 800 - 31)
+
+    def test_not_worse_than_full_or_nothing(self):
+        """Обрезка до лучшего префикса не хуже ни полной сборки, ни пустого ORDER"""
+        rng = random.Random(3)
+        for _ in range(100):
+            rows, cols = rng.randint(2, 7), rng.randint(2, 7)
+            field = random_field(rng, rows, cols)
+            costs = np.array([rng.randint(0, 60) for _ in range(4)])
+            full = ch.check_order(field, costs, sv.construct(field, costs)).target
+            got = ch.check_order(field, costs, sv.solve(field, costs)).target
+            self.assertGreaterEqual(got, max(full, ud.TILE_REWARD * ch.count_placed(field)))
+
+    def test_cheap_tiles(self):
+        """Жадная установка: ходы корректны, закреплённые клетки заняты своими фишками,
+        на случайном 30 x 30 (полная сборка там почти не окупается) F заметно больше нуля"""
+        rng = random.Random(5)
+        field = random_field(rng, 30, 30)
+        costs = np.array([1, 1, 1, 1])
+        for pay_travel in (True, False):
+            board = sv.Board(field, costs)
+            board.place_cheap_tiles(pay_travel)
+            ch.check_order(field, costs, board.moves)
+            self.assertTrue(all(board.cells[i] == i+1 for i in range(board.size-1) if board.locked[i]))
+        self.assertGreater(ch.check_order(field, costs, sv.solve(field, costs)).target, 8000)
+
+    def test_already_solved(self):
+        field = np.array(list(range(1, 12)) + [E]).reshape(3, 4)
+        self.assertEqual(sv.solve(field, np.array([1, 1, 1, 1])), [])
+
+    def test_slide_10(self):
+        field = np.array([[1, 2, 3], [4, E, 5]])
+        self.assertEqual(ch.check_order(field, np.array([1, 1, 1, 1]), sv.solve(field, np.array([1, 1, 1, 1]))).target, 499)
+
+    def test_line_boards(self):
+        """Поле-линейка: решатель выбирает лучшее место для свободной клетки (сверка с перебором)"""
+        rng = random.Random(4)
+        for _ in range(100):
+            n = rng.randint(1, 7)
+            vals = list(range(1, n)) + [E]
+            rng.shuffle(vals)
+            costs = np.array([rng.randint(0, 150) for _ in range(4)])
+            for field in (np.array(vals).reshape(1, n), np.array(vals).reshape(n, 1)):
+                got = ch.check_order(field, costs, sv.solve(field, costs)).target
+                best = max(ch.check_order(field, costs, walk).target for walk in _blank_walks(field))
+                self.assertEqual(got, best)
+
+
+class TestProgress(unittest.TestCase):
+    def test_solver_reports(self):
+        """Решатель сообщает об этапах и ходе сборки. На поле больше 100 x 100, где полная сборка заведомо
+        не окупится (ход стоит 60), она пропускается"""
+        calls = []
+        sv.progress = lambda text, stage: calls.append((text, stage))
+        try:
+            rng = random.Random(9)
+            sv.solve(random_field(rng, 12, 12), np.array([1, 1, 1, 1]))
+            self.assertEqual(calls[0], ('Сборка поля по линиям (вариант 1 из 12)', True))
+            self.assertIn(('собрано линий 0 из 19, ходов 0', False), calls)
+            calls.clear()
+            field, costs = random_field(rng, 101, 101), np.array([60, 60, 60, 60])
+            moves = sv.solve(field, costs)
+            self.assertTrue(calls[0][0].startswith('Полная сборка пропущена'))
+            self.assertFalse(any(text.startswith('Сборка поля') for text, _ in calls))
+            self.assertGreaterEqual(ch.check_order(field, costs, moves).target, ud.TILE_REWARD * ch.count_placed(field))
+        finally:
+            sv.progress = None
+
+    def test_full_solve_bounds(self):
+        """Нижняя оценка полной сборки: 2 едет вправо (цена 4), 1 - влево (3); выигрыш - за 2 фишки не на местах"""
+        field = np.array([[2, 1], [3, E]])
+        self.assertEqual(sv.full_solve_bounds(field, np.array([1, 2, 3, 4])), (7, 200))
+
+    def test_shared_tables(self):
+        """Таблицы Board общие у полей с теми же размерами и ценами, состояние поля - своё"""
+        rng = random.Random(10)
+        costs = np.array([1, 2, 3, 4])
+        a, b = sv.Board(random_field(rng, 5, 6), costs), sv.Board(random_field(rng, 5, 6), costs)
+        self.assertIs(a.nbrs, b.nbrs)
+        self.assertIsNot(a.cells, b.cells)
+        self.assertIsNot(a.away, b.away)
+        self.assertIsNot(sv.Board(random_field(rng, 5, 6), np.array([1, 1, 1, 1])).nbrs, a.nbrs)
+
+    def test_console_file(self):
+        """Вывод не в терминал: строка на этап, последнее сообщение о ходе этапа - перед следующим этапом
+        (сообщения выводятся не чаще раза в 10 секунд)"""
+        out = io.StringIO()
+        progress = ConsoleProgress(out)
+        progress('Этап 1', True)
+        progress('сделано 1')
+        progress('сделано 2')
+        progress('Этап 2', True)
+        progress.done()
+        lines = [line[8:] for line in out.getvalue().splitlines()]     # без времени «[ 0:00] »
+        self.assertEqual(lines, ['Этап 1', 'Этап 1: сделано 2', 'Этап 2', 'Решение готово'])
+
+    def test_console_terminal(self):
+        """В терминале строка этапа обновляется на месте (возврат каретки), остаток более длинной прежней
+        строки затирается"""
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+        out = Terminal()
+        progress = ConsoleProgress(out)
+        progress.period = 0     # каждое сообщение выводится сразу
+        progress('Этап 1', True)
+        progress('сделано 10 из 10')
+        progress('сделано 2')
+        progress('Этап 2', True)
+        progress.done()
+        screen = []     # что видно в терминале: каждый вывод после возврата каретки пишется поверх строки
+        for line in out.getvalue().split('\n'):
+            shown = ''
+            for part in line.split('\r'):
+                shown = part + shown[len(part):]
+            screen.append(shown[8:].rstrip())
+        self.assertEqual(screen, ['Этап 1: сделано 2', 'Этап 2', 'Решение готово', ''])
+
+
+def _blank_walks(field):
+    """Все пути свободной клетки по линейке от её места до каждой клетки"""
+    flat = field.flatten().tolist()
+    horizontal = field.shape[0] == 1
+    z = flat.index(E)
+    for end in range(len(flat)):
+        cells, zz, order = flat[:], z, []
+        while zz != end:
+            j = zz + (1 if end > zz else -1)
+            if horizontal:
+                direction = ud.LEFT_IVAL if j > zz else ud.RIGHT_IVAL
+            else:
+                direction = ud.UP_IVAL if j > zz else ud.DOWN_IVAL
+            order.append([cells[j], direction])
+            cells[zz], cells[j], zz = cells[j], E, j
+        yield order
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,6 +1,64 @@
+import shutil
 import sys
+import time
 import numpy as np
+from colorama import init
 import defines as ud    # константы и типы хранить здесь
+import checker as ch    # проверка ORDER и подсчёт целевой функции
+import solver as sv     # построение ORDER
+
+
+class ConsoleProgress:
+    """Ход решения в консоль, в поток ошибок (stderr), чтобы не мешать выводу результатов.
+    Каждый этап решения - строка со временем от начала. В терминале строка этапа обновляется на месте
+    не чаще раза в секунду; если вывод не в терминал (файл, консоль среды разработки), о ходе этапа
+    выводится новая строка не чаще раза в 10 секунд"""
+
+    def __init__(self, stream=sys.stderr):
+        self.stream = stream
+        self.inplace = stream.isatty()
+        self.period = ud.PROGRESS_TTY_PERIOD if self.inplace else ud.PROGRESS_FILE_PERIOD
+        self.start = self.shown = time.monotonic()
+        self.stage = ''         # название текущего этапа
+        self.pending = None     # последнее ещё не выведенное сообщение о ходе этапа
+        self.width = 0          # длина строки, которая обновляется на месте (0 - такой строки нет)
+
+    def __call__(self, text, stage=False):
+        """Функция для solver.progress: начало этапа (stage=True) или сообщение о его ходе"""
+        if stage:
+            self._end_stage()
+            self.stage = text
+            self._show(text)
+        else:
+            self.pending = text
+            if time.monotonic() - self.shown >= self.period:
+                self._show(f'{self.stage}: {text}')
+
+    def done(self):
+        """Решение закончено: последнее состояние этапа и общее время"""
+        self._end_stage()
+        self._show('Решение готово')
+        self._end_stage()
+
+    def _end_stage(self):
+        if self.pending is not None:
+            self._show(f'{self.stage}: {self.pending}')
+        if self.width:
+            self.stream.write('\n')
+            self.width = 0
+
+    def _show(self, text):
+        self.shown = time.monotonic()
+        self.pending = None
+        seconds = int(self.shown - self.start)
+        line = f'[{seconds // 60:2d}:{seconds % 60:02d}] {text}'
+        if self.inplace:    # длиннее ширины окна строку на месте не обновить: она переносится
+            line = line[:shutil.get_terminal_size().columns - 1]
+            self.stream.write('\r' + line.ljust(self.width))
+            self.width = len(line)
+        else:
+            self.stream.write(line + '\n')
+        self.stream.flush()
 
 
 def process_input_data(in_fpath):
@@ -19,7 +77,9 @@ def process_input_data(in_fpath):
         raise ValueError(f'Неверный формат входа в строке: \'{' '.join(l)}\'')
 
     processed_blocks = []   # список уже обработанных блоков
-    with open(in_fpath, 'rt', encoding='utf-8') as fin:
+    # utf-8-sig: файл из Блокнота может начинаться с метки BOM; errors='replace': русские комментарии
+    # в кодировке Windows-1251 не ломают чтение (комментарии всё равно отбрасываются)
+    with open(in_fpath, 'rt', encoding='utf-8-sig', errors='replace') as fin:
         for line in fin:
             line = line.upper().partition(ud.COMMENT)[0].strip().split()    # приводим строку к списку "слов"
             # print(f'{state} {line}')
@@ -124,12 +184,52 @@ def writeout_result(out_fpath, target_val, field_data, costs, res_order):
 
 # ======================== Программа начинается тут ========================
 if __name__ == '__main__':
-    if len(sys.argv) > 2:
+    input_fpath, output_fpath = None, None
+    argvlen = len(sys.argv)
+    if argvlen > 2:
         input_fpath, output_fpath = sys.argv[1], sys.argv[2]
-        print(f'Исходный файл: {input_fpath}')
-        print(f'Результат будет в {output_fpath}\n')
+    elif argvlen > 1:
+        input_fpath = sys.argv[1]
+        output_fpath = input_fpath + ud.DEFAULT_OUT_FNAME_SUFFIX
+    init(autoreset=1)
+
+    if input_fpath is not None:
+        print(f'{ud.INFO_LOG_KW} Исходный файл: {input_fpath}')
+        time_input_read_start = time.perf_counter()
         field, costs, order = process_input_data(input_fpath)
-        print(field, costs, order, sep='\n')
-        writeout_result(output_fpath, 42.9, field, costs, order)
+        ch.validate_field(field)
+        time_validate_end = time.perf_counter()
+        print(f'{ud.TIME_LOG_KW} Чтение входного файла и валидация - за {time_validate_end-time_input_read_start:f} с')
+        if not ch.is_solvable(field):
+            print(f'{ud.WARN_LOG_KW} Из этого расположения нельзя собрать поле полностью')
+        if len(order):  # задан ORDER - режим проверки
+            try:
+                result = ch.check_order(field, costs, order)
+            except ch.OrderError as e:
+                print(f'{ud.ERROR_LOG_KW} ORDER некорректен. {e}')
+                sys.exit(1)
+            print(f'{ud.INFO_LOG_KW} ORDER корректен')
+        else:           # ORDER не задан - режим решения
+            if field.size > ud.PROGRESS_MIN_CELLS:
+                sv.progress = ConsoleProgress()
+            time_solve_start = time.perf_counter()
+            order = np.array(sv.solve(field, costs), dtype=int).reshape(-1, 2)
+            time_solve_end = time.perf_counter()
+            if sv.progress is not None:
+                sv.progress.done()
+            print(f'{ud.TIME_LOG_KW} Решение - за {time_solve_end-time_solve_start:f} с')
+            result = ch.check_order(field, costs, order)    # решение проверяется независимо
+            time_chk_end = time.perf_counter()
+            print(f'{ud.TIME_LOG_KW} Проверка решения - за {time_chk_end-time_solve_end:f} с')
+            print(f'{ud.INFO_LOG_KW} ORDER построен')
+            time_write_start = time.perf_counter()
+            writeout_result(output_fpath, result.target, field, costs, order)
+            time_write_end = time.perf_counter()
+            print(f'{ud.TIME_LOG_KW} Выгрузка решения в {output_fpath} - за {time_write_end-time_write_start:f} с')
+
+        moves_str = ', '.join(f'{kw}: {n}' for kw, n in zip(ud.DIRS_ORDER_KWS, result.moves_count))
+        print(f'\n{ud.INFO_LOG_KW} Перемещений: {result.moves_count.sum()} ({moves_str}), стоимость: {result.cost}')
+        print(f'{ud.INFO_LOG_KW} Фишек на своих местах: {result.placed} из {field.size-1}')
+        print(f'{ud.INFO_LOG_KW} Целевая функция F = {ud.TILE_REWARD} * {result.placed} - {result.cost} = {result.target}')
     else:
-        raise ValueError("\nИспользование:\n<python exec> <файл .py> <входной файл> <выходной файл>")
+        raise ValueError("\nИспользование:\n<python exec> <файл .py> <входной файл> [<выходной файл>]")
