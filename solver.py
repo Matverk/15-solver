@@ -1301,51 +1301,67 @@ def _unwind_search(board, h_root, limit, delta, key, step_cost):
 
 
 class _CodeSet:
-    """Множество хешей расположений для лучевого поиска (64 бита, 0 не бывает): открытая адресация, место -
-    по старшим битам хеша (младшие биты у хешей расположений плохо перемешаны). Хеши ищутся и добавляются
-    сразу пачками, массивами numpy"""
-    def __init__(self, bits):
-        self.bits = bits
-        self.table = np.zeros(1 << bits, np.uint64)
+    """Множество хешей расположений для лучевого поиска (64 бита, 0 не бывает): открытая адресация. Хеши
+    расположений распределены неравномерно (и старшие, и младшие биты), поэтому в таблице хранится хеш
+    с перемешанными битами (перемешивание обратимое, как в MurmurHash3), а место в таблице - его старшие
+    биты. Хеши ищутся и добавляются сразу пачками, массивами numpy. Размер таблицы - с запасом под expected
+    хешей (заполнено не больше 60%), чтобы не перестраивать её по ходу поиска"""
+    LOAD = 0.6
+
+    def __init__(self, expected):
+        self.bits = 16
+        while (1 << self.bits) * self.LOAD < expected:
+            self.bits += 1
+        self.table = np.zeros(1 << self.bits, np.uint64)
         self.count = 0
+
+    @staticmethod
+    def _mix(codes):
+        k = codes ^ (codes >> np.uint64(33))
+        k *= np.uint64(0xFF51AFD7ED558CCD)
+        k ^= k >> np.uint64(33)
+        k *= np.uint64(0xC4CEB9FE1A85EC53)
+        return k ^ (k >> np.uint64(33))
 
     def contains(self, codes):
         """Для каждого хеша из codes - есть ли он в множестве"""
+        keys = self._mix(codes)
         table = self.table
         mask = len(table) - 1
-        idx = (codes >> np.uint64(64 - self.bits)).astype(np.int64)
-        res = np.zeros(len(codes), bool)
-        act = np.arange(len(codes))
+        idx = (keys >> np.uint64(64 - self.bits)).astype(np.int64)
+        res = np.zeros(len(keys), bool)
+        act = np.arange(len(keys))
         while len(act):
             t = table[idx[act]]
-            hit = t == codes[act]
+            hit = t == keys[act]
             res[act[hit]] = True
             act = act[~hit & (t != 0)]      # на месте другой хеш - дальше, до пустого места
             idx[act] = (idx[act] + 1) & mask
         return res
 
     def add(self, codes):
-        """Добавление разных хешей, которых в множестве нет. Занято больше половины мест - таблица вчетверо больше"""
-        if 2 * (self.count + len(codes)) > len(self.table):
+        """Добавление разных хешей, которых в множестве нет; если места мало - таблица вдвое больше"""
+        if self.count + len(codes) > len(self.table) * self.LOAD:
             old = self.table[self.table != 0]
-            while (1 << self.bits) < 2 * (self.count + len(codes)):
-                self.bits += 2
+            while (1 << self.bits) * self.LOAD < self.count + len(codes):
+                self.bits += 1
+            self.table = None
             self.table = np.zeros(1 << self.bits, np.uint64)
             self._put(old)
-        self._put(codes)
+        self._put(self._mix(codes))
         self.count += len(codes)
 
-    def _put(self, codes):
+    def _put(self, keys):
         table = self.table
         mask = len(table) - 1
-        idx = (codes >> np.uint64(64 - self.bits)).astype(np.int64)
-        act = np.arange(len(codes))
+        idx = (keys >> np.uint64(64 - self.bits)).astype(np.int64)
+        act = np.arange(len(keys))
         while len(act):
             free = table[idx[act]] == 0
             f = act[free]
-            table[idx[f]] = codes[f]        # из нескольких хешей на одно место записывается один
+            table[idx[f]] = keys[f]         # из нескольких хешей на одно место записывается один
             placed = np.zeros(len(act), bool)
-            placed[free] = table[idx[f]] == codes[f]
+            placed[free] = table[idx[f]] == keys[f]
             act = act[~placed]
             idx[act] = (idx[act] + 1) & mask
 
@@ -1397,7 +1413,7 @@ def _out_of_line(vals, tables):
     return own - (tails < length).sum(1)
 
 
-def beam(board, states=None, defect=None):
+def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH):
     """Лучевой поиск по всему полю: ход за ходом остаются «ширина» лучших расположений по оценке - сумме
     взвешенных расстояний фишек до мест плюс конфликты в линиях (фишки своей строки в обратном порядке: все,
     кроме самой длинной упорядоченной цепочки, выйдут из строки и вернутся - ход вверх и ход вниз; то же
@@ -1455,21 +1471,21 @@ def beam(board, states=None, defect=None):
     start = np.array([blank if t == EMPTY else t-1 for t in board.cells], np.int64)
     # уровень: расположения S (по строке на расположение), свободная клетка Z, оценка H, стоимость G, хеш C,
     # откуда пришла свободная клетка BACK, сколько фишек выйдут из каждой строки LR и каждого столбца LC
-    LR = _out_of_line(own_c[np.arange(rows)[:, None], start[row_idx]], row_tab)[None, :]
-    LC = _out_of_line(own_r[np.arange(cols)[:, None], start[col_idx]], col_tab)[None, :]
+    LR = _out_of_line(own_c[np.arange(rows)[:, None], start[row_idx]], row_tab)[None, :].astype(np.int8)
+    LC = _out_of_line(own_r[np.arange(cols)[:, None], start[col_idx]], col_tab)[None, :].astype(np.int8)
     h0 = int(dist[start, np.arange(n)].sum()) + v_pen * int(LR.sum()) + h_pen * int(LC.sum())
     tiles = start != blank
     md = int((np.abs(home_r[start] - cell_r) + np.abs(home_c[start] - cell_c))[tiles].sum())   # без цен
-    width = max(1, min(BEAM_MAX_WIDTH, states // (2*md + 10)))
+    width = max(1, min(max_width, states // (2*md + 10)))
     S = start.astype(np.uint8)[None, :]
     Z = np.array([board.blank], np.int64)
     H = np.array([h0], np.int64)
     G = np.array([0], np.int64)
     C = np.array([np.bitwise_xor.reduce(zob[np.arange(n), start])], np.uint64)
     BACK = np.array([-1], np.int64)
-    seen = _CodeSet(max(16, min(24, (4 * width * (md + 50)).bit_length())))
+    seen = _CodeSet(width * (2*md + 10 + BEAM_STALL))
     seen.add(C)
-    parents = []    # по ходам: номера родителей в прошлом уровне и клетки, куда шагнула свободная
+    parents = []    # по ходам: номер родителя в прошлом уровне * 4 + направление хода свободной клетки
     best = (h0, 0, 0, 0)    # (оценка, стоимость, номер хода, номер в уровне)
     while best[0] > 0 and len(parents) - best[2] <= BEAM_STALL:
         J = Z[:, None] + offs[None, :]
@@ -1480,19 +1496,12 @@ def beam(board, states=None, defect=None):
         K = S[P, Jd].astype(np.int64)
         NC = C[P] ^ zob[Jd, K] ^ zob[Zd, K] ^ zob_blank[Zd] ^ zob_blank[Jd]
         NG = G[P] + step[D]
-        # одинаковые расположения: самое дешёвое, из равных - встреченное первым (сортировка устойчивая)
-        order = np.lexsort((NG, NC))
-        NCs = NC[order]
-        first = np.ones(len(order), bool)
-        first[1:] = NCs[1:] != NCs[:-1]
-        u = order[first]
-        P, D, Jd, Zd, K, NC, NG = P[u], D[u], Jd[u], Zd[u], K[u], NC[u], NG[u]
         NH = H[P] - dist[K, Jd] + dist[K, Zd]
         # порядок фишек меняется только в линии места фишки K, если K входит в неё или выходит
         zr, zc = cell_r[Zd], cell_c[Zd]
         vert = D < 2
         r, c = home_r[K], home_c[K]
-        conf = np.full(len(u), -1, np.int64)   # новое число выходящих из этой линии
+        conf = np.full(len(P), -1, np.int64)   # новое число выходящих из этой линии
         A = np.nonzero(vert & ((r == zr) | (r == cell_r[Jd])))[0]
         if len(A):
             ra = r[A]
@@ -1507,18 +1516,40 @@ def beam(board, states=None, defect=None):
             vals[np.arange(len(A)), zr[A]] = np.where(ca == zc[A], own_r[ca, K[A]], rows)
             conf[A] = _out_of_line(vals, col_tab)
             NH[A] += h_pen * (conf[A] - LC[P[A], ca])
-        # лучшие по (оценка, стоимость, хеш); уже бывшие расположения редки, так что они отсеиваются
-        # только среди лучших, пока не наберётся ширина луча
-        ranked = np.lexsort((NC, NG, NH))
+        # лучшие по (оценка, стоимость, хеш). Одинаковые расположения (оценка у них одна) идут подряд
+        # по стоимости, из них берётся первое - самое дешёвое, из равных - встреченное первым (сортировка
+        # устойчивая). Сортируются только лучшие с запасом (остальные - если запаса не хватит); уже бывшие
+        # расположения редки, так что они отсеиваются только среди лучших, пока не наберётся ширина луча
+        gmax = int(NG.max())
+        key = NH * (gmax + 1) + NG if int(NH.max()) * (gmax + 1) + gmax < 1 << 62 else None
+        spare = width + width // 16 + 16
+        if key is None or len(P) <= 2 * spare:
+            ranked, tail = np.lexsort((NC, NG, NH)), None
+        else:
+            head = key <= np.partition(key, spare)[spare]
+            tail = np.nonzero(~head)[0]
+            head = np.nonzero(head)[0]
+            ranked = head[np.lexsort((NC[head], key[head]))]
         chosen, taken, done = [], 0, 0
-        while done < len(ranked) and taken < width:
+        while taken < width:
+            if done == len(ranked):
+                if tail is None:
+                    break
+                ranked, tail = np.concatenate((ranked, tail[np.lexsort((NC[tail], key[tail]))])), None
+                continue
             part = ranked[done:done + width - taken + 16]
             done += len(part)
-            chosen.append(part[~seen.contains(NC[part])])
-            taken += len(chosen[-1])
-        sel = np.concatenate(chosen)[:width]
-        if not len(sel):
+            codes = NC[part]
+            first = np.sort(np.unique(codes, return_index=True)[1])
+            part, codes = part[first], codes[first]
+            fresh = ~seen.contains(codes)
+            part, codes = part[fresh][:width - taken], codes[fresh][:width - taken]
+            seen.add(codes)
+            chosen.append(part)
+            taken += len(part)
+        if not taken:
             break
+        sel = np.concatenate(chosen)
         Ps, Js = P[sel], Jd[sel]
         num = np.arange(len(sel))
         S = S[Ps]
@@ -1532,18 +1563,19 @@ def beam(board, states=None, defect=None):
         LC[a, c[sel][a]] = conf[a]
         BACK, Z = Zd[sel], Js
         H, G, C = NH[sel], NG[sel], NC[sel]
-        seen.add(C)
-        parents.append((Ps.astype(np.int32), Js.astype(np.uint8)))
+        parents.append((Ps.astype(np.uint32) << np.uint32(2)) | D[sel].astype(np.uint32))
         if (int(H[0]), int(G[0])) < best[:2]:
             best = (int(H[0]), int(G[0]), len(parents), 0)
     path, depth, i = [], best[2], best[3]
     while depth > 0:
-        up, cells_to = parents[depth-1]
-        path.append(int(cells_to[i]))
-        i = int(up[i])
+        v = int(parents[depth-1][i])
+        path.append(v & 3)
+        i = v >> 2
         depth -= 1
-    for j in reversed(path):
-        board.step_blank(j)
+    z = board.blank
+    for d in reversed(path):
+        z += int(offs[d])
+        board.step_blank(z)
 
 
 def deep_polish(field, costs, moves, conflicts=True):
