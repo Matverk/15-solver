@@ -71,6 +71,14 @@ POLISH_NODE_LIMIT = 300
 DEEP_POLISH_SHAPES = ((4, 4), (3, 5), (5, 3))     # не больше 16 клеток: _box_path отводит клетке 4 бита
 DEEP_POLISH_LIGHT_MOVES = 4000
 DEEP_POLISH_HEAVY_MOVES = 400
+# результаты поисков в окне при глубокой переоптимизации (кроме самой лёгкой): одни и те же участки ищутся
+# снова при повторных проходах и у разных вариантов решения одного поля (у них общие куски). Ключ - вид
+# поиска, размеры окна, цены, расположение в окне (фишки - номера их клеток в конечном расположении окна),
+# предел стоимости и числа состояний, так что ответ тот же, что у нового поиска. Сбрасываются в начале
+# каждого решения и когда их больше WINDOW_CACHE_MAX
+WINDOW_CACHE_MAX = 200_000
+_window_results = {}
+_NOT_SEARCHED = object()
 EXACT_MAX_CELLS = 9     # поля не больше стольких клеток (3 x 3, 2 x 4) решаются полным перебором расположений
 # варианты сборки: веса добавки за сдвиг (прочих фишек, фишек линии) и порядок у квадратной области
 # (True - сначала столбец). На полях до PORTFOLIO_MAX_CELLS клеток собираются все варианты и берётся лучший
@@ -985,6 +993,7 @@ def solve(field, costs):
         board = Board(field, costs)
         board.solve_final_block(0, 0)
         return board.moves
+    _window_results.clear()
     best = _solve_general(field, costs)
     solvable = ch.is_solvable(field)
     most = field.size - (1 if solvable else 2)     # наибольшее P
@@ -1451,7 +1460,7 @@ def deep_polish(field, costs, moves, conflicts=True):
     conflicts = heavy and conflicts
     for node_limit, max_len, repeats in levels:
         for _ in range(repeats):
-            shorter = polish(field, costs, moves, DEEP_POLISH_SHAPES, node_limit, max_len, conflicts=conflicts)
+            shorter = polish(field, costs, moves, DEEP_POLISH_SHAPES, node_limit, max_len, conflicts, _window_results)
             if price(shorter) >= current:
                 break
             moves, current = shorter, price(shorter)
@@ -1522,13 +1531,15 @@ def _line_work(h, w):
     return work
 
 
-def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIMIT, max_len=None, conflicts=False):
+def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIMIT, max_len=None, conflicts=False,
+           cache=None):
     """Удешевляет последовательность перемещений, не меняя конечного расположения фишек.
     От каждого хода берётся самый длинный участок пути свободной клетки, который целиком лежит в прямоугольнике
     одной из форм shapes, и заменяется самым дешёвым путём между теми же расположениями фишек в этом
     прямоугольнике (A*, не больше node_limit состояний). Так сокращаются лишние обходы, которые получаются,
     когда путь выбирается ради попутного сдвига фишек к их местам (около 2,5% ходов полной сборки).
-    conflicts=True - поиск с оценкой по конфликтам в линиях (_box_path_lc)"""
+    conflicts=True - поиск с оценкой по конфликтам в линиях (_box_path_lc).
+    cache - словарь для результатов поисков (_window_results), чтобы не повторять одинаковые"""
     rows, cols = field.shape
     state = field.flatten().tolist()
     cost_of = {d: int(costs[ud.intdir2costidx[d]]) * COST_SCALE + 1 for d in ud.intdir2costidx}
@@ -1598,7 +1609,16 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
                 qb = (b//cols - r0)*w + b % cols - c0
                 local[qa], local[qb] = local[qb], EMPTY
                 bound += step_cost[b - a]
-            new = search(geom, start, local, bound, node_limit)
+            if cache is None:
+                new = search(geom, start, local, bound, node_limit)
+            else:
+                label = {v: q for q, v in enumerate(local)}
+                key = (conflicts, h, w, tile_costs, label[EMPTY], tuple(label[v] for v in start), bound, node_limit)
+                new = cache.get(key, _NOT_SEARCHED)
+                if new is _NOT_SEARCHED:
+                    if len(cache) >= WINDOW_CACHE_MAX:
+                        cache.clear()
+                    new = cache[key] = search(geom, start, local, bound, node_limit)
             if isinstance(new, list):
                 path[s:e+1] = [(r0+q//w)*cols + c0 + q % w for q in new]
                 failed_end = -1
