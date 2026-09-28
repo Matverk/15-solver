@@ -204,7 +204,8 @@ class TestSolve(unittest.TestCase):
 
     def test_cheap_tiles(self):
         """Жадная установка: ходы корректны, закреплённые клетки заняты своими фишками,
-        на случайном 30 x 30 (полная сборка там почти не окупается) F заметно больше нуля"""
+        на случайном 30 x 30 F заметно больше нуля (решение без поисков по очереди: с ними, всеми вариантами
+        по очереди, этот тест шёл больше часа)"""
         rng = random.Random(5)
         field = random_field(rng, 30, 30)
         costs = np.array([1, 1, 1, 1])
@@ -213,7 +214,7 @@ class TestSolve(unittest.TestCase):
             board.place_cheap_tiles(pay_travel)
             ch.check_order(field, costs, board.moves)
             self.assertTrue(all(board.cells[i] == i+1 for i in range(board.size-1) if board.locked[i]))
-        self.assertGreater(ch.check_order(field, costs, sv.solve(field, costs)).target, 8000)
+        self.assertGreater(ch.check_order(field, costs, sv.solve(field, costs, rounds=False)).target, 8000)
 
     def test_already_solved(self):
         field = np.array(list(range(1, 12)) + [E]).reshape(3, 4)
