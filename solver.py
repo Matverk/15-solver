@@ -49,8 +49,9 @@
    области до 25 x 25, где они застряли - одна линия сборкой, и снова поиски (solve_rounds, с обычным лучом
    и лучом в 3 и 6 раз шире, а с широким - ещё и с области до 30 x 30 и 35 x 35; где поиски застряли,
    в вариантах с возвратом свободная клетка сначала возвращается в угол области и поиски идут снова,
-   пока это дешевле линии). У каждого варианта поисков по очереди есть второе решение: на поздней стадии
-   беспорядок у края области решается отдельным полем - окном из нескольких линий (_edge_window).
+   пока это дешевле линии). У каждого варианта поисков по очереди есть ещё два решения: на поздней стадии
+   беспорядок у края области решается отдельным полем - окном до 5 или до 15 линий (_edge_window); большие
+   окна решаются и сами поисками по очереди.
    Эти варианты друг от друга не зависят, и main.py решает их одновременно в отдельных процессах (workers).
 """
 import bisect
@@ -228,6 +229,16 @@ ROUNDS_SWEEP_GIVE_UP = 2
 ROUNDS_SWEEP_RUNS = ((3, 625), (6, 1225))     # самый долгий - последним (в процессах он начинается первым)
 # поздняя стадия: окно у края области - до стольких линий (_edge_window)
 ROUNDS_WINDOW_LINES = 5
+# ещё одно решение с окнами - с окнами до стольких линий: окно побольше замыкается раньше и забирает
+# беспорядок целиком
+ROUNDS_WIDE_WINDOW_LINES = 15
+# окно от стольких клеток решается ещё и поисками по очереди с лучом в ROUNDS_WINDOW_SCALE раз шире обычного
+# (с окнами до ROUNDS_WINDOW_LINES линий внутри)
+ROUNDS_WINDOW_ROUNDS_CELLS = 60
+ROUNDS_WINDOW_SCALE = 3
+# решения с окнами у каждого варианта поисков по очереди: (наибольшее число линий окна, как решать окно -
+# level для _window_moves)
+ROUNDS_WINDOWS = ((ROUNDS_WINDOW_LINES, 0), (ROUNDS_WIDE_WINDOW_LINES, 2))
 # варианты решения большого поля (solve_middle, solve_rounds) друг от друга не зависят: если workers > 1, они
 # решаются одновременно в отдельных процессах (не больше workers), ответ тот же, что по очереди. main.py ставит
 # число ядер процессора; по умолчанию (при вызове решателя из других программ) - по очереди в этом процессе
@@ -1298,7 +1309,7 @@ def solve_middle(field, costs, stop_cells):
     return board.moves + [[tiles[t], d] for t, d in solve(sub, costs, rounds=False)]
 
 
-def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, windows=False):
+def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, windows=()):
     """Края поля - сборкой по линиям, пока не собранная область не станет не больше start_cells клеток,
     дальше по очереди: лучевые поиски по области (ROUNDS_VARIANTS, как по отдельному полю), где они застряли -
     одна линия сборкой, и снова поиски в оставшейся области. Поиски на большой области застревают быстро:
@@ -1307,17 +1318,18 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
     scale - во сколько раз луч шире обычного (и число расположений, и наибольшая ширина).
     sweeps - сколько раз в области возвращать свободную клетку и снова пускать поиски, прежде чем собирать
     линию (ROUNDS_SWEEP_RATIO); 0 - сразу линия.
-    windows=True - ещё и решение, где на поздней стадии беспорядок у края области, где будет следующая линия,
-    решается отдельным полем (_edge_window): с первой области, где это получается, и до конца; возвращается
-    (ходы, ходы с окнами или None)"""
+    windows - решения с окнами: пары (наибольшее число линий окна, как решать окно - level для _window_moves).
+    На поздней стадии беспорядок у края области, где будет следующая линия, решается отдельным полем
+    (_edge_window) с первой области, где это получается, и до конца. Если windows не пусто, возвращается список:
+    ходы и решение с окнами (или None) для каждой пары из windows"""
     most = field.size - (1 if ch.is_solvable(field) else 2)
     fails = 0   # области подряд, где возврат свободной клетки не окупился
-    alt = None          # решение с окнами (ходы), когда оно посчитано
-    in_alt = False      # сейчас идёт решение с окнами
+    alts = [None] * len(windows)    # решения с окнами (ходы), когда они посчитаны
+    now = None                      # сейчас идёт решение с окнами: (линий, level); None - обычное
 
     def search(board, r0, c0):
         """Поиски по области, True - все фишки, какие можно, на местах"""
-        nonlocal fails, alt, in_alt
+        nonlocal fails, now
         sub, tiles = _region(board, r0, c0)
         region = Board(sub, costs)
 
@@ -1346,43 +1358,44 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
                 region.barrier = snap[2]
                 kept += 1
             fails = 0 if kept else fails + 1
-        if in_alt and _edge_window(region, costs, scale, sub.shape[0] >= sub.shape[1]):
+        if now and _edge_window(region, costs, scale, sub.shape[0] >= sub.shape[1], *now):
             beams()
         board.apply_moves([[tiles[t], d] for t, d in region.moves])
         done = ch.count_placed(np.array(board.cells).reshape(field.shape)) >= most
-        if windows and alt is None and not in_alt and not done:
+        for i, mode in enumerate(windows):
+            if alts[i] is not None or now or done:
+                continue
             # решение с окнами с этой области до конца; поле затем возвращается, и решение идёт как обычно
             snap, away, kept_fails = board._snapshot(), board.away[:], fails
             sub, tiles = _region(board, r0, c0)
             region = Board(sub, costs)
-            if _edge_window(region, costs, scale, sub.shape[0] >= sub.shape[1]):
-                in_alt = True
+            if _edge_window(region, costs, scale, sub.shape[0] >= sub.shape[1], *mode):
+                now = mode
                 beams()
                 board.apply_moves([[tiles[t], d] for t, d in region.moves])
                 if ch.count_placed(np.array(board.cells).reshape(field.shape)) < most:
                     _construct_lines(board, r0, c0, between=search, between_cells=start_cells, skip_between=True)
-                alt = board.moves[:]
-                in_alt = False
+                alts[i] = board.moves[:]
+                now = None
             board._restore(snap)
             board.away, fails = away, kept_fails
         return done
 
     moves = _construct_board(field, costs, between=search, between_cells=start_cells)[0].moves
-    return (moves, alt) if windows else moves
+    return [moves] + alts if windows else moves
 
 
-def _edge_window(region, costs, scale, row_next):
+def _edge_window(region, costs, scale, row_next, lines=ROUNDS_WINDOW_LINES, level=0):
     """Поздняя стадия поисков по очереди: беспорядок у края области, где будет следующая линия (верхний ряд,
-    если row_next, иначе левый столбец), решается отдельным полем - окном из k <= ROUNDS_WINDOW_LINES линий
-    у этого края. Сборка линии тянет фишки из соседней линии, и беспорядок переходит в неё, так от линии
+    если row_next, иначе левый столбец), решается отдельным полем - окном из k <= lines линий у этого края. Сборка линии тянет фишки из соседней линии, и беспорядок переходит в неё, так от линии
     к линии до конца (на 40 x 40 - по 100-180 ходов на ряд). Окно берётся замкнутым (фишки его мест - в нём)
     и решаемым; свободная клетка снаружи идёт в клетку под правым нижним углом окна (у столбцов - справа от него),
-    входит в угол, окно решается как поле с ней в углу (_window_moves), и она выходит обратно.
+    входит в угол, окно решается как поле с ней в углу (_window_moves с этим level), и она выходит обратно.
     True - окно решено (ходы сделаны в region)"""
     R, C = region.rows, region.cols
     if all(region.cells[q] == q + 1 for q in (range(C) if row_next else range(0, R * C, C))):
         return False
-    for k in range(2, ROUNDS_WINDOW_LINES + 1):
+    for k in range(2, lines + 1):
         if row_next:
             h, w, e, o = k, C, (k-1)*C + C-1, k*C + C-1
         else:
@@ -1410,7 +1423,7 @@ def _edge_window(region, costs, scale, row_next):
     for q in cells:
         region.locked[q] = 0
     region.step_blank(e)
-    moves = _window_moves(sub, costs, scale)
+    moves = _window_moves(sub, costs, scale, level)
     if moves is None:
         region._restore(snap)
         return False
@@ -1420,15 +1433,22 @@ def _edge_window(region, costs, scale, row_next):
     return True
 
 
-def _window_moves(field, costs, scale):
+def _window_moves(field, costs, scale, level=0):
     """Ходы, собирающие окно (_edge_window) целиком: дешевле из быстрого решения (_quick_solve) и поисков
-    ROUNDS_VARIANTS по окну с доборкой сборкой; None - не собрали"""
+    ROUNDS_VARIANTS по окну с доборкой сборкой; None - не собрали. level 1 - решения доводятся глубокой
+    переоптимизацией: у решения окна (сотни ходов) она делает больше проходов, чем у решения всего поля;
+    level 2 - окно от ROUNDS_WINDOW_ROUNDS_CELLS клеток решается ещё и поисками по очереди (обычными и с окнами)"""
     board = Board(field, costs)
     for far, pull in ROUNDS_VARIANTS:
         beam(board, states=scale * BEAM_STATES_PER_CELL * board.size, far=far, pull=pull, even=True,
              max_width=scale * ROUNDS_MAX_WIDTH)
     found = [_quick_solve(field, costs),
              polish(field, costs, board.moves + construct(np.array(board.cells).reshape(field.shape), costs))]
+    if level == 2 and field.size >= ROUNDS_WINDOW_ROUNDS_CELLS:
+        found += [polish(field, costs, m) for m in solve_rounds(field, costs, field.size, ROUNDS_WINDOW_SCALE, 0,
+                                                              ((ROUNDS_WINDOW_LINES, 0),)) if m is not None]
+    if level:
+        found = [deep_polish(field, costs, m) for m in found]
     found = [(ch.check_order(field, costs, m), m) for m in found]
     found = [(res.cost, m) for res, m in found if res.placed == field.size - 1]
     return min(found, key=lambda v: v[0])[1] if found else None
@@ -1442,12 +1462,13 @@ def _big_variant(kind, field, costs, param):
     """Решения большого поля одним вариантом с переоптимизацией в малых окнах (список): 'middle' - края сборкой
     по линиям, область до param клеток - отдельным полем (solve_middle); 'rounds' - поиски по очереди
     со сборкой линий, param = (во сколько раз луч шире обычного, с области скольких клеток начинать поиски,
-    сколько раз возвращать свободную клетку) (solve_rounds), и то же с окнами на поздней стадии, если были"""
+    сколько раз возвращать свободную клетку) (solve_rounds), и решения с окнами на поздней стадии (ROUNDS_WINDOWS),
+    если были"""
     if kind == 'middle':
         found = [solve_middle(field, costs, param)]
     else:
         scale, start, sweeps = param
-        found = [m for m in solve_rounds(field, costs, start, scale, sweeps, windows=True) if m is not None]
+        found = [m for m in solve_rounds(field, costs, start, scale, sweeps, ROUNDS_WINDOWS) if m is not None]
     return [polish(field, costs, moves) for moves in found]
 
 

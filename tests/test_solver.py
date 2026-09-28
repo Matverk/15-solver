@@ -459,17 +459,24 @@ class TestRounds(unittest.TestCase):
                                  sv.solve_rounds(field, costs, field.size, 1))
 
     def test_windows(self):
-        """Поиски по очереди с окнами на поздней стадии (windows=True): первое решение - то же, что без окон,
-        второе (с окнами) корректно и ставит на места все фишки, какие можно"""
+        """Поиски по очереди с окнами на поздней стадии (ROUNDS_WINDOWS): первое решение - то же, что без окон,
+        решения с окнами корректны и ставят на места все фишки, какие можно. Окна до 5 линий, решённые глубже
+        (level 1, 2), обходятся не дороже: конечное расположение окна то же, дальше решение идёт так же"""
         rng = random.Random(43)
         fields = [random_field(rng, rows, rows) for rows in (12, 12, 10)]
         for field, costs in ((fields[0], [1, 1, 1, 1]), (fields[2], [1, 3, 1, 2])):
             costs = np.array(costs)
             with self.subTest(field=field.tolist(), costs=costs.tolist()):
-                plain, alt = sv.solve_rounds(field, costs, field.size, 1, 0, windows=True)
+                plain, *alts = sv.solve_rounds(field, costs, field.size, 1, 0, sv.ROUNDS_WINDOWS)
                 self.assertEqual(plain, sv.solve_rounds(field, costs, field.size, 1, 0))
-                self.assertIsNotNone(alt)
-                self.assertEqual(ch.check_order(field, costs, alt).placed, field.size - (1 if ch.is_solvable(field) else 2))
+                self.assertEqual(len(alts), len(sv.ROUNDS_WINDOWS))
+                for alt in alts:
+                    self.assertIsNotNone(alt)
+                    self.assertEqual(ch.check_order(field, costs, alt).placed,
+                                     field.size - (1 if ch.is_solvable(field) else 2))
+                levels = sv.solve_rounds(field, costs, field.size, 1, 0, ((5, 0), (5, 1), (5, 2)))[1:]
+                prices = [ch.check_order(field, costs, m).cost for m in levels]
+                self.assertEqual(prices, sorted(prices, reverse=True))
 
 
 class TestBigVariants(unittest.TestCase):
