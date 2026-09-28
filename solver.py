@@ -60,6 +60,8 @@
 import bisect
 import heapq
 import multiprocessing
+import os
+import sys
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from functools import partial
@@ -257,10 +259,13 @@ ROUNDS_WINDOW_SCALE = 3
 ROUNDS_WINDOWS = ((ROUNDS_WINDOW_LINES, 0), (ROUNDS_WIDE_WINDOW_LINES, 2))
 # способы решения (распутывание, лучевые поиски, варианты большого поля) друг от друга не зависят: если
 # workers > 1, на поле от PARALLEL_MIN_CELLS клеток они решаются одновременно в отдельных процессах
-# (не больше workers), ответ тот же, что по очереди. main.py ставит число ядер процессора; по умолчанию
-# (при вызове решателя из других программ) - по очереди в этом процессе
+# (не больше workers), ответ тот же, что по очереди. main.py ставит worker_count(): по числу ядер процессора,
+# но не больше, чем помещается в доступную память по WORKER_MEMORY байт на процесс (столько с запасом нужно
+# поискам по очереди на больших полях); по умолчанию (при вызове решателя из других программ) - по очереди
+# в этом процессе
 workers = 1
 PARALLEL_MIN_CELLS = 25
+WORKER_MEMORY = 2 * 1024**3
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
 COST_SCALE = 10**6
@@ -1566,6 +1571,40 @@ def _pool(n):
     """n процессов для способов решения (_run). spawn - новый процесс Python, как в Windows, на всех системах
     одинаково"""
     return ProcessPoolExecutor(n, multiprocessing.get_context('spawn'), initializer=_quiet)
+
+
+def worker_count():
+    """Сколько процессов для способов решения: по числу ядер процессора, но не больше, чем помещается в доступную
+    память (WORKER_MEMORY на процесс); если память не узнать - по числу ядер"""
+    count = os.cpu_count() or 1
+    memory = _available_memory()
+    return count if memory is None else max(1, min(count, memory // WORKER_MEMORY))
+
+
+def _available_memory():
+    """Доступная память в байтах: в Linux - MemAvailable, в Windows - свободная физическая память, в других
+    системах - вся физическая память; None - узнать не удалось"""
+    try:
+        with open('/proc/meminfo', encoding='ascii') as meminfo:
+            for line in meminfo:
+                if line.startswith('MemAvailable:'):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        if sys.platform == 'win32':
+            import ctypes
+
+            class MemoryStatus(ctypes.Structure):      # MEMORYSTATUSEX
+                _fields_ = [('length', ctypes.c_ulong), ('load', ctypes.c_ulong)] + [
+                    (name, ctypes.c_ulonglong) for name in ('total', 'available', 'total_page', 'available_page',
+                                                            'total_virtual', 'available_virtual', 'extended')]
+
+            status = MemoryStatus(length=ctypes.sizeof(MemoryStatus))
+            return status.available if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)) else None
+        return os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
+    except Exception:   # нет такого вызова в этой системе
+        return None
 
 
 def _run(field, costs, tasks, pool=None):

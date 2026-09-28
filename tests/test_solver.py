@@ -1,7 +1,9 @@
 """Тесты решателя. Запуск из корня репозитория: python -m unittest discover tests"""
 import io
+import os
 import random
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -521,6 +523,16 @@ class TestBigVariants(unittest.TestCase):
                 self.assertEqual(ch.check_order(field, costs, moves).placed, 63 if ch.is_solvable(field) else 62)
         self.assertIn('Способы решения одновременно (3)', reports)     # поиски к фишке в углу
         self.assertEqual(together, alone)
+
+
+    def test_worker_count(self):
+        """Процессов хотя бы один и не больше, чем ядер; если доступной памяти мало - по WORKER_MEMORY на процесс"""
+        cores = os.cpu_count() or 1
+        self.assertTrue(1 <= sv.worker_count() <= cores)
+        for memory, want in ((3 * sv.WORKER_MEMORY + 1, min(3, cores)), (0, 1), (None, cores)):
+            with mock.patch.object(sv, '_available_memory', return_value=memory):
+                self.assertEqual(sv.worker_count(), want)
+        self.assertGreater(sv._available_memory(), 0)
 
 
 class TestExactSearch(unittest.TestCase):
