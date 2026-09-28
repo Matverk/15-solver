@@ -47,8 +47,8 @@
 9. Поле от 225 клеток, которое окупается собрать целиком, решается ещё и по частям: края - сборкой по линиям,
    середина до 15 x 15 - как отдельное поле (solve_middle); и по очереди: лучевые поиски по не собранной
    области до 25 x 25, где они застряли - одна линия сборкой, и снова поиски (solve_rounds, с обычным и втрое
-   более широким лучом). Эти варианты друг от друга не зависят, и main.py решает их одновременно
-   в отдельных процессах (workers).
+   более широким лучом, а с широким - ещё и с области до 30 x 30 и 35 x 35). Эти варианты друг от друга
+   не зависят, и main.py решает их одновременно в отдельных процессах (workers).
 """
 import bisect
 import heapq
@@ -196,10 +196,13 @@ ROUNDS_CELLS = 625
 ROUNDS_MIN_CELLS = 15 * 15
 ROUNDS_VARIANTS = ((0.1, 1.0), (0.2, 1.5), (0.1, 0.25))
 ROUNDS_MAX_WIDTH = 2500
-# поиски по очереди делаются дважды: с обычным лучом и с лучом в 3 раза шире (ROUNDS_SCALES). Широкий чаще
-# разгоняется на большой области: на 21 поле 15 x 15 - 50 x 50 он лучше обычного на 13 (25 x 25: +2 166 F),
-# но бывает и хуже (30 x 30: -1 764)
-ROUNDS_SCALES = (1, 3)
+# поиски по очереди делаются в нескольких вариантах ROUNDS_RUNS: (во сколько раз луч шире обычного, с области
+# скольких клеток начинать поиски). Широкий луч чаще разгоняется на большой области: на 21 поле 15 x 15 - 50 x 50
+# луч в 3 раза шире лучше обычного на 13 (25 x 25: +2 166 F), но бывает и хуже (30 x 30: -1 764); с области
+# 30 x 30 - 35 x 35 он часто собирает ещё больше (40 x 40: +4 890 F с 900 клеток, 50 x 50: +1 938 с 1 225),
+# но лучшая область на каждом поле своя. Область не меньше поля - всё поле: такие варианты одинаковы, и из них
+# делается один
+ROUNDS_RUNS = ((1, ROUNDS_CELLS), (3, ROUNDS_CELLS), (3, 900), (3, 1225))
 # варианты решения большого поля (solve_middle, solve_rounds) друг от друга не зависят: если workers > 1, они
 # решаются одновременно в отдельных процессах (не больше workers), ответ тот же, что по очереди. main.py ставит
 # число ядер процессора; по умолчанию (при вызове решателя из других программ) - по очереди в этом процессе
@@ -1180,7 +1183,7 @@ def solve(field, costs, rounds=True):
     if field.size > BEAM_MAX_CELLS and full:
         big.append(('middle', MIDDLE_CELLS))
     if rounds and field.size >= ROUNDS_MIN_CELLS and full:
-        big += [('rounds', scale) for scale in ROUNDS_SCALES]
+        big += [('rounds', run) for run in dict.fromkeys((k, min(start, field.size)) for k, start in ROUNDS_RUNS)]
     begun += _big_variants(field, costs, big)
     for moves in begun:
         if moves is not None:
@@ -1286,11 +1289,12 @@ _BIG_TITLES = {'middle': 'Сборка краёв, середина - отдел
 def _big_variant(kind, field, costs, param):
     """Вариант решения большого поля с переоптимизацией в малых окнах: 'middle' - края сборкой по линиям,
     область до param клеток - отдельным полем (solve_middle); 'rounds' - поиски по очереди со сборкой линий,
-    луч в param раз шире обычного (solve_rounds)"""
+    param = (во сколько раз луч шире обычного, с области скольких клеток начинать поиски) (solve_rounds)"""
     if kind == 'middle':
         moves = solve_middle(field, costs, param)
     else:
-        moves = solve_rounds(field, costs, scale=param)
+        scale, start = param
+        moves = solve_rounds(field, costs, start, scale)
     return polish(field, costs, moves)
 
 
@@ -1311,7 +1315,8 @@ def _big_variants(field, costs, variants):
             # spawn - новый процесс Python, как в Windows, на всех системах одинаково
             with ProcessPoolExecutor(min(workers, len(variants)), multiprocessing.get_context('spawn'),
                                      initializer=_quiet) as pool:
-                futures = [pool.submit(_big_variant, kind, field, costs, param) for kind, param in variants]
+                # варианты в конце списка дольше: они начинаются первыми, чтобы в конце не ждать одного из них
+                futures = [pool.submit(_big_variant, kind, field, costs, param) for kind, param in variants[::-1]][::-1]
                 _report(f'Варианты для большого поля одновременно ({len(futures)})', True)
                 for done, _ in enumerate(as_completed(futures), 1):
                     _report(f'готово {done} из {len(futures)}')

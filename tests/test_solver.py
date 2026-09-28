@@ -410,10 +410,10 @@ class TestRounds(unittest.TestCase):
 class TestBigVariants(unittest.TestCase):
     def test_parallel(self):
         """Варианты большого поля в отдельных процессах дают те же ходы, что по очереди (8 x 8: середина 4 x 4
-        отдельным полем, поиски по очереди с обычным и втрое более широким лучом)"""
+        отдельным полем, поиски по очереди с обычным лучом со всего поля и втрое более широким с области 6 x 6)"""
         rng = random.Random(3)
         field, costs = random_field(rng, 8, 8), np.array([2, 1, 1, 1])
-        variants = [('middle', 16), ('rounds', 1), ('rounds', 3)]
+        variants = [('middle', 16), ('rounds', (1, 64)), ('rounds', (3, 36))]
         serial = sv._big_variants(field, costs, variants)
         reports = []
         sv.progress, sv.workers = (lambda text, stage=False: reports.append(text)), 3
