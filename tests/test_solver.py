@@ -566,6 +566,7 @@ class TestProgress(unittest.TestCase):
             sv.solve(random_field(rng, 12, 12), np.array([1, 1, 1, 1]))
             self.assertEqual(calls[0], ('Сборка поля по линиям (вариант 1 из 12)', True))
             self.assertIn(('собрано линий 0 из 19, ходов 0', False), calls)
+            self.assertIn(('Очень широкий лучевой поиск: сначала дальние фишки', True), calls)
             calls.clear()
             field, costs = random_field(rng, 101, 101), np.array([60, 60, 60, 60])
             moves = sv.solve(field, costs)
