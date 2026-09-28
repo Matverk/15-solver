@@ -152,6 +152,11 @@ BEAM_MAX_CELLS = 15 * 15
 BEAM_STATES_PER_CELL = 15000
 BEAM_MAX_WIDTH = 20000
 BEAM_STALL = 40
+# таблица уже бывших расположений заводится на ширину луча * оценку числа ходов, но не больше чем на
+# BEAM_SEEN_LEVELS ходов (если поиск идёт дольше, она растёт сама): поиски по очереди на больших областях
+# застревают через сотни ходов, а таблица на удвоенную сумму расстояний (область 35 x 35 - 30 тыс. ходов)
+# занимала до 8 ГБ, и первая запись в каждую её страницу памяти стоила больше самого поиска
+BEAM_SEEN_LEVELS = 5000
 # нерешаемое поле: лучевой поиск ещё и ведётся к расположениям с P = N*M - 2 (фишка одной из клеток в правом
 # нижнем углу, свободная клетка на её месте). На полях до BEAM_ALL_DEFECTS_CELLS клеток пробуются все такие
 # клетки (на 4 x 4 так получился точный оптимум на 22 случайных полях из 24, на двух - на 1 и 5 меньше),
@@ -1905,7 +1910,14 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     tiles = start != blank
     md = int((np.abs(home_r[start] - cell_r) + np.abs(home_c[start] - cell_c))[tiles].sum())   # без цен
     width = max(1, min(max_width, states // (2*md + 10)))
-    S = start.astype(np.uint8 if n <= 256 else np.uint16)[None, :]
+    # расположения уровня - в строках row таблицы S на ширину луча: первый выбранный потомок расположения
+    # берёт его строку, остальные - копии в свободных строках (копировать весь уровень дорого на больших полях)
+    S = np.empty((width, n), np.uint8 if n <= 256 else np.uint16)
+    S[0] = start
+    row = np.zeros(1, np.int64)
+    LR0, LC0 = LR, LC
+    LR, LC = np.empty((width, rows), np.int8), np.empty((width, cols), np.int8)
+    LR[0], LC[0] = LR0[0], LC0[0]
     Z = np.array([board.blank], np.int64)
     H = np.array([h0], np.int64)
     G = np.array([0], np.int64)
@@ -1918,7 +1930,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     # хеши линий: RK[., r] - по своим фишкам строки r (фишка k в клетке q даёт zob[q, k]), CK - столбцов.
     # Число выходящих из линии фишек зависит только от её своих фишек, и одни и те же линии встречаются снова
     # и снова (на 20 x 20 из 40 млн линий новых 0,65%): оно запоминается по хешу линии (memo)
-    RK, CK = np.zeros((1, rows), np.uint64), np.zeros((1, cols), np.uint64)
+    RK, CK = np.zeros((width, rows), np.uint64), np.zeros((width, cols), np.uint64)
     zs = zob[np.arange(n), start]
     a = home_r[start] == cell_r
     np.bitwise_xor.at(RK[0], cell_r[a], zs[a])
@@ -1926,7 +1938,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     np.bitwise_xor.at(CK[0], cell_c[a], zs[a])
     memo = _LineMemo()
     BACK = np.array([-1], np.int64)
-    seen = _CodeSet(width * (2*md + 10 + BEAM_STALL))
+    seen = _CodeSet(width * min(2*md + 10 + BEAM_STALL, BEAM_SEEN_LEVELS))
     seen.add(C)
     parents = []    # по ходам: номер родителя в прошлом уровне * 4 + направление хода свободной клетки
     best = (h0, 0, 0, 0)    # (оценка, стоимость, номер хода, номер в уровне)
@@ -1942,7 +1954,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
             fresh, first, back = np.unique(codes[new], return_index=True, return_inverse=True)
             one = new[first]
             B, lb = A[one], lines[one]
-            keys = key[lb[None, :], S.reshape(-1)[(P[B] * n)[None, :] + idx[lb].T]]
+            keys = key[lb[None, :], S.reshape(-1)[(RP[B] * n)[None, :] + idx[lb].T]]
             keys[pos[one], np.arange(len(B))] = key[lb, np.where(enter[one], K[B], blank)]
             counted = _out_of_line(keys, tab)
             memo.put(fresh, counted)
@@ -1955,7 +1967,8 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         if not len(P):
             break
         Jd, Zd = J[P, D], Z[P]
-        K = S[P, Jd].astype(np.int64)
+        RP = row[P]
+        K = S[RP, Jd].astype(np.int64)
         zJ, zZ = zob[Jd, K], zob[Zd, K]     # фишка K в клетке J (до хода) и в клетке Z (после)
         NC = C[P] ^ zJ ^ zZ ^ zob_blank[Zd] ^ zob_blank[Jd]
         NG = G[P] + step[D]
@@ -1969,16 +1982,16 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         if len(A):
             ra = r[A]
             enter = ra == zr[A]
-            codes = RK[P[A], ra] ^ np.where(enter, zZ[A], zJ[A])
+            codes = RK[RP[A], ra] ^ np.where(enter, zZ[A], zJ[A])
             conf[A] = conflicts(A, ra, codes, enter, zc[A], row_key, row_idx, row_tab)
-            NH[A] += v_pen * (conf[A] - LR[P[A], ra])
+            NH[A] += v_pen * (conf[A] - LR[RP[A], ra])
         A = np.nonzero(~vert & ((c == zc) | (c == cell_c[Jd])))[0]
         if len(A):
             ca = c[A]
             enter = ca == zc[A]
-            codes = CK[P[A], ca] ^ np.where(enter, zZ[A], zJ[A])
+            codes = CK[RP[A], ca] ^ np.where(enter, zZ[A], zJ[A])
             conf[A] = conflicts(A, ca, codes, enter, zr[A], col_key, col_idx, col_tab)
-            NH[A] += h_pen * (conf[A] - LC[P[A], ca])
+            NH[A] += h_pen * (conf[A] - LC[RP[A], ca])
         rank = NH + NG if even else NH
         if pull:
             wb, wa = away[K, Jd], away[K, Zd]
@@ -2022,22 +2035,33 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
             break
         sel = np.concatenate(chosen)
         Ps, Js = P[sel], Jd[sel]
-        num = np.arange(len(sel))
-        S = S[Ps]
-        S[num, Zd[sel]] = K[sel]
-        S[num, Js] = blank
-        LR, LC = LR[Ps], LC[Ps]
+        first = np.unique(Ps, return_index=True)[1]
+        new = np.empty(len(sel), np.int64)
+        new[first] = row[Ps[first]]
+        if len(first) < len(sel):
+            copy = np.ones(len(sel), bool)
+            copy[first] = False
+            copy = np.nonzero(copy)[0]
+            free = np.ones(len(S), bool)
+            free[new[first]] = False
+            free = np.nonzero(free)[0][:len(copy)]
+            new[copy] = free
+            src = row[Ps[copy]]
+            for T in (S, LR, LC, RK, CK):
+                T[free] = T[src]
+        row = new
+        S[row, Zd[sel]] = K[sel]
+        S[row, Js] = blank
         conf, vs = conf[sel], vert[sel]
         rs, cs = r[sel], c[sel]
         a = np.nonzero((conf >= 0) & vs)[0]
-        LR[a, rs[a]] = conf[a]
+        LR[row[a], rs[a]] = conf[a]
         a = np.nonzero((conf >= 0) & ~vs)[0]
-        LC[a, cs[a]] = conf[a]
+        LC[row[a], cs[a]] = conf[a]
         # фишка K ушла из клетки J и встала в клетку Z: хеши линий её места, если она была или стала в них
-        RK, CK = RK[Ps], CK[Ps]
         zJs, zZs, Zs = zJ[sel], zZ[sel], Zd[sel]
-        RK[num, rs] ^= np.where(cell_r[Js] == rs, zJs, np.uint64(0)) ^ np.where(cell_r[Zs] == rs, zZs, np.uint64(0))
-        CK[num, cs] ^= np.where(cell_c[Js] == cs, zJs, np.uint64(0)) ^ np.where(cell_c[Zs] == cs, zZs, np.uint64(0))
+        RK[row, rs] ^= np.where(cell_r[Js] == rs, zJs, np.uint64(0)) ^ np.where(cell_r[Zs] == rs, zZs, np.uint64(0))
+        CK[row, cs] ^= np.where(cell_c[Js] == cs, zJs, np.uint64(0)) ^ np.where(cell_c[Zs] == cs, zZs, np.uint64(0))
         BACK, Z = Zd[sel], Js
         H, G, C = NH[sel], NG[sel], NC[sel]
         parents.append((Ps.astype(np.uint32) << np.uint32(2)) | D[sel].astype(np.uint32))
