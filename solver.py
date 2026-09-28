@@ -197,6 +197,9 @@ BEAM_FAR_MIN_CELLS = 25
 # на 25 полях 6 x 6 - 14 x 14 лучше на всех (6 x 6 +6...+46 F, 7 x 7 - 8 x 8 +21...+86, 10 x 10 - 14 x 14
 # +14...+266, в сумме +2 138), поле решается на 1-2 минуты дольше; на 5 x 5 - от 0 до +2 F
 BEAM_FAR_HUGE_MIN_CELLS = 36
+# очень широким лучом идут ещё и эти варианты (far, pull): на 6 полях 6 x 6 - 10 x 12 из 25 ещё +1...+276 F
+# (в сумме +520), поле решается ещё примерно на минуту дольше
+BEAM_FAR_HUGE_EXTRA = ((0.3, 0.0), (0.1, 0.5), (0.3, 0.25))
 # поле больше BEAM_MAX_CELLS клеток, которое окупается собрать целиком: ещё вариант - края собираются по линиям,
 # пока не собранная область (правый нижний угол) не станет не больше MIDDLE_CELLS клеток, а она решается как
 # отдельное поле, с лучевыми поисками (solve_middle)
@@ -1235,7 +1238,8 @@ def solve(field, costs, rounds=True):
         if field.size >= BEAM_FAR_HUGE_MIN_CELLS and (solvable or tried):
             to = None if solvable else tried[0][1]
             begun += [begin('Очень широкий лучевой поиск: сначала дальние фишки',
-                            partial(huge, far=far, pull=pull, even=True, defect=to)) for far, pull in BEAM_FAR_VARIANTS]
+                            partial(huge, far=far, pull=pull, even=True, defect=to))
+                      for far, pull in BEAM_FAR_VARIANTS + BEAM_FAR_HUGE_EXTRA]
     full = ch.check_order(field, costs, best).placed >= most - 1     # полная сборка окупается
     big = []    # варианты большого поля: (вид, параметр) для _big_variant
     if field.size > BEAM_MAX_CELLS and full:
