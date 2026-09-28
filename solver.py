@@ -47,8 +47,10 @@
 9. Поле от 225 клеток, которое окупается собрать целиком, решается ещё и по частям: края - сборкой по линиям,
    середина до 15 x 15 - как отдельное поле (solve_middle); и по очереди: лучевые поиски по не собранной
    области до 25 x 25, где они застряли - одна линия сборкой, и снова поиски (solve_rounds, с обычным лучом
-   и лучом в 3 и 6 раз шире, а с широким - ещё и с области до 30 x 30 и 35 x 35). Эти варианты друг от друга
-   не зависят, и main.py решает их одновременно в отдельных процессах (workers).
+   и лучом в 3 и 6 раз шире, а с широким - ещё и с области до 30 x 30 и 35 x 35; где поиски застряли,
+   в вариантах с возвратом свободная клетка сначала возвращается в угол области и поиски идут снова,
+   пока это дешевле линии). Эти варианты друг от друга не зависят, и main.py решает их одновременно
+   в отдельных процессах (workers).
 """
 import bisect
 import heapq
@@ -209,6 +211,20 @@ ROUNDS_MAX_WIDTH = 2500
 # +600 ... +3 000 на 7 полях 20 x 20 - 50 x 50 из 8. Область не меньше поля - всё поле: такие варианты
 # одинаковы, и из них делается один
 ROUNDS_RUNS = ((1, ROUNDS_CELLS), (3, ROUNDS_CELLS), (3, 900), (3, 1225), (6, ROUNDS_CELLS), (6, 900), (6, 1225))
+# поиски на большой области застревают, когда свободная клетка упирается в правый нижний угол: фишки тянутся
+# за ней влево вверх, а обратно ей идти не через что. Тогда линия сборкой возвращает её назад, но линия стоит
+# 2,3-4,4 хода на клетку сокращения суммы расстояний, а сами поиски - 1,5-1,9. Варианты ROUNDS_SWEEP_RUNS
+# (ширина, область) сначала пробуют вернуть свободную клетку к первой не стоящей на месте фишке области
+# (путь, на котором фишки сдвигаются к местам, как при сборке) и снова пустить поиски: это остаётся, если
+# стоит не больше ROUNDS_SWEEP_RATIO хода на клетку сокращения (по ценам ходов), иначе отменяется и
+# собирается линия. В одной области - до ROUNDS_SWEEPS возвратов; после ROUNDS_SWEEP_GIVE_UP областей подряд,
+# где возврат не окупился (область почти собрана, остались разрозненные перестановки), он больше не пробуется.
+# На 31 поле 15 x 15 - 50 x 50 против вариантов без возврата: (6, 1225) +9 951 на 7 полях (50 x 50 +4 507,
+# 40 x 40 +3 480), (3, 625) - ещё +404 на 4 других. Вариант с возвратом дольше такого же без него в 1,5-1,6 раза
+ROUNDS_SWEEPS = 8
+ROUNDS_SWEEP_RATIO = 2.3
+ROUNDS_SWEEP_GIVE_UP = 2
+ROUNDS_SWEEP_RUNS = ((3, 625), (6, 1225))     # самый долгий - последним (в процессах он начинается первым)
 # варианты решения большого поля (solve_middle, solve_rounds) друг от друга не зависят: если workers > 1, они
 # решаются одновременно в отдельных процессах (не больше workers), ответ тот же, что по очереди. main.py ставит
 # число ядер процессора; по умолчанию (при вызове решателя из других программ) - по очереди в этом процессе
@@ -984,6 +1000,17 @@ class Board:
                     where[tile] = block_of[self.pos[tile]]
                     blocks[where[tile]].add(tile)
 
+    def route_distance(self):
+        """Сумма расстояний фишек до мест по ценам ходов фишек (в единицах поиска путей)"""
+        cols, rc = self.cols, self.route_cost
+        c_up, c_down, c_left, c_right = (rc[d] for d in (ud.UP_IVAL, ud.DOWN_IVAL, ud.LEFT_IVAL, ud.RIGHT_IVAL))
+        total = 0
+        for i, t in enumerate(self.cells):
+            if t != EMPTY:
+                dr, dc = (t-1) // cols - i // cols, (t-1) % cols - i % cols
+                total += (dr*c_down if dr > 0 else -dr*c_up) + (dc*c_right if dc > 0 else -dc*c_left)
+        return total
+
     def single_tiles_bound(self):
         """Сумма выгод фишек, если ставить каждую отдельно по оценке пути без подвода свободной клетки:
         100 за стоящую на месте, 100 - оценка пути за остальные, если это больше нуля"""
@@ -1189,7 +1216,9 @@ def solve(field, costs, rounds=True):
     if field.size > BEAM_MAX_CELLS and full:
         big.append(('middle', MIDDLE_CELLS))
     if rounds and field.size >= ROUNDS_MIN_CELLS and full:
-        big += [('rounds', run) for run in dict.fromkeys((k, min(start, field.size)) for k, start in ROUNDS_RUNS)]
+        big += [('rounds', run) for run in dict.fromkeys((k, min(start, field.size), 0) for k, start in ROUNDS_RUNS)]
+        big += [('rounds', run) for run in dict.fromkeys((k, min(start, field.size), ROUNDS_SWEEPS)
+                                                         for k, start in ROUNDS_SWEEP_RUNS)]
     begun += _big_variants(field, costs, big)
     for moves in begun:
         if moves is not None:
@@ -1266,22 +1295,49 @@ def solve_middle(field, costs, stop_cells):
     return board.moves + [[tiles[t], d] for t, d in solve(sub, costs, rounds=False)]
 
 
-def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1):
+def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0):
     """Края поля - сборкой по линиям, пока не собранная область не станет не больше start_cells клеток,
     дальше по очереди: лучевые поиски по области (ROUNDS_VARIANTS, как по отдельному полю), где они застряли -
     одна линия сборкой, и снова поиски в оставшейся области. Поиски на большой области застревают быстро:
     свободная клетка уходит в угол, где все соседние фишки хотят от неё уйти; на области до 20 x 20 - 25 x 25
     они часто собирают её почти целиком, а после каждой линии область меньше и поиск снова идёт дальше.
-    scale - во сколько раз луч шире обычного (и число расположений, и наибольшая ширина)"""
+    scale - во сколько раз луч шире обычного (и число расположений, и наибольшая ширина).
+    sweeps - сколько раз в области возвращать свободную клетку и снова пускать поиски, прежде чем собирать
+    линию (ROUNDS_SWEEP_RATIO); 0 - сразу линия"""
     most = field.size - (1 if ch.is_solvable(field) else 2)
+    fails = 0   # области подряд, где возврат свободной клетки не окупился
 
     def search(board, r0, c0):
         """Поиски по области, True - все фишки, какие можно, на местах"""
+        nonlocal fails
         sub, tiles = _region(board, r0, c0)
         region = Board(sub, costs)
-        for far, pull in ROUNDS_VARIANTS:
-            beam(region, states=scale * BEAM_STATES_PER_CELL * region.size, far=far, pull=pull, even=True,
-                 max_width=scale * ROUNDS_MAX_WIDTH)
+
+        def beams():
+            for far, pull in ROUNDS_VARIANTS:
+                beam(region, states=scale * BEAM_STATES_PER_CELL * region.size, far=far, pull=pull, even=True,
+                     max_width=scale * ROUNDS_MAX_WIDTH)
+
+        beams()
+        if sweeps and fails < ROUNDS_SWEEP_GIVE_UP:
+            # путь свободной клетки назад выбирается так же, как при сборке: сдвигая фишки к их местам
+            region.away = [max(2, AWAY_OTHER * min(region.step_lb_v, region.step_lb_h))] * region.size
+            kept = 0
+            for _ in range(sweeps):
+                target = next((i for i, t in enumerate(region.cells) if t != EMPTY and t != i+1), None)
+                if target is None:
+                    break
+                snap = region._snapshot()
+                before = region.route_distance()
+                region.route_blank(target)
+                beams()
+                gain = before - region.route_distance()
+                if gain <= 0 or region._cost_since(snap) > ROUNDS_SWEEP_RATIO * gain:
+                    region._restore(snap)
+                    break
+                region.barrier = snap[2]
+                kept += 1
+            fails = 0 if kept else fails + 1
         board.apply_moves([[tiles[t], d] for t, d in region.moves])
         return ch.count_placed(np.array(board.cells).reshape(field.shape)) >= most
 
@@ -1295,12 +1351,13 @@ _BIG_TITLES = {'middle': 'Сборка краёв, середина - отдел
 def _big_variant(kind, field, costs, param):
     """Вариант решения большого поля с переоптимизацией в малых окнах: 'middle' - края сборкой по линиям,
     область до param клеток - отдельным полем (solve_middle); 'rounds' - поиски по очереди со сборкой линий,
-    param = (во сколько раз луч шире обычного, с области скольких клеток начинать поиски) (solve_rounds)"""
+    param = (во сколько раз луч шире обычного, с области скольких клеток начинать поиски, сколько раз
+    возвращать свободную клетку) (solve_rounds)"""
     if kind == 'middle':
         moves = solve_middle(field, costs, param)
     else:
-        scale, start = param
-        moves = solve_rounds(field, costs, start, scale)
+        scale, start, sweeps = param
+        moves = solve_rounds(field, costs, start, scale, sweeps)
     return polish(field, costs, moves)
 
 

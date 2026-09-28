@@ -444,14 +444,29 @@ class TestRounds(unittest.TestCase):
                 if rows == 12:
                     self.assertLess(len(moves), 0.85 * len(sv.construct(field, costs)))
 
+    def test_sweeps(self):
+        """Поиски по очереди с возвратом свободной клетки в угол области (на 12 x 12 - со всего поля): ходы
+        корректны, на местах все фишки, какие можно; без возвратов - те же ходы, что у обычного варианта"""
+        rng = random.Random(43)
+        for rows, costs in ((12, [1, 1, 1, 1]), (12, [2, 1, 1, 1]), (9, [1, 3, 1, 2])):
+            field = random_field(rng, rows, rows)
+            costs = np.array(costs)
+            with self.subTest(field=field.tolist(), costs=costs.tolist()):
+                moves = sv.solve_rounds(field, costs, field.size, 1, sv.ROUNDS_SWEEPS)
+                result = ch.check_order(field, costs, moves)
+                self.assertEqual(result.placed, rows*rows - (1 if ch.is_solvable(field) else 2))
+                self.assertEqual(sv.solve_rounds(field, costs, field.size, 1, 0),
+                                 sv.solve_rounds(field, costs, field.size, 1))
+
 
 class TestBigVariants(unittest.TestCase):
     def test_parallel(self):
         """Варианты большого поля в отдельных процессах дают те же ходы, что по очереди (8 x 8: середина 4 x 4
-        отдельным полем, поиски по очереди с обычным лучом со всего поля и втрое более широким с области 6 x 6)"""
+        отдельным полем, поиски по очереди с обычным лучом со всего поля, втрое более широким с области 6 x 6
+        и с возвратом свободной клетки)"""
         rng = random.Random(3)
         field, costs = random_field(rng, 8, 8), np.array([2, 1, 1, 1])
-        variants = [('middle', 16), ('rounds', (1, 64)), ('rounds', (3, 36))]
+        variants = [('middle', 16), ('rounds', (1, 64, 0)), ('rounds', (3, 36, 0)), ('rounds', (1, 64, 4))]
         serial = sv._big_variants(field, costs, variants)
         reports = []
         sv.progress, sv.workers = (lambda text, stage=False: reports.append(text)), 3
@@ -459,7 +474,7 @@ class TestBigVariants(unittest.TestCase):
             parallel = sv._big_variants(field, costs, variants)
         finally:
             sv.progress, sv.workers = None, 1
-        self.assertIn('готово 3 из 3', reports)     # решались в процессах, а не по очереди
+        self.assertIn('готово 4 из 4', reports)     # решались в процессах, а не по очереди
         self.assertEqual(parallel, serial)
         for moves in parallel:
             self.assertEqual(ch.check_order(field, costs, moves).placed, 63 if ch.is_solvable(field) else 62)
