@@ -446,18 +446,28 @@ class TestRounds(unittest.TestCase):
                     self.assertLess(len(moves), 0.85 * len(sv.construct(field, costs)))
 
     def test_sweeps(self):
-        """Поиски по очереди с возвратом свободной клетки в угол области (на 12 x 12 - со всего поля): ходы
-        корректны, на местах все фишки, какие можно; без возвратов - те же ходы, что у обычного варианта"""
+        """Поиски по очереди с возвратом свободной клетки в угол области или к центру беспорядка (на 12 x 12 -
+        со всего поля): ходы корректны, на местах все фишки, какие можно; без возвратов - те же ходы, что у обычного
+        варианта"""
         rng = random.Random(43)
         for rows, costs in ((12, [1, 1, 1, 1]), (12, [2, 1, 1, 1]), (9, [1, 3, 1, 2])):
             field = random_field(rng, rows, rows)
             costs = np.array(costs)
             with self.subTest(field=field.tolist(), costs=costs.tolist()):
-                moves = sv.solve_rounds(field, costs, field.size, 1, sv.ROUNDS_SWEEPS)
-                result = ch.check_order(field, costs, moves)
-                self.assertEqual(result.placed, rows*rows - (1 if ch.is_solvable(field) else 2))
+                for center in (False, True):
+                    moves = sv.solve_rounds(field, costs, field.size, 1, sv.ROUNDS_SWEEPS, center=center)
+                    result = ch.check_order(field, costs, moves)
+                    self.assertEqual(result.placed, rows*rows - (1 if ch.is_solvable(field) else 2))
                 self.assertEqual(sv.solve_rounds(field, costs, field.size, 1, 0),
                                  sv.solve_rounds(field, costs, field.size, 1))
+
+    def test_sweep_target(self):
+        """Куда возвращается свободная клетка: первая клетка с фишкой не на месте или ближайшая к центру таких клеток"""
+        field = np.array([[1, 2, 3, 4], [5, 7, 6, 8], [9, 10, 12, 11], [13, 14, 15, E]])
+        region = sv.Board(field, np.array([1, 1, 1, 1]))
+        self.assertEqual(sv._sweep_target(region, False), 5)
+        self.assertEqual(sv._sweep_target(region, True), 6)     # центр (1,5; 2): клетки 6 и 10 ближе всех, 6 - первая
+        self.assertIsNone(sv._sweep_target(sv.Board(np.array([[1, 2], [3, E]]), np.array([1, 1, 1, 1])), True))
 
     def test_windows(self):
         """Поиски по очереди с окнами на поздней стадии (ROUNDS_WINDOWS): первое решение - то же, что без окон,
@@ -483,11 +493,12 @@ class TestRounds(unittest.TestCase):
 class TestBigVariants(unittest.TestCase):
     def test_parallel(self):
         """Варианты большого поля в отдельных процессах дают те же ходы, что по очереди (8 x 8: середина 4 x 4
-        отдельным полем, поиски по очереди с обычным лучом со всего поля, втрое более широким с области 6 x 6
-        и с возвратом свободной клетки)"""
+        отдельным полем, поиски по очереди с обычным лучом со всего поля, втрое более широким с области 6 x 6,
+        с возвратом свободной клетки в угол области и к центру беспорядка)"""
         rng = random.Random(3)
         field, costs = random_field(rng, 8, 8), np.array([2, 1, 1, 1])
-        variants = [('middle', 16), ('rounds', (1, 64, 0)), ('rounds', (3, 36, 0)), ('rounds', (1, 64, 4))]
+        variants = [('middle', 16), ('rounds', (1, 64, 0, False)), ('rounds', (3, 36, 0, False)),
+                    ('rounds', (1, 64, 4, False)), ('rounds', (1, 64, 4, True))]
         serial = sv._big_variants(field, costs, variants)
         reports = []
         sv.progress, sv.workers = (lambda text, stage=False: reports.append(text)), 3
@@ -495,7 +506,7 @@ class TestBigVariants(unittest.TestCase):
             parallel = sv._big_variants(field, costs, variants)
         finally:
             sv.progress, sv.workers = None, 1
-        self.assertIn('готово 4 из 4', reports)     # решались в процессах, а не по очереди
+        self.assertIn('готово 5 из 5', reports)     # решались в процессах, а не по очереди
         self.assertEqual(parallel, serial)
         for found in parallel:
             for moves in found:
