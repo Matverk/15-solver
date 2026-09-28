@@ -458,6 +458,19 @@ class TestRounds(unittest.TestCase):
                 self.assertEqual(sv.solve_rounds(field, costs, field.size, 1, 0),
                                  sv.solve_rounds(field, costs, field.size, 1))
 
+    def test_windows(self):
+        """Поиски по очереди с окнами на поздней стадии (windows=True): первое решение - то же, что без окон,
+        второе (с окнами) корректно и ставит на места все фишки, какие можно"""
+        rng = random.Random(43)
+        fields = [random_field(rng, rows, rows) for rows in (12, 12, 10)]
+        for field, costs in ((fields[0], [1, 1, 1, 1]), (fields[2], [1, 3, 1, 2])):
+            costs = np.array(costs)
+            with self.subTest(field=field.tolist(), costs=costs.tolist()):
+                plain, alt = sv.solve_rounds(field, costs, field.size, 1, 0, windows=True)
+                self.assertEqual(plain, sv.solve_rounds(field, costs, field.size, 1, 0))
+                self.assertIsNotNone(alt)
+                self.assertEqual(ch.check_order(field, costs, alt).placed, field.size - (1 if ch.is_solvable(field) else 2))
+
 
 class TestBigVariants(unittest.TestCase):
     def test_parallel(self):
@@ -476,8 +489,9 @@ class TestBigVariants(unittest.TestCase):
             sv.progress, sv.workers = None, 1
         self.assertIn('готово 4 из 4', reports)     # решались в процессах, а не по очереди
         self.assertEqual(parallel, serial)
-        for moves in parallel:
-            self.assertEqual(ch.check_order(field, costs, moves).placed, 63 if ch.is_solvable(field) else 62)
+        for found in parallel:
+            for moves in found:
+                self.assertEqual(ch.check_order(field, costs, moves).placed, 63 if ch.is_solvable(field) else 62)
 
 
 class TestExactSearch(unittest.TestCase):
