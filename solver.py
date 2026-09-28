@@ -44,10 +44,17 @@
    решение (сборка, жадные установки, лучевой поиск). Если поиск закончен и по расстояниям фишек видно, что
    ставить меньше фишек невыгодно, найденное - оптимум (на 40 полях 4 x 4 совпало с отдельным точным
    решателем на C), и остальные поиски не нужны: 4 x 4 решается за 5-10 с.
+9. Поле от 225 клеток, которое окупается собрать целиком, решается ещё и по частям: края - сборкой по линиям,
+   середина до 15 x 15 - как отдельное поле (solve_middle); и по очереди: лучевые поиски по не собранной
+   области до 25 x 25, где они застряли - одна линия сборкой, и снова поиски (solve_rounds, с обычным и втрое
+   более широким лучом). Эти варианты друг от друга не зависят, и main.py решает их одновременно
+   в отдельных процессах (workers).
 """
 import bisect
 import heapq
+import multiprocessing
 from collections import deque
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from functools import partial
 from itertools import combinations
 import numpy as np
@@ -178,6 +185,25 @@ BEAM_FAR_MIN_CELLS = 25
 # пока не собранная область (правый нижний угол) не станет не больше MIDDLE_CELLS клеток, а она решается как
 # отдельное поле, с лучевыми поисками (solve_middle)
 MIDDLE_CELLS = BEAM_MAX_CELLS
+# поле от ROUNDS_MIN_CELLS клеток, которое окупается собрать целиком: ещё вариант (solve_rounds) - края собираются
+# по линиям, пока не собранная область не станет не больше ROUNDS_CELLS клеток, дальше по очереди: лучевые поиски
+# по области как по отдельному полю (варианты ROUNDS_VARIANTS друг за другом, ширина луча до ROUNDS_MAX_WIDTH),
+# где они застряли - одна линия сборкой, и снова поиски. На 16 x 16 - 40 x 40 это часто +1 000-3 000 F
+# (на 20 x 20 - 10 500 ходов вместо 13 700 при сборке по линиям), но бывает, что поиск на области 25 x 25
+# не разгоняется, и тогда лучше середина отдельным полем; на 15 x 15 - до +500-1 400 F при ценах 2 1 1 1,
+# а на 12 x 12 - 14 x 14 ничего не дало
+ROUNDS_CELLS = 625
+ROUNDS_MIN_CELLS = 15 * 15
+ROUNDS_VARIANTS = ((0.1, 1.0), (0.2, 1.5), (0.1, 0.25))
+ROUNDS_MAX_WIDTH = 2500
+# поиски по очереди делаются дважды: с обычным лучом и с лучом в 3 раза шире (ROUNDS_SCALES). Широкий чаще
+# разгоняется на большой области: на 21 поле 15 x 15 - 50 x 50 он лучше обычного на 13 (25 x 25: +2 166 F),
+# но бывает и хуже (30 x 30: -1 764)
+ROUNDS_SCALES = (1, 3)
+# варианты решения большого поля (solve_middle, solve_rounds) друг от друга не зависят: если workers > 1, они
+# решаются одновременно в отдельных процессах (не больше workers), ответ тот же, что по очереди. main.py ставит
+# число ядер процессора; по умолчанию (при вызове решателя из других программ) - по очереди в этом процессе
+workers = 1
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
 COST_SCALE = 10**6
@@ -1027,8 +1053,9 @@ def best_prefix(field, costs, moves):
     return moves[:best_len]
 
 
-def solve(field, costs):
-    """Возвращает ORDER - список [фишка, направление] с как можно большей целевой функцией"""
+def solve(field, costs, rounds=True):
+    """Возвращает ORDER - список [фишка, направление] с как можно большей целевой функцией.
+    rounds=False - без поисков по очереди со сборкой линий (solve_rounds)"""
     rows, cols = field.shape
     if rows == 1 or cols == 1:  # поле-линейка: порядок фишек не меняется, выбираем только место свободной клетки
         variants = []
@@ -1148,9 +1175,13 @@ def solve(field, costs):
                 begun += far_beams(tried[0][1])
         elif field.size >= BEAM_FAR_MIN_CELLS:
             begun += far_beams(None)
-    if field.size > BEAM_MAX_CELLS and ch.check_order(field, costs, best).placed >= most - 1:
-        _report('Сборка краёв, середина - отдельным полем', True)
-        begun.append(polish(field, costs, solve_middle(field, costs, MIDDLE_CELLS)))
+    full = ch.check_order(field, costs, best).placed >= most - 1     # полная сборка окупается
+    big = []    # варианты большого поля: (вид, параметр) для _big_variant
+    if field.size > BEAM_MAX_CELLS and full:
+        big.append(('middle', MIDDLE_CELLS))
+    if rounds and field.size >= ROUNDS_MIN_CELLS and full:
+        big += [('rounds', scale) for scale in ROUNDS_SCALES]
+    begun += _big_variants(field, costs, big)
     for moves in begun:
         if moves is not None:
             _report('Переоптимизация ходов', True)
@@ -1219,12 +1250,88 @@ def _solve_general(field, costs):
 def solve_middle(field, costs, stop_cells):
     """Края поля - сборкой по линиям, пока не собранная область (правый нижний угол) не станет не больше
     stop_cells клеток, а она решается как отдельное поле (solve): на поле до BEAM_MAX_CELLS клеток там есть
-    лучевые поиски, которым большое поле не по силам. Ходы - в номерах фишек всего поля"""
-    rows, cols = field.shape
+    лучевые поиски, которым большое поле не по силам. Поиски по очереди со сборкой линий (solve_rounds) там не
+    нужны: они есть для всего поля. Ходы - в номерах фишек всего поля"""
     board, r0, c0 = _construct_board(field, costs, stop_cells=stop_cells)
+    sub, tiles = _region(board, r0, c0)
+    return board.moves + [[tiles[t], d] for t, d in solve(sub, costs, rounds=False)]
+
+
+def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1):
+    """Края поля - сборкой по линиям, пока не собранная область не станет не больше start_cells клеток,
+    дальше по очереди: лучевые поиски по области (ROUNDS_VARIANTS, как по отдельному полю), где они застряли -
+    одна линия сборкой, и снова поиски в оставшейся области. Поиски на большой области застревают быстро:
+    свободная клетка уходит в угол, где все соседние фишки хотят от неё уйти; на области до 20 x 20 - 25 x 25
+    они часто собирают её почти целиком, а после каждой линии область меньше и поиск снова идёт дальше.
+    scale - во сколько раз луч шире обычного (и число расположений, и наибольшая ширина)"""
+    most = field.size - (1 if ch.is_solvable(field) else 2)
+
+    def search(board, r0, c0):
+        """Поиски по области, True - все фишки, какие можно, на местах"""
+        sub, tiles = _region(board, r0, c0)
+        region = Board(sub, costs)
+        for far, pull in ROUNDS_VARIANTS:
+            beam(region, states=scale * BEAM_STATES_PER_CELL * region.size, far=far, pull=pull, even=True,
+                 max_width=scale * ROUNDS_MAX_WIDTH)
+        board.apply_moves([[tiles[t], d] for t, d in region.moves])
+        return ch.count_placed(np.array(board.cells).reshape(field.shape)) >= most
+
+    return _construct_board(field, costs, between=search, between_cells=start_cells)[0].moves
+
+
+_BIG_TITLES = {'middle': 'Сборка краёв, середина - отдельным полем',
+               'rounds': 'Лучевые поиски по очереди со сборкой линий'}
+
+
+def _big_variant(kind, field, costs, param):
+    """Вариант решения большого поля с переоптимизацией в малых окнах: 'middle' - края сборкой по линиям,
+    область до param клеток - отдельным полем (solve_middle); 'rounds' - поиски по очереди со сборкой линий,
+    луч в param раз шире обычного (solve_rounds)"""
+    if kind == 'middle':
+        moves = solve_middle(field, costs, param)
+    else:
+        moves = solve_rounds(field, costs, scale=param)
+    return polish(field, costs, moves)
+
+
+def _quiet():
+    """Начало процесса для вариантов большого поля: без вывода хода решения (его ведёт основной процесс)
+    и без своих процессов"""
+    global progress, workers
+    progress, workers = None, 1
+
+
+def _big_variants(field, costs, variants):
+    """Решения вариантами variants ((вид, параметр) для _big_variant) в том же порядке. Если workers > 1,
+    варианты решаются одновременно в отдельных процессах (ответы те же: каждый решается сам по себе). Если
+    процессы не запустились (например, программа, вызвавшая решатель, запускает свой код без проверки
+    __name__ == '__main__'), - по очереди в этом процессе"""
+    if workers > 1 and len(variants) > 1:
+        try:
+            # spawn - новый процесс Python, как в Windows, на всех системах одинаково
+            with ProcessPoolExecutor(min(workers, len(variants)), multiprocessing.get_context('spawn'),
+                                     initializer=_quiet) as pool:
+                futures = [pool.submit(_big_variant, kind, field, costs, param) for kind, param in variants]
+                _report(f'Варианты для большого поля одновременно ({len(futures)})', True)
+                for done, _ in enumerate(as_completed(futures), 1):
+                    _report(f'готово {done} из {len(futures)}')
+                return [f.result() for f in futures]
+        except Exception:   # процессы не запустились или прервались - по очереди
+            pass
+    results = []
+    for kind, param in variants:
+        _report(_BIG_TITLES[kind], True)
+        results.append(_big_variant(kind, field, costs, param))
+    return results
+
+
+def _region(board, r0, c0):
+    """Не собранная область поля (правый нижний угол от клетки r0, c0) как отдельное поле и номера фишек:
+    номер в области -> номер на поле"""
+    rows, cols = board.rows, board.cols
     h, w = rows - r0, cols - c0
     sub = np.full((h, w), EMPTY)
-    tiles = {}      # номер фишки в области -> номер на поле
+    tiles = {}
     for i in range(h):
         for j in range(w):
             t = board.cells[(r0+i)*cols + c0+j]
@@ -1232,7 +1339,7 @@ def solve_middle(field, costs, stop_cells):
                 k = ((t-1) // cols - r0) * w + (t-1) % cols - c0 + 1
                 sub[i, j] = k
                 tiles[k] = t
-    return board.moves + [[tiles[t], d] for t, d in solve(sub, costs)]
+    return sub, tiles
 
 
 def _quick_solve(field, costs):
@@ -1543,6 +1650,9 @@ class _CodeSet:
             idx[act] = (idx[act] + 1) & mask
 
 
+_BITS8 = np.array([bin(b).count('1') for b in range(256)], np.int64)     # число битов в байте
+
+
 def _lis_tables(length):
     """Самая длинная возрастающая цепочка в линии из length клеток (до 16) считается по таблице переходов:
     множество «хвостов» цепочек (битами) и следующее значение -> новое множество (наименьший хвост >= x
@@ -1581,13 +1691,25 @@ def _out_of_line(vals, tables):
         for i in range(i, length):
             state = trans[state * (length + 1) + vals[:, i]]
         return own - bits[state]
-    tails = np.full((m, length), length, np.int64)     # длинные линии: хвосты цепочек массивом
+    if length <= 62:
+        # множество хвостов - битами числа, у всех линий сразу: наименьший хвост >= x - младший бит среди
+        # битов от x; не своя фишка (x = length) ничего не меняет
+        tails = np.zeros(m, np.int64)
+        for i in range(length):
+            x = vals[:, i].astype(np.int64)
+            higher = (tails >> x) << x
+            tails = (tails & ~(higher & -higher)) | ((x < length).astype(np.int64) << x)
+        return own - _BITS8[tails.view(np.uint8)].reshape(m, 8).sum(1)
+    # длинные линии: хвосты цепочек всех линий одним упорядоченным массивом (значения линии r сдвинуты
+    # на r * (length + 1)), наименьший хвост >= x - двоичным поиском
+    off = np.arange(m, dtype=np.int64) * (length + 1)
+    tails = np.repeat(off + length, length)
     for i in range(length):
         x = vals[:, i]
-        pos = (tails < x[:, None]).sum(1)
         s = np.nonzero(x < length)[0]
-        tails[s, pos[s]] = x[s]
-    return own - (tails < length).sum(1)
+        key = x[s] + off[s]
+        tails[np.searchsorted(tails, key)] = key
+    return own - (tails.reshape(m, length) < (off + length)[:, None]).sum(1)
 
 
 def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pull=0.0, even=False):
@@ -1614,7 +1736,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     уезжает к одному краю поля (при ценах 2 1 1 1 - к нижнему) и застревает там
     Все расположения уровня обрабатываются сразу, массивами numpy: в 5-6 раз быстрее, чем по одному"""
     rows, cols, n = board.rows, board.cols, board.size
-    if n > 256:     # расположение хранится байтами
+    if n > 1 << 16:     # номер в расположении - не больше двух байт
         return
     if states is None:
         states = BEAM_STATES_PER_CELL * n
@@ -1648,9 +1770,9 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     for d in range(4):
         ok = valid[:, d]
         valid[ok, d] = ~locked[np.arange(n)[ok] + offs[d]]
-    mask = (1 << 64) - 1
-    zob = np.array([(((q*n + t) * 0x9E3779B97F4A7C15 + 0x632BE59BD9B4E019) & mask) * 0xBF58476D1CE4E5B9 & mask
-                    for q in range(n) for t in range(n)], np.uint64).reshape(n, n)  # вклад «номер t в клетке q» в хеш
+    # вклад «номер t в клетке q» в хеш (умножения по модулю 2^64)
+    zob = ((np.arange(n * n, dtype=np.uint64) * np.uint64(0x9E3779B97F4A7C15) + np.uint64(0x632BE59BD9B4E019))
+           * np.uint64(0xBF58476D1CE4E5B9)).reshape(n, n)
     zob_blank = zob[:, blank].copy()
     # своя координата фишки в линии: own_c[r, k] - столбец места фишки k, если оно в строке r, иначе cols
     own_c = np.where(home_r[None, :] == np.arange(rows)[:, None], home_c[None, :], cols)
@@ -1668,7 +1790,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     tiles = start != blank
     md = int((np.abs(home_r[start] - cell_r) + np.abs(home_c[start] - cell_c))[tiles].sum())   # без цен
     width = max(1, min(max_width, states // (2*md + 10)))
-    S = start.astype(np.uint8)[None, :]
+    S = start.astype(np.uint8 if n <= 256 else np.uint16)[None, :]
     Z = np.array([board.blank], np.int64)
     H = np.array([h0], np.int64)
     G = np.array([0], np.int64)
@@ -2230,9 +2352,12 @@ def construct(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), col_fir
     return _construct_board(field, costs, give_up, away, col_first)[0].moves
 
 
-def _construct_board(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), col_first=False, stop_cells=0):
+def _construct_board(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), col_first=False, stop_cells=0,
+                     between=None, between_cells=0):
     """Сборка по линиям (construct); если stop_cells, она останавливается, когда не собранная область
-    (правый нижний угол поля) - не больше stop_cells клеток. Возвращает board и левый верхний угол области"""
+    (правый нижний угол поля от клетки r0, c0) - не больше stop_cells клеток. Возвращает board, r0, c0.
+    between(board, r0, c0) - что ещё делать перед каждой линией, когда область не больше between_cells клеток;
+    True - все фишки, какие можно, на местах"""
     away_other, away_line = away
     rows, cols = field.shape
     board = Board(field, costs)
@@ -2249,6 +2374,8 @@ def _construct_board(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), 
         h, w = rows-r0, cols-c0
         _report(f'собрано линий {r0+c0} из {lines}, ходов {len(board.moves)}')
         if h*w <= stop_cells:
+            break
+        if between and FINAL_BLOCK_MAX_CELLS < h*w <= between_cells and between(board, r0, c0):
             break
         if h*w <= FINAL_BLOCK_MAX_CELLS and h <= 3 and w <= 3:
             board.solve_final_block(r0, c0)

@@ -391,6 +391,42 @@ class TestMiddle(unittest.TestCase):
                 self.assertEqual(result.placed, 48 if ch.is_solvable(field) else 47)
 
 
+class TestRounds(unittest.TestCase):
+    def test_rounds(self):
+        """Лучевые поиски по оставшейся области по очереди со сборкой линий (на 7 x 7 - с области 4 x 4): ходы
+        корректны, на местах все фишки, какие можно; на 12 x 12 ходов меньше, чем при сборке по линиям"""
+        rng = random.Random(41)
+        for rows, costs, start in ((7, [1, 1, 1, 1], 16), (7, [2, 1, 1, 1], 16), (12, [1, 1, 1, 1], sv.ROUNDS_CELLS)):
+            field = random_field(rng, rows, rows)
+            costs = np.array(costs)
+            with self.subTest(field=field.tolist(), costs=costs.tolist()):
+                moves = sv.solve_rounds(field, costs, start)
+                result = ch.check_order(field, costs, moves)
+                self.assertEqual(result.placed, rows*rows - (1 if ch.is_solvable(field) else 2))
+                if rows == 12:
+                    self.assertLess(len(moves), 0.85 * len(sv.construct(field, costs)))
+
+
+class TestBigVariants(unittest.TestCase):
+    def test_parallel(self):
+        """Варианты большого поля в отдельных процессах дают те же ходы, что по очереди (8 x 8: середина 4 x 4
+        отдельным полем, поиски по очереди с обычным и втрое более широким лучом)"""
+        rng = random.Random(3)
+        field, costs = random_field(rng, 8, 8), np.array([2, 1, 1, 1])
+        variants = [('middle', 16), ('rounds', 1), ('rounds', 3)]
+        serial = sv._big_variants(field, costs, variants)
+        reports = []
+        sv.progress, sv.workers = (lambda text, stage=False: reports.append(text)), 3
+        try:
+            parallel = sv._big_variants(field, costs, variants)
+        finally:
+            sv.progress, sv.workers = None, 1
+        self.assertIn('готово 3 из 3', reports)     # решались в процессах, а не по очереди
+        self.assertEqual(parallel, serial)
+        for moves in parallel:
+            self.assertEqual(ch.check_order(field, costs, moves).placed, 63 if ch.is_solvable(field) else 62)
+
+
 class TestExactSearch(unittest.TestCase):
     def test_optimum_4x4(self):
         """Поля 4 x 4 с оптимумом, найденным отдельным точным решателем (IDA* на C с базами шаблонов): нерешаемое
