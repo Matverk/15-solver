@@ -196,8 +196,8 @@ class TestSolve(unittest.TestCase):
         self.assertGreaterEqual(ch.check_order(field, costs, sv._solve_general(field, costs)).target, 1324)
 
     def test_unsolvable_optimum(self):
-        """Нерешаемое поле 4 x 4 (поле Миши): лучевой поиск к расположениям «одна фишка в углу» даёт точный
-        оптимум 1357 (проверен полным перебором с базами образцов), раньше было 1346"""
+        """Нерешаемое поле 4 x 4 (поле Миши): точный оптимум 1357 (проверен отдельным решателем на C) - раньше
+        его давал лучевой поиск к расположениям «одна фишка в углу», теперь точный поиск; до них было 1346"""
         field = np.array([[15, 6, 8, 12], [1, 9, 4, 7], [11, E, 5, 2], [13, 10, 14, 3]])
         costs = np.array([2, 1, 1, 1])
         self.assertEqual(ch.check_order(field, costs, sv.solve(field, costs)).target, 1357)
@@ -355,6 +355,59 @@ class TestBeam(unittest.TestCase):
                     sv.beam(board, defect=x)
                     self.assertEqual(ch.check_order(field, costs, board.moves).placed, 18)
                     self.assertEqual((board.cells[19], board.blank), (x+1, x))
+
+
+class TestExactSearch(unittest.TestCase):
+    def test_optimum_4x4(self):
+        """Поля 4 x 4 с оптимумом, найденным отдельным точным решателем (IDA* на C с базами шаблонов): нерешаемое
+        поле Матвея (раньше 1332) и решаемое поле, где раньше было на 2 хода больше"""
+        for rows, costs, want in (([[13, 11, 1, 10], [4, 12, 6, 15], [9, 14, 5, 3], [8, E, 7, 2]], [2, 1, 1, 1], 1333),
+                                  ([[4, E, 15, 14], [5, 13, 6, 8], [7, 1, 11, 12], [9, 2, 3, 10]], [1, 1, 1, 1], 1447)):
+            field, costs = np.array(rows), np.array(costs)
+            with self.subTest(field=rows):
+                self.assertEqual(ch.check_order(field, costs, sv.solve(field, costs)).target, want)
+
+    def test_bound(self):
+        """Поле 3 x 5, перемешанное ходами: поиск находит решение не длиннее перемешивания (цены 1),
+        а с границей, равной стоимости найденного, - ничего (дешевле нет); оба поиска закончены"""
+        rng = random.Random(31)
+        for steps in (30, 60):
+            field = scrambled_field(rng, 3, 5, steps)
+            for costs in (np.array([1, 1, 1, 1]), np.array([rng.randint(1, 4) for _ in range(4)])):
+                with self.subTest(steps=steps, costs=costs.tolist()):
+                    moves, done = sv.exact_search(field, costs, 10**6)
+                    self.assertTrue(done)
+                    result = ch.check_order(field, costs, moves)
+                    self.assertEqual(result.placed, 14)
+                    if costs.max() == 1:
+                        self.assertLessEqual(len(moves), steps)
+                    self.assertEqual(sv.exact_search(field, costs, result.cost), (None, True))
+
+    def test_small_shapes(self):
+        """Поля 3 x 4, 2 x 6, 5 x 3, 2 x 7 (и нерешаемые): решение не хуже быстрого и ставит все фишки,
+        какие можно"""
+        rng = random.Random(32)
+        for rows, cols in ((3, 4), (2, 6), (5, 3), (2, 7)):
+            field = random_field(rng, rows, cols)
+            costs = np.array([rng.randint(1, 5) for _ in range(4)])
+            with self.subTest(field=field.tolist(), costs=costs.tolist()):
+                most = rows*cols - (1 if ch.is_solvable(field) else 2)
+                quick = ch.check_order(field, costs, sv._quick_solve(field, costs)).target
+                moves, done = sv.exact_search(field, costs, 100*most - quick)
+                self.assertTrue(done)
+                if moves is not None:
+                    result = ch.check_order(field, costs, moves)
+                    self.assertIn(result.placed, (most, most-1))
+                    self.assertGreater(result.target, quick)
+
+    def test_fewer_tiles_bound(self):
+        """Нижняя оценка решений с меньшим P: на собранном поле таких решений нет, у поля с одной фишкой
+        не на месте - 100 (так её и оставить)"""
+        solved = np.array(list(range(1, 12)) + [E]).reshape(3, 4)
+        costs = np.array([1, 2, 3, 4])
+        self.assertEqual(sv.fewer_tiles_bound(solved, costs, 11, 2), float('inf'))
+        field = np.array([[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, E, 11]])
+        self.assertEqual(sv.fewer_tiles_bound(field, costs, 11, 1), 100)
 
 
 class TestProgress(unittest.TestCase):

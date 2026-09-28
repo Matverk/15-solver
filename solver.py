@@ -38,11 +38,18 @@
    пробуются все такие клетки (на 4 x 4 - точный оптимум на 22 полях из 24), на больших - три, а от 25 клеток
    к лучшей из них ищет ещё и очень широкий луч.
    В ответ идёт вариант с наибольшей F.
+8. Поля от 10 до 16 клеток (4 x 4, 3 x 5, 3 x 4, 2 x 5 - 2 x 7) решаются точно (exact_search): A* по расположениям
+   с оценкой по аддитивным базам шаблонов (группы до 5 фишек, максимум по двум разбиениям фишек на группы),
+   к собранному полю, у нерешаемого - к лучшему из расположений с P = N*M - 2. Границу поиску даёт быстрое
+   решение (сборка, жадные установки, лучевой поиск). Если поиск закончен и по расстояниям фишек видно, что
+   ставить меньше фишек невыгодно, найденное - оптимум (на 40 полях 4 x 4 совпало с отдельным точным
+   решателем на C), и остальные поиски не нужны: 4 x 4 решается за 5-10 с.
 """
 import bisect
 import heapq
 from collections import deque
 from functools import partial
+from itertools import combinations
 import numpy as np
 import defines as ud
 import checker as ch
@@ -82,6 +89,17 @@ WINDOW_CACHE_MAX = 200_000
 _window_results = {}
 _NOT_SEARCHED = object()
 EXACT_MAX_CELLS = 9     # поля не больше стольких клеток (3 x 3, 2 x 4) решаются полным перебором расположений
+# поля до EXACT_SEARCH_MAX_CELLS клеток (4 x 4, 3 x 5, 3 x 4, 2 x 7...) - точный поиск A* (exact_search):
+# у клетки 4 бита, расположение - одно 64-битное число. У полей шириной 2 поиск долгий (2 x 8 - больше
+# 10 млн расположений), они - не больше EXACT_SEARCH_NARROW_CELLS клеток. EXACT_SEARCH_STATES - предел
+# числа расположений в таблице поиска (с очередью - около 0,5 Гбайт); на 4 x 4 нужно до 4 млн
+EXACT_SEARCH_MAX_CELLS = 16
+EXACT_SEARCH_NARROW_CELLS = 14
+EXACT_SEARCH_STATES = 10_000_000
+PATTERN_TILES = 5       # фишек в шаблоне оценки точного поиска: база шаблона - 16^5 * число областей
+# разбиения фишек 4 x 4 на шаблоны: классическое 5-5-5 и транспонированное
+PATTERNS_4X4 = (((1, 2, 3, 5, 6), (4, 7, 8, 11, 12), (9, 10, 13, 14, 15)),
+                ((1, 5, 9, 2, 6), (13, 10, 14, 11, 15), (3, 7, 4, 8, 12)))
 # варианты сборки: веса добавки за сдвиг (прочих фишек, фишек линии) и порядок у квадратной области
 # (True - сначала столбец). На полях до PORTFOLIO_MAX_CELLS клеток собираются все варианты и берётся лучший
 # (5 x 5 - 8 x 8: на 5-6% меньше ходов, 10 x 10 - 20 x 20: F на 1% больше); на больших полях выигрыш
@@ -1011,12 +1029,29 @@ def solve(field, costs):
         board.solve_final_block(0, 0)
         return board.moves
     _window_results.clear()
-    best = _solve_general(field, costs)
     solvable = ch.is_solvable(field)
     most = field.size - (1 if solvable else 2)     # наибольшее P
 
     def score(moves):
         return ch.check_order(field, costs, moves).target
+
+    if exact_search_fits(rows, cols):
+        # точный поиск лучшего решения с P = most (у решаемого поля и с P = most - 1) дешевле быстрого решения.
+        # Если он закончен и по расстояниям фишек видно, что с меньшим P лучше не выйти, ответ - оптимум
+        quick = _quick_solve(field, costs)
+        _report('Точный поиск', True)
+        moves, done = exact_search(field, costs, ud.TILE_REWARD * most - score(quick))
+        if moves is not None:
+            moves = best_prefix(field, costs, moves)
+            if score(moves) > score(quick):
+                quick = moves
+        if done and ud.TILE_REWARD * most - score(quick) <= fewer_tiles_bound(field, costs, most, 2 if solvable else 1):
+            return quick
+    else:
+        quick = []
+    best = _solve_general(field, costs)
+    if score(quick) > score(best):
+        best = quick
 
     def begin(title, method):
         """Начало решения методом method, остаток - обычным решением, переоптимизация в малых окнах"""
@@ -1115,6 +1150,48 @@ def _solve_general(field, costs):
             _report('Глубокая переоптимизация ходов', True)
             finals.append(best_prefix(field, costs, deep_polish(field, costs, m, conflicts)))
     return max(finals, key=lambda m: ch.check_order(field, costs, m).target)
+
+
+def _quick_solve(field, costs):
+    """Быстрое решение малого поля (без переоптимизации в больших окнах): сборка по линиям, жадные установки
+    и лучевой поиск (у нерешаемого поля - к трём расположениям с фишкой в углу), остаток - сборкой"""
+    rows, cols = field.shape
+    variants = [best_prefix(field, costs, polish(field, costs, construct(field, costs, True)))]
+    for passes in ((True, False), (False,)):
+        board = Board(field, costs)
+        for pay_travel in passes:
+            board.place_cheap_tiles(pay_travel)
+        variants.append(best_prefix(field, costs, board.moves))
+    searches = [beam] if ch.is_solvable(field) else [partial(beam, defect=x) for x in defect_cells(field, costs)[:3]]
+    for method in searches:
+        board = Board(field, costs)
+        method(board)
+        rest = construct(np.array(board.cells).reshape(rows, cols), costs, True)
+        variants.append(best_prefix(field, costs, polish(field, costs, board.moves + rest)))
+    return max(variants, key=lambda m: ch.check_order(field, costs, m).target)
+
+
+def _weighted_distance(a, b, cols, costs):
+    """Нижняя оценка стоимости пути фишки из клетки a в клетку b: число шагов по каждому направлению
+    на его цену (costs - U D L R)"""
+    dr, dc = b // cols - a // cols, b % cols - a % cols
+    return (dr * costs[1] if dr > 0 else -dr * costs[0]) + (dc * costs[3] if dc > 0 else -dc * costs[2])
+
+
+def fewer_tiles_bound(field, costs, most, skip):
+    """Нижняя оценка «цены» (стоимость + 100 * (most - P)) решений с P <= most - skip: каждая фишка, которая
+    не на месте и будет поставлена, пройдёт хотя бы своё расстояние (_weighted_distance), так что
+    поставить P фишек - не дешевле суммы самых малых из этих расстояний"""
+    cols = field.shape[1]
+    costs = [int(c) for c in costs]
+    cells = field.flatten().tolist()
+    dists = sorted(_weighted_distance(i, v-1, cols, costs) for i, v in enumerate(cells) if v != EMPTY and v != i+1)
+    placed = ch.count_placed(field)
+    bound = None
+    for k in range(skip, most - placed + 1):
+        v = ud.TILE_REWARD * k + sum(dists[:most - k - placed])
+        bound = v if bound is None or v < bound else bound
+    return float('inf') if bound is None else bound
 
 
 def defect_cells(field, costs):
@@ -1594,6 +1671,410 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH):
     for d in reversed(path):
         z += int(offs[d])
         board.step_blank(z)
+
+
+def _sorted_unique(a):
+    """Разные значения массива по возрастанию. np.unique без return_index в numpy 2.x считает через хеши:
+    на сотнях тысяч чисел в 30-40 раз медленнее сортировки"""
+    if not len(a):
+        return a
+    a = np.sort(a)
+    return a[np.concatenate(([True], a[1:] != a[:-1]))]
+
+
+def _grid_steps(rows, cols):
+    """steps[e, c] - соседняя с c клетка в направлении e (0 вверх, 1 вниз, 2 влево, 3 вправо; порядок цен
+    в COST), 16 - «клетка» за краем поля (у steps 17 столбцов, чтобы брать и её соседей)"""
+    steps = np.full((4, 17), 16, np.int64)
+    for c in range(rows * cols):
+        r, q = divmod(c, cols)
+        if r > 0:
+            steps[0, c] = c - cols
+        if r < rows - 1:
+            steps[1, c] = c + cols
+        if q > 0:
+            steps[2, c] = c - 1
+        if q < cols - 1:
+            steps[3, c] = c + 1
+    return steps
+
+
+_free_regions_cache = {}
+
+
+def _free_regions(rows, cols, k):
+    """Связные области клеток поля, не занятых k фишками шаблона: reg[mask*17 + c] - номер области клетки c
+    (mask - биты клеток шаблона; у клеток шаблона -1, у «клетки» 16 за краем -2), и сколько битов нужно
+    под номер области. Зависит только от размеров поля - строится один раз"""
+    key = (rows, cols, k)
+    if key not in _free_regions_cache:
+        n = rows * cols
+        steps = _grid_steps(rows, cols)
+        nbrs = [[int(y) for y in steps[:, c] if y < 16] for c in range(n)]
+        reg = np.full((1 << n, 17), -1, np.int8)
+        reg[:, 16] = -2
+        most = 1
+        for occ in combinations(range(n), k):
+            mask = sum(1 << c for c in occ)
+            row = reg[mask]
+            count = 0
+            for c in range(n):
+                if mask >> c & 1 or row[c] >= 0:
+                    continue
+                row[c] = count
+                stack = [c]
+                while stack:
+                    for y in nbrs[stack.pop()]:
+                        if not mask >> y & 1 and row[y] < 0:
+                            row[y] = count
+                            stack.append(y)
+                count += 1
+            most = max(most, count)
+        _free_regions_cache[key] = (reg.ravel(), max(1, (most - 1).bit_length()))
+    return _free_regions_cache[key]
+
+
+def _pattern_db(steps, costs, goal_sets, regions):
+    """База шаблона для оценки точного поиска: наименьшая стоимость ходов фишек шаблона (ходы остальных
+    фишек бесплатны), чтобы от данного расположения фишек шаблона прийти к ближайшему из goal_sets
+    (кортежи клеток его фишек). Обратный Дейкстра по корзинам стоимости. Свободная клетка бесплатно ходит
+    по своей связной области клеток не из шаблона, поэтому состояние - клетки фишек шаблона (по 4 бита)
+    и номер области свободной клетки; в базе - минимум по областям, индекс - клетки фишек по 4 бита"""
+    reg, rbits = regions
+    k = len(goal_sets[0])
+    sh = [rbits + 4 * (k-1-i) for i in range(k)]
+    rmask = (1 << rbits) - 1
+    dist = np.full(1 << (4*k + rbits), 0xFFFF, np.uint16 if max(costs) < 300 else np.uint32)
+    starts = []
+    for goals in goal_sets:
+        base = sum(g << s for g, s in zip(goals, sh))
+        mask = sum(1 << g for g in goals)
+        starts += [base | r for r in range(int(reg[mask*17:mask*17 + 16].max()) + 1)]
+    starts = np.array(starts, np.int64)
+    dist[starts] = 0
+    buckets = {0: [starts]}
+    one = np.int64(1)
+    while buckets:
+        d = min(buckets)
+        front = _sorted_unique(np.concatenate(buckets.pop(d)))
+        front = front[dist[front] == d]
+        while len(front):
+            r = (front & rmask).astype(np.int8)
+            cells = [(front >> s) & 15 for s in sh]
+            mask = np.zeros(len(front), np.int64)
+            for y in cells:
+                mask |= one << y
+            m17 = mask * 17
+            same = []
+            for i, s in enumerate(sh):
+                y = cells[i]
+                for e in range(4):
+                    # раньше фишка стояла на соседней клетке b из области свободной клетки и пришла на y
+                    # (ход против направления e), свободная клетка была на y
+                    b = steps[e][y]
+                    ok = reg[m17 + b] == r
+                    if not ok.any():
+                        continue
+                    fo, yo, bo = front[ok], y[ok], b[ok]
+                    m2 = mask[ok] ^ (one << yo) ^ (one << bo)
+                    ns = (fo & ~rmask) + ((bo - yo) << s) + reg[m2*17 + yo]
+                    nd = d + costs[e ^ 1]
+                    ns = ns[dist[ns] > nd]
+                    if len(ns):
+                        dist[ns] = nd
+                        if nd == d:
+                            same.append(ns)
+                        else:
+                            buckets.setdefault(nd, []).append(ns)
+            front = _sorted_unique(np.concatenate(same)) if same else ()
+    return dist.reshape(-1, 1 << rbits).min(axis=1)
+
+
+class _CostMap:
+    """Стоимости g лучших найденных путей к расположениям для точного поиска: ключ - перемешанный код
+    расположения (не 0, как в _CodeSet), открытая адресация. Ключи приходят пачками разных по возрастанию,
+    так что таблица читается и пишется почти по порядку"""
+    LOAD = 0.7
+
+    def __init__(self, bits=20):
+        self._alloc(bits)
+
+    def _alloc(self, bits):
+        self.bits = bits
+        self.keys = np.zeros(1 << bits, np.uint64)
+        self.g = np.zeros(1 << bits, np.int32)
+        self.count = 0
+
+    def find(self, keys):
+        """Места ключей: где ключ лежит или первое пустое место на его пути"""
+        idx = (keys >> np.uint64(64 - self.bits)).astype(np.int64)
+        mask = (1 << self.bits) - 1
+        table = self.keys
+        k = table[idx]
+        act = np.nonzero((k != keys) & (k != 0))[0]
+        while len(act):
+            idx[act] = (idx[act] + 1) & mask
+            k = table[idx[act]]
+            act = act[(k != keys[act]) & (k != 0)]
+        return idx
+
+    def _insert(self, keys, idx, g):
+        """Новые разные ключи, idx - первые пустые места на их путях"""
+        table = self.keys
+        mask = (1 << self.bits) - 1
+        act = np.arange(len(keys))
+        while len(act):
+            table[idx[act]] = keys[act]     # из нескольких ключей на одно место записывается один
+            ok = table[idx[act]] == keys[act]
+            self.g[idx[act[ok]]] = g[act[ok]]
+            act = busy = act[~ok]
+            while len(busy):
+                idx[busy] = (idx[busy] + 1) & mask
+                busy = busy[table[idx[busy]] != 0]
+        self.count += len(keys)
+
+    def update(self, keys, g):
+        """Разные ключи по возрастанию: записываются новые и те, у которых g меньше записанного.
+        Возвращает маску записанных"""
+        if self.count + len(keys) > (1 << self.bits) * self.LOAD:
+            used = self.keys != 0
+            old, old_g = self.keys[used], self.g[used]
+            bits = self.bits
+            while (1 << bits) * self.LOAD < self.count + len(keys):
+                bits += 1
+            self._alloc(bits)
+            self._insert(old, self.find(old), old_g)
+        idx = self.find(keys)
+        found = np.nonzero(self.keys[idx] == keys)[0]
+        better = np.ones(len(keys), bool)
+        better[found] = g[found] < self.g[idx[found]]
+        up = found[better[found]]
+        self.g[idx[up]] = g[up]
+        new = np.nonzero(self.keys[idx] != keys)[0]
+        if len(new):
+            self._insert(keys[new], idx[new], g[new])
+        return better
+
+    def get(self, key):
+        """g ключа или None"""
+        k = np.array([key], np.uint64)
+        i = int(self.find(k)[0])
+        return int(self.g[i]) if self.keys[i] == k[0] else None
+
+
+def _pattern_sets(rows, cols):
+    """Два разбиения фишек на шаблоны до PATTERN_TILES фишек: у 4 x 4 - PATTERNS_4X4, у других полей -
+    фишки подряд по столбцам и по строкам"""
+    if (rows, cols) == (4, 4):
+        return PATTERNS_4X4
+    n = rows * cols
+    sets = []
+    for order in ([r*cols + c for c in range(cols) for r in range(rows)],
+                  [r*cols + c for r in range(rows) for c in range(cols)]):
+        tiles = [c+1 for c in order if c != n-1]
+        sets.append(tuple(tuple(tiles[i:i+PATTERN_TILES]) for i in range(0, len(tiles), PATTERN_TILES)))
+    return tuple(sets)
+
+
+def _join(batches):
+    """Пачки расположений точного поиска (коды, свободная клетка, прошлый шаг, индексы баз, g) - в одну"""
+    if len(batches) == 1:
+        return batches[0]
+    return tuple(np.concatenate([b[i] for b in batches], axis=1 if i == 3 else 0) for i in range(5))
+
+
+def exact_search_fits(rows, cols):
+    """Поле, которое решается точным поиском"""
+    n, narrow = rows * cols, min(rows, cols)
+    return EXACT_MAX_CELLS < n <= EXACT_SEARCH_MAX_CELLS and narrow >= 2 and \
+        (narrow > 2 or n <= EXACT_SEARCH_NARROW_CELLS)
+
+
+def exact_search(field, costs, bound):
+    """Точный поиск (A*) лучшего конца решения. Концы: у решаемого поля - собранное поле, у нерешаемого -
+    расположения с P = N*M - 2: в правом нижнем углу фишка одной из клеток на чётном расстоянии от угла,
+    свободная клетка на её месте. У решаемого поля такие же расположения с клеткой на нечётном расстоянии
+    (P на 1 меньше) - тоже концы, если по сумме расстояний фишек они могут оказаться выгоднее. Цена конца -
+    стоимость ходов + 100 * (P_max - P); ищутся концы с ценой меньше bound (цены лучшего уже найденного
+    решения). Оценка - наибольшая по двум разбиениям фишек на шаблоны сумма баз шаблонов (_pattern_db);
+    для конца с фишкой в углу у шаблона с этой фишкой своя база - до ближайшего такого конца.
+    Возвращает (ходы, True) - лучший конец найден, (None, True) - конца дешевле bound нет,
+    (None, False) - поиск не закончен (предел числа расположений или нулевая цена хода)"""
+    rows, cols = field.shape
+    n = rows * cols
+    costs = [int(c) for c in costs]     # U D L R - направление фишки
+    if min(costs) < 1:
+        return None, False
+    steps = _grid_steps(rows, cols)
+    cells = [0 if v == EMPTY else int(v) for v in field.flatten()]
+    pos = {t: i for i, t in enumerate(cells)}
+    solvable = ch.is_solvable(field)
+    corner = n - 1
+
+    # клетки, фишка которых может уйти в угол (свободная клетка - на её место): у нерешаемого поля -
+    # на чётном расстоянии от угла, у решаемого - на нечётном
+    far = [c for c in range(n-1) if (rows-1 - c // cols + cols-1 - c % cols) % 2 == solvable]
+    if solvable:
+        md = sum(_weighted_distance(pos[t], t-1, cols, costs) for t in range(1, n))
+        lb = min(md - _weighted_distance(pos[c+1], c, cols, costs) + _weighted_distance(pos[c+1], corner, cols, costs)
+                 for c in far)
+        if lb + ud.TILE_REWARD >= bound:
+            far = []
+    goal = list(range(1, n)) + [0]
+    ends = [(goal, 0)] if solvable else []
+    for c in far:
+        end = goal[:]
+        end[corner], end[c] = c+1, 0
+        ends.append((end, ud.TILE_REWARD if solvable else 0))
+
+    # базы шаблонов: обычные (фишки на местах) и для концов с фишкой в углу
+    sets = _pattern_sets(rows, cols)
+    groups = [g for s in sets for g in s]
+    weight = np.zeros((len(groups), 16), np.int32)      # вклад клетки фишки в индекс базы её шаблона
+    for gi, group in enumerate(groups):
+        for j, t in enumerate(group):
+            weight[gi, t] = 16 ** (len(group) - 1 - j)
+    regions = {}
+
+    def pattern_db(goal_sets):
+        k = len(goal_sets[0])
+        if k not in regions:
+            regions[k] = _free_regions(rows, cols, k)
+        return _pattern_db(steps, costs, goal_sets, regions[k])
+
+    base = [pattern_db([tuple(t-1 for t in group)]) for group in groups]
+    moved = {c+1 for c in far}
+    other = [pattern_db([tuple(corner if t == m else t-1 for t in group) for m in group if m in moved])
+             if moved & set(group) else None for group in groups]
+    parts, gi = [], 0
+    for s in sets:
+        parts.append(range(gi, gi + len(s)))
+        gi += len(s)
+
+    def heuristic(gidx):
+        h = None
+        for part in parts:
+            vals = [base[gi][gidx[gi]] for gi in part]
+            s = vals[0].astype(np.int64)
+            for v in vals[1:]:
+                s += v
+            if far:
+                extra = None
+                for gi, v in zip(part, vals):
+                    if other[gi] is not None:
+                        e = other[gi][gidx[gi]] - v.astype(np.int64)
+                        extra = e if extra is None else np.minimum(extra, e)
+                s += np.minimum(extra + ud.TILE_REWARD, 0) if solvable else extra
+            h = s if h is None else np.maximum(h, s)
+        return h
+
+    def encode(board):
+        return sum(t << 4*i for i, t in enumerate(board))
+
+    mix = _CodeSet._mix
+    bonus = {int(k): b for k, (_, b) in zip(mix(np.array([encode(e) for e, _ in ends], np.uint64)), ends)}
+    end_keys = np.array(list(bonus), np.uint64)
+    start = encode(cells)
+    gidx = np.zeros((len(groups), 1), np.int32)
+    for i, t in enumerate(cells):
+        gidx[:, 0] += i * weight[:, t]
+    h0 = int(heuristic(gidx)[0])
+    if h0 >= bound:
+        return None, True
+    seen = _CostMap()
+    seen.update(mix(np.array([start], np.uint64)), np.zeros(1, np.int32))
+    single = lambda v, t: np.array([v], t)
+    # очередь: по цене f - пачки (коды, свободная клетка, прошлый шаг свободной клетки (4 - нет), индексы баз, g)
+    buckets = {h0: [(single(start, np.uint64), single(pos[0], np.int8), single(4, np.int8), gidx,
+                     single(0, np.int32))]}
+    step_cost = np.array([costs[d ^ 1] for d in range(4)], np.int32)    # свободная клетка шагает по d
+    nbr = steps[:, :n].T.astype(np.int8)
+    shift = np.arange(17, dtype=np.uint64) * np.uint64(4)
+    allowed = np.ones((5, 4), bool)         # [прошлый шаг, шаг]: без шага назад
+    for d in range(4):
+        allowed[d, d ^ 1] = False
+    best, best_code = bound, None
+    while buckets:
+        f = min(buckets)
+        if f >= best:
+            break
+        code, z, back, gidx, g = _join(buckets.pop(f))
+        keys = mix(code)
+        live = seen.g[seen.find(keys)] == g         # устаревшие записи (к расположению нашёлся путь дешевле)
+        if not live.all():
+            code, z, back, gidx, g, keys = code[live], z[live], back[live], gidx[:, live], g[live], keys[live]
+            if not len(code):
+                continue
+        for i in np.nonzero(np.isin(keys, end_keys))[0]:
+            if int(g[i]) + bonus[int(keys[i])] < best:
+                best, best_code = int(g[i]) + bonus[int(keys[i])], int(code[i])
+        if f >= best:
+            break
+        if seen.count > EXACT_SEARCH_STATES:
+            return None, False
+        # шаги свободной клетки: фишка из соседней клетки x едет в свободную клетку z
+        kids = []
+        for d in range(4):
+            x = nbr[z, d]
+            ok = (x < 16) & allowed[back, d]
+            if not ok.any():
+                continue
+            c, zo, xo = code[ok], z[ok], x[ok]
+            sx, sz = shift[xo], shift[zo]
+            tile = (c >> sx) & np.uint64(15)
+            kids.append((c ^ (tile << sx) ^ (tile << sz), xo, np.full(len(c), d, np.int8),
+                           gidx[:, ok] + (zo - xo) * weight[:, tile.astype(np.int64)], g[ok] + step_cost[d]))
+        code, z, back, gidx, g = _join(kids)
+        # одинаковые расположения: одно, с наименьшим g
+        keys = mix(code)
+        o = np.argsort(keys)
+        ks = keys[o]
+        first = np.ones(len(ks), bool)
+        first[1:] = ks[1:] != ks[:-1]
+        if not first.all():
+            st = np.nonzero(first)[0]
+            ln = np.diff(np.append(st, len(ks)))
+            multi, ml = st[ln > 1], ln[ln > 1]
+            member = np.repeat(multi, ml) + np.arange(ml.sum()) - np.repeat(np.cumsum(ml) - ml, ml)
+            srt = np.lexsort((g[o[member]], np.repeat(np.arange(len(multi)), ml)))
+            o[multi] = o[member[srt[np.cumsum(ml) - ml]]]
+        o, ks = o[first], ks[first]
+        code, z, back, gidx, g = code[o], z[o], back[o], gidx[:, o], g[o]
+        fc = np.maximum(g + heuristic(gidx), f)
+        keep = np.nonzero(fc < best)[0]
+        keep = keep[seen.update(ks[keep], g[keep])]
+        if not len(keep):
+            continue
+        code, z, back, gidx, g, fc = code[keep], z[keep], back[keep], gidx[:, keep], g[keep], fc[keep]
+        lo, hi = int(fc.min()), int(fc.max())
+        for v in range(lo, hi + 1) if hi - lo < 32 else _sorted_unique(fc).tolist():
+            m = np.nonzero(fc == v)[0]
+            if len(m):
+                buckets.setdefault(v, []).append((code[m], z[m], back[m], gidx[:, m], g[m]))
+    if best_code is None:
+        return None, True
+    # путь назад по g: предыдущее расположение - соседнее, у которого g + цена хода = g текущего
+    path, code = [], best_code
+    g = seen.get(int(mix(np.array([code], np.uint64))[0]))
+    while code != start:
+        board = [code >> 4*i & 15 for i in range(n)]
+        x = board.index(0)
+        for d in range(4):
+            y = int(nbr[x, d])      # свободная клетка пришла на x с y шагом d ^ 1
+            if y == 16:
+                continue
+            prev = code ^ board[y] << 4*y ^ board[y] << 4*x
+            gp = seen.get(int(mix(np.array([prev], np.uint64))[0]))
+            if gp is not None and gp + step_cost[d ^ 1] == g:
+                break
+        else:
+            return None, False
+        path.append(x)
+        code, g = prev, gp
+    board = Board(field, np.array(costs))
+    for x in reversed(path):
+        board.step_blank(x)
+    return board.moves, True
 
 
 def deep_polish(field, costs, moves, conflicts=True):
