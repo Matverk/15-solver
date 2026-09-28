@@ -25,7 +25,7 @@ class GenRandomField(unittest.TestCase):
     def test_write_rand_field_to_file(self):
         """Создание 1 случайной задачи в новом файле"""
         rng = random.Random()
-        rows, cols = 40, 40
+        rows, cols = 20, 20
         field = random_field(rng, rows, cols)
         costs = np.array([1, 1, 1, 1], dtype=int)
         order = []

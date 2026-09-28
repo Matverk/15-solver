@@ -205,7 +205,10 @@ if __name__ == '__main__':
             print(f'{ud.WARN_LOG_KW} Из этого расположения нельзя собрать поле полностью')
         if len(order):  # задан ORDER - режим проверки
             try:
+                time_solve_end = time.perf_counter()
                 result = ch.check_order(field, costs, order)
+                time_chk_end = time.perf_counter()
+                print(f'{ud.TIME_LOG_KW} Проверка решения - за {time_chk_end-time_solve_end:f} с')
             except ch.OrderError as e:
                 print(f'{ud.ERROR_LOG_KW} ORDER некорректен. {e}')
                 sys.exit(1)
