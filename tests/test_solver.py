@@ -356,6 +356,40 @@ class TestBeam(unittest.TestCase):
                     self.assertEqual(ch.check_order(field, costs, board.moves).placed, 18)
                     self.assertEqual((board.cells[19], board.blank), (x+1, x))
 
+    def test_far_even(self):
+        """Поле 10 x 10: обычный поиск застревает, поставив 62 фишки (при ценах 2 1 1 1 - всего 8: свободная клетка
+        уходит к нижнему краю), а с добавкой far (и оценкой без цен направлений even) доходит почти до конца.
+        При ценах 1 1 1 1 even ничего не меняет"""
+        rng = random.Random(4004)
+        field = random_field(rng, 10, 10)
+        while not ch.is_solvable(field):
+            field = random_field(rng, 10, 10)
+        for costs, plain_most in (([1, 1, 1, 1], 70), ([2, 1, 1, 1], 30)):
+            costs = np.array(costs)
+            with self.subTest(costs=costs.tolist()):
+                runs = []
+                for kw in ({}, {'far': 0.1, 'even': True}, {'far': 0.1}):
+                    board = sv.Board(field, costs)
+                    sv.beam(board, **kw)
+                    runs.append((ch.check_order(field, costs, board.moves).placed, board.moves))
+                self.assertLess(runs[0][0], plain_most)
+                self.assertGreaterEqual(runs[1][0], 90)
+                if costs.max() == 1:
+                    self.assertEqual(runs[1][1], runs[2][1])
+
+
+class TestMiddle(unittest.TestCase):
+    def test_middle(self):
+        """Края поля 7 x 7 - сборкой по линиям, середина 4 x 4 - отдельным полем (точным поиском): ходы
+        корректны, на местах все фишки, какие можно"""
+        rng = random.Random(41)
+        for costs in ([1, 1, 1, 1], [2, 1, 1, 1]):
+            field = random_field(rng, 7, 7)
+            costs = np.array(costs)
+            with self.subTest(field=field.tolist(), costs=costs.tolist()):
+                result = ch.check_order(field, costs, sv.solve_middle(field, costs, 16))
+                self.assertEqual(result.placed, 48 if ch.is_solvable(field) else 47)
+
 
 class TestExactSearch(unittest.TestCase):
     def test_optimum_4x4(self):

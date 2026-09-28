@@ -165,6 +165,19 @@ BEAM_WIDE_MIN_CELLS = 36
 BEAM_HUGE_STATES = 15_000_000
 BEAM_HUGE_MAX_WIDTH = 100_000
 BEAM_HUGE_MIN_CELLS = 25
+# на поле от BEAM_FAR_MIN_CELLS клеток - ещё поиски, где дальние фишки весят больше (beam с добавками far и pull,
+# оценка без цен направлений - even): все варианты BEAM_FAR_VARIANTS (far, pull), остаток каждого - сборкой
+# по линиям (быстро), и BEAM_FAR_KEEP лучших доделываются, как остальные поиски (обычное решение остатка,
+# переоптимизация); ещё цепочки - застрявший поиск продолжают другие варианты. На 10 x 10 - 15 x 15 обычный поиск
+# часто застревает на полпути, а с добавками доходит почти до конца: до +400-1000 F на поле; на 5 x 5 - 6 x 5
+# обычно не лучше очень широкого луча, но и почти не дольше
+BEAM_FAR_VARIANTS = ((0.1, 0.0), (0.2, 0.0), (0.1, 0.25), (0.2, 0.5))
+BEAM_FAR_KEEP = 2
+BEAM_FAR_MIN_CELLS = 25
+# поле больше BEAM_MAX_CELLS клеток, которое окупается собрать целиком: ещё вариант - края собираются по линиям,
+# пока не собранная область (правый нижний угол) не станет не больше MIDDLE_CELLS клеток, а она решается как
+# отдельное поле, с лучевыми поисками (solve_middle)
+MIDDLE_CELLS = BEAM_MAX_CELLS
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
 COST_SCALE = 10**6
@@ -1064,6 +1077,50 @@ def solve(field, costs):
         unfinished = ch.count_placed(rest) < most and mean_shift(rest) > 0
         return polish(field, costs, board.moves + (_solve_general(rest, costs) if unfinished else []))
 
+    def far_beams(defect):
+        """Поиски с добавками far и pull (BEAM_FAR_VARIANTS) и их цепочки: остаток каждого - сборкой по линиям,
+        BEAM_FAR_KEEP лучших поисков и лучшая цепочка (если она лучше их) доделываются, как в begin"""
+        variants = BEAM_FAR_VARIANTS
+
+        def run(moves, order):
+            """Поиски order по очереди от расположения после moves, пока поле не собрано"""
+            board = Board(field, costs)
+            board.apply_moves(moves)
+            for far, pull in order:
+                _report('Лучевой поиск: сначала дальние фишки', True)
+                beam(board, defect=defect, far=far, pull=pull, even=True)
+                rest = np.array(board.cells).reshape(rows, cols)
+                if ch.count_placed(rest) >= most:
+                    return board.moves, rest, False
+            return board.moves, rest, mean_shift(rest) > 0
+
+        def screen(moves, rest, unfinished):
+            """F, если остаток быстро доделать сборкой по линиям"""
+            tail = construct(rest, costs, True) if unfinished else []
+            return score(best_prefix(field, costs, polish(field, costs, moves + tail)))
+
+        singles = [run([], [v]) for v in variants]
+        quick = [screen(*v) if v[0] else None for v in singles]
+        ranked = sorted((k for k in range(len(variants)) if singles[k][0]), key=lambda k: (-quick[k], k))
+        if not ranked:
+            return []
+        chosen = [singles[k] for k in ranked[:BEAM_FAR_KEEP]]
+        # цепочки: где поиск застрял, продолжают остальные варианты по очереди - от первого, от последнего
+        # и от лучшего поиска (на 12 x 12 - 20 x 20 ещё до +100-900 F; второй и третий круг ничего не дали)
+        chains, starts = [], []
+        for k, order in ((0, variants[1:] + variants[:1]), (len(variants)-1, variants[-2::-1] + variants[-1:]),
+                         (ranked[0], [v for j, v in enumerate(variants) if j != ranked[0]] + [variants[ranked[0]]])):
+            if singles[k][2] and (k, order) not in starts:
+                starts.append((k, order))
+                chain = run(singles[k][0], order)
+                if len(chain[0]) > len(singles[k][0]):
+                    chains.append((screen(*chain), len(chains), chain))
+        best_chain = max(chains, key=lambda v: (v[0], -v[1]), default=None)
+        if best_chain and best_chain[0] > quick[ranked[0]]:
+            chosen.append(best_chain[2])
+        return [polish(field, costs, moves + (_solve_general(rest, costs) if unfinished else []))
+                for moves, rest, unfinished in chosen]
+
     # распутывание и лучевой поиск, из ответов лучший
     begun = []
     if field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field):
@@ -1087,6 +1144,13 @@ def solve(field, costs):
             begun += [m for m, _ in tried[:BEAM_DEFECTS_DEEP]]
             if tried and field.size >= BEAM_HUGE_MIN_CELLS:
                 begun.append(begin('Очень широкий лучевой поиск к фишке в углу', partial(huge, defect=tried[0][1])))
+            if tried and field.size >= BEAM_FAR_MIN_CELLS:
+                begun += far_beams(tried[0][1])
+        elif field.size >= BEAM_FAR_MIN_CELLS:
+            begun += far_beams(None)
+    if field.size > BEAM_MAX_CELLS and ch.check_order(field, costs, best).placed >= most - 1:
+        _report('Сборка краёв, середина - отдельным полем', True)
+        begun.append(polish(field, costs, solve_middle(field, costs, MIDDLE_CELLS)))
     for moves in begun:
         if moves is not None:
             _report('Переоптимизация ходов', True)
@@ -1150,6 +1214,25 @@ def _solve_general(field, costs):
             _report('Глубокая переоптимизация ходов', True)
             finals.append(best_prefix(field, costs, deep_polish(field, costs, m, conflicts)))
     return max(finals, key=lambda m: ch.check_order(field, costs, m).target)
+
+
+def solve_middle(field, costs, stop_cells):
+    """Края поля - сборкой по линиям, пока не собранная область (правый нижний угол) не станет не больше
+    stop_cells клеток, а она решается как отдельное поле (solve): на поле до BEAM_MAX_CELLS клеток там есть
+    лучевые поиски, которым большое поле не по силам. Ходы - в номерах фишек всего поля"""
+    rows, cols = field.shape
+    board, r0, c0 = _construct_board(field, costs, stop_cells=stop_cells)
+    h, w = rows - r0, cols - c0
+    sub = np.full((h, w), EMPTY)
+    tiles = {}      # номер фишки в области -> номер на поле
+    for i in range(h):
+        for j in range(w):
+            t = board.cells[(r0+i)*cols + c0+j]
+            if t != EMPTY:
+                k = ((t-1) // cols - r0) * w + (t-1) % cols - c0 + 1
+                sub[i, j] = k
+                tiles[k] = t
+    return board.moves + [[tiles[t], d] for t, d in solve(sub, costs)]
 
 
 def _quick_solve(field, costs):
@@ -1507,7 +1590,7 @@ def _out_of_line(vals, tables):
     return own - (tails < length).sum(1)
 
 
-def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH):
+def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pull=0.0, even=False):
     """Лучевой поиск по всему полю: ход за ходом остаются «ширина» лучших расположений по оценке - сумме
     взвешенных расстояний фишек до мест плюс конфликты в линиях (фишки своей строки в обратном порядке: все,
     кроме самой длинной упорядоченной цепочки, выйдут из строки и вернутся - ход вверх и ход вниз; то же
@@ -1521,6 +1604,14 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH):
     defect - клетка для нерешаемого поля: её фишка едет в правый нижний угол, а свободная клетка встаёт
     на её место (от угла до defect чётное число шагов). Такое расположение (P = N*M - 2) достижимо,
     и поиск может дойти до конца, а не застрять у недостижимого конечного расположения.
+    far - добавка к расстоянию фишки: far * d^2 (d - расстояние в ходах самой дешёвой цены), так что дальние
+    фишки едут к местам раньше, пока поле ещё не собрано и везти их дёшево. pull - добавка при выборе лучших
+    за расстояние свободной клетки до середины фишек не на местах (pull * расстояние), чтобы она не уходила
+    в угол, где все соседние фишки хотят от неё уйти. С ними поиск реже застревает на полях 8 x 8 - 12 x 12,
+    но на каком поле какая добавка лучше - не угадать, поэтому пробуются несколько (BEAM_FAR_VARIANTS).
+    even - оценка без цен направлений (каждый шаг фишки - по самой дешёвой цене), лучшие - по оценке плюс
+    стоимость. При разных ценах обычная оценка ценит шаг в дорогую сторону выше, и свободная клетка
+    уезжает к одному краю поля (при ценах 2 1 1 1 - к нижнему) и застревает там
     Все расположения уровня обрабатываются сразу, массивами numpy: в 5-6 раз быстрее, чем по одному"""
     rows, cols, n = board.rows, board.cols, board.size
     if n > 256:     # расположение хранится байтами
@@ -1530,6 +1621,10 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH):
     blank = n - 1   # в расположении фишка t - это номер t-1 (клетка её места), свободная клетка - n-1
     rc = board.route_cost
     c_up, c_down, c_left, c_right = (rc[d] for d in (ud.UP_IVAL, ud.DOWN_IVAL, ud.LEFT_IVAL, ud.RIGHT_IVAL))
+    step = np.array((c_down, c_up, c_right, c_left), np.int64)
+    unit = min((c for c in (c_up, c_down, c_left, c_right) if c > COST_SCALE // 2), default=1)    # самый дешёвый ход
+    if even:
+        c_up = c_down = c_left = c_right = unit
     v_pen, h_pen = c_up + c_down, c_left + c_right
     row_of, col_of = board.row_of, board.col_of
     home = list(range(n-1))     # home[k] - клетка, куда должна приехать фишка номер k
@@ -1543,10 +1638,11 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH):
     dc = home_c[:n-1, None] - cell_c[None, :]
     dist = np.zeros((n, n), np.int64)
     dist[:n-1] = np.where(dr > 0, dr * c_down, -dr * c_up) + np.where(dc > 0, dc * c_right, -dc * c_left)
+    if far:
+        dist += np.rint(far * unit * (dist / unit) ** 2).astype(np.int64)
     # ход свободной клетки z в соседнюю клетку z + offs[d] (фишка оттуда едет в z за step[d]);
     # закреплённые клетки не трогаются
     offs = np.array((-cols, cols, -1, 1), np.int64)
-    step = np.array((c_down, c_up, c_right, c_left), np.int64)
     locked = np.frombuffer(bytes(board.locked), np.uint8).astype(bool)
     valid = np.stack((cell_r > 0, cell_r + 1 < rows, cell_c > 0, cell_c + 1 < cols), axis=1)
     for d in range(4):
@@ -1576,6 +1672,11 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH):
     Z = np.array([board.blank], np.int64)
     H = np.array([h0], np.int64)
     G = np.array([0], np.int64)
+    if pull:
+        # сумма строк SY и столбцов SX клеток фишек не на местах, их число M
+        away = (dist > 0).astype(np.int64)
+        w0 = away[start, np.arange(n)]
+        SX, SY, M = (np.array([int((w0 * v).sum())], np.int64) for v in (cell_c, cell_r, np.ones(n, np.int64)))
     C = np.array([np.bitwise_xor.reduce(zob[np.arange(n), start])], np.uint64)
     BACK = np.array([-1], np.int64)
     seen = _CodeSet(width * (2*md + 10 + BEAM_STALL))
@@ -1611,15 +1712,23 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH):
             vals[np.arange(len(A)), zr[A]] = np.where(ca == zc[A], own_r[ca, K[A]], rows)
             conf[A] = _out_of_line(vals, col_tab)
             NH[A] += h_pen * (conf[A] - LC[P[A], ca])
+        rank = NH + NG if even else NH
+        if pull:
+            wb, wa = away[K, Jd], away[K, Zd]
+            NSX = SX[P] + wa * cell_c[Zd] - wb * cell_c[Jd]
+            NSY = SY[P] + wa * cell_r[Zd] - wb * cell_r[Jd]
+            NM = M[P] + wa - wb
+            off = (np.abs(cell_c[Jd] * NM - NSX) + np.abs(cell_r[Jd] * NM - NSY)) / np.maximum(NM, 1)
+            rank = rank + np.rint(pull * unit * off).astype(np.int64)
         # лучшие по (оценка, стоимость, хеш). Одинаковые расположения (оценка у них одна) идут подряд
         # по стоимости, из них берётся первое - самое дешёвое, из равных - встреченное первым (сортировка
         # устойчивая). Сортируются только лучшие с запасом (остальные - если запаса не хватит); уже бывшие
         # расположения редки, так что они отсеиваются только среди лучших, пока не наберётся ширина луча
         gmax = int(NG.max())
-        key = NH * (gmax + 1) + NG if int(NH.max()) * (gmax + 1) + gmax < 1 << 62 else None
+        key = rank * (gmax + 1) + NG if int(rank.max()) * (gmax + 1) + gmax < 1 << 62 else None
         spare = width + width // 16 + 16
         if key is None or len(P) <= 2 * spare:
-            ranked, tail = np.lexsort((NC, NG, NH)), None
+            ranked, tail = np.lexsort((NC, NG, rank)), None
         else:
             head = key <= np.partition(key, spare)[spare]
             tail = np.nonzero(~head)[0]
@@ -1659,8 +1768,12 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH):
         BACK, Z = Zd[sel], Js
         H, G, C = NH[sel], NG[sel], NC[sel]
         parents.append((Ps.astype(np.uint32) << np.uint32(2)) | D[sel].astype(np.uint32))
-        if (int(H[0]), int(G[0])) < best[:2]:
-            best = (int(H[0]), int(G[0]), len(parents), 0)
+        i = 0
+        if pull:
+            SX, SY, M = NSX[sel], NSY[sel], NM[sel]
+            i = int(np.lexsort((G, H))[0])     # лучшее по оценке без добавки
+        if (int(H[i]), int(G[i])) < best[:2]:
+            best = (int(H[i]), int(G[i]), len(parents), i)
     path, depth, i = [], best[2], best[3]
     while depth > 0:
         v = int(parents[depth-1][i])
@@ -2114,6 +2227,12 @@ def construct(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), col_fir
     оставшейся области, коэффициент берётся из уже собранных линий.
     away - веса добавки за сдвиг фишек (прочих и текущей линии), col_first - у квадратной области собирать
     сначала столбец: другие веса и порядок дают другую сборку, из нескольких вариантов берётся лучший"""
+    return _construct_board(field, costs, give_up, away, col_first)[0].moves
+
+
+def _construct_board(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), col_first=False, stop_cells=0):
+    """Сборка по линиям (construct); если stop_cells, она останавливается, когда не собранная область
+    (правый нижний угол поля) - не больше stop_cells клеток. Возвращает board и левый верхний угол области"""
     away_other, away_line = away
     rows, cols = field.shape
     board = Board(field, costs)
@@ -2129,6 +2248,8 @@ def construct(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), col_fir
     while True:
         h, w = rows-r0, cols-c0
         _report(f'собрано линий {r0+c0} из {lines}, ходов {len(board.moves)}')
+        if h*w <= stop_cells:
+            break
         if h*w <= FINAL_BLOCK_MAX_CELLS and h <= 3 and w <= 3:
             board.solve_final_block(r0, c0)
             break
@@ -2154,7 +2275,7 @@ def construct(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), col_fir
             board.solve_line(lambda i, j, r0=r0, c0=c0: (r0+j)*cols + c0+i, h)
             work += h * (h + w)
             c0 += 1
-    return board.moves
+    return board, r0, c0
 
 
 def _line_work(h, w):
