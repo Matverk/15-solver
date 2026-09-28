@@ -1,3 +1,4 @@
+import os
 import shutil
 import sys
 import time
@@ -212,6 +213,7 @@ if __name__ == '__main__':
         else:           # ORDER не задан - режим решения
             if field.size > ud.PROGRESS_MIN_CELLS:
                 sv.progress = ConsoleProgress()
+            sv.workers = os.cpu_count() or 1    # варианты решения больших полей - одновременно на всех ядрах
             time_solve_start = time.perf_counter()
             order = np.array(sv.solve(field, costs), dtype=int).reshape(-1, 2)
             time_solve_end = time.perf_counter()

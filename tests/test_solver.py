@@ -195,6 +195,13 @@ class TestSolve(unittest.TestCase):
         costs = np.array([2, 1, 1, 1])
         self.assertGreaterEqual(ch.check_order(field, costs, sv._solve_general(field, costs)).target, 1324)
 
+    def test_unsolvable_optimum(self):
+        """Нерешаемое поле 4 x 4 (поле Миши): точный оптимум 1357 (проверен отдельным решателем на C) - раньше
+        его давал лучевой поиск к расположениям «одна фишка в углу», теперь точный поиск; до них было 1346"""
+        field = np.array([[15, 6, 8, 12], [1, 9, 4, 7], [11, E, 5, 2], [13, 10, 14, 3]])
+        costs = np.array([2, 1, 1, 1])
+        self.assertEqual(ch.check_order(field, costs, sv.solve(field, costs)).target, 1357)
+
     def test_cheap_tiles(self):
         """Жадная установка: ходы корректны, закреплённые клетки заняты своими фишками,
         на случайном 30 x 30 (полная сборка там почти не окупается) F заметно больше нуля"""
@@ -301,6 +308,214 @@ class TestUnwind(unittest.TestCase):
         self.assertFalse(any(sv.nearly_solved(random_field(rng, 4, 4)) for _ in range(30)))
         self.assertTrue(sv.nearly_solved(scrambled_field(rng, 10, 10, 300)))
         self.assertTrue(sv.nearly_solved(scrambled_field(rng, 5, 5, 40)))
+
+
+class TestBeam(unittest.TestCase):
+    def test_solves_6x6(self):
+        """Лучевой поиск сам собирает случайное поле 6 x 6, и ходов у него на треть меньше, чем у сборки
+        по линиям с переоптимизацией"""
+        field = random_field(random.Random(2), 6, 6)
+        costs = np.array([1, 1, 1, 1])
+        board = sv.Board(field, costs)
+        sv.beam(board, 100_000)
+        self.assertEqual(ch.check_order(field, costs, board.moves).placed, 35)
+        built = sv.polish(field, costs, sv.construct(field, costs))
+        self.assertLess(len(board.moves), 0.75 * len(built))
+
+    def test_small_boards(self):
+        """Малые поля, нерешаемые тоже, с разными ценами (и нулевыми): поиск кончается, ходы корректны,
+        и после него сборка ставит на места все фишки (у нерешаемого поля - все, кроме одной)"""
+        rng = random.Random(21)
+        for _ in range(12):
+            rows, cols = rng.randint(2, 5), rng.randint(3, 6)
+            field = random_field(rng, rows, cols)
+            costs = np.array([rng.choice([0, 1, 2, 4]) for _ in range(4)])
+            with self.subTest(field=field.tolist(), costs=costs.tolist()):
+                board = sv.Board(field, costs)
+                sv.beam(board, 50_000)
+                moves = board.moves + sv.construct(np.array(board.cells).reshape(rows, cols), costs)
+                want = rows*cols-1 if ch.is_solvable(field) else rows*cols-2
+                self.assertEqual(ch.check_order(field, costs, moves).placed, want)
+
+
+    def test_defect(self):
+        """Нерешаемое поле: поиск к расположению «фишка клетки x в правом нижнем углу, свободная клетка в x»
+        доходит до конца, на местах все фишки, кроме этой"""
+        rng = random.Random(22)
+        boards = 0
+        while boards < 3:
+            field = random_field(rng, 4, 5)
+            if ch.is_solvable(field):
+                continue
+            boards += 1
+            costs = np.array([rng.randint(1, 5) for _ in range(4)])
+            for x in sv.defect_cells(field, costs)[:2]:
+                with self.subTest(field=field.tolist(), costs=costs.tolist(), x=x):
+                    board = sv.Board(field, costs)
+                    sv.beam(board, defect=x)
+                    self.assertEqual(ch.check_order(field, costs, board.moves).placed, 18)
+                    self.assertEqual((board.cells[19], board.blank), (x+1, x))
+
+    def test_far_even(self):
+        """Поле 10 x 10: обычный поиск застревает, поставив 62 фишки (при ценах 2 1 1 1 - всего 8: свободная клетка
+        уходит к нижнему краю), а с добавкой far (и оценкой без цен направлений even) доходит почти до конца.
+        При ценах 1 1 1 1 even ничего не меняет"""
+        rng = random.Random(4004)
+        field = random_field(rng, 10, 10)
+        while not ch.is_solvable(field):
+            field = random_field(rng, 10, 10)
+        for costs, plain_most in (([1, 1, 1, 1], 70), ([2, 1, 1, 1], 30)):
+            costs = np.array(costs)
+            with self.subTest(costs=costs.tolist()):
+                runs = []
+                for kw in ({}, {'far': 0.1, 'even': True}, {'far': 0.1}):
+                    board = sv.Board(field, costs)
+                    sv.beam(board, **kw)
+                    runs.append((ch.check_order(field, costs, board.moves).placed, board.moves))
+                self.assertLess(runs[0][0], plain_most)
+                self.assertGreaterEqual(runs[1][0], 90)
+                if costs.max() == 1:
+                    self.assertEqual(runs[1][1], runs[2][1])
+
+    def test_out_of_line(self):
+        """Сколько своих фишек выйдут из линии (все, кроме самой длинной возрастающей цепочки) - как простым
+        перебором: в линиях до 16 клеток (по таблице переходов), 17-62 (битами) и длиннее"""
+        rng = np.random.default_rng(5)
+        for length in (1, 2, 5, 12, 13, 16, 17, 30, 62, 63, 80):
+            vals = np.full((60, length), length)
+            for line in vals:
+                own = rng.integers(0, length + 1)
+                line[rng.choice(length, own, replace=False)] = rng.choice(length, own, replace=False)
+            want = []
+            for line in vals:
+                seq = [x for x in line if x < length]
+                chain = [1] * len(seq)
+                for i in range(len(seq)):
+                    for j in range(i):
+                        if seq[j] < seq[i]:
+                            chain[i] = max(chain[i], chain[j] + 1)
+                want.append(len(seq) - max(chain, default=0))
+            with self.subTest(length=length):
+                keys = sv._line_keys(length)[vals].T
+                self.assertEqual(sv._out_of_line(keys, sv._lis_tables(length)).tolist(), want)
+
+    def test_line_memo(self):
+        """Запомненные ответы по хешам линий: находятся все запомненные (и после роста таблицы), хеш 0 (линия
+        без своих фишек) - с ответом 0, других нет"""
+        rng = np.random.default_rng(6)
+        codes = np.unique(rng.integers(1, 2**63, 20000, dtype=np.int64).astype(np.uint64))
+        vals = rng.integers(0, 60, len(codes))
+        memo = sv._LineMemo()
+        for part in np.array_split(np.arange(len(codes)), 7):
+            memo.put(codes[part], vals[part])
+        other = rng.integers(1, 2**63, 100, dtype=np.int64).astype(np.uint64)
+        got, known = memo.get(np.concatenate((codes, np.zeros(1, np.uint64), other)))
+        self.assertEqual(got[:len(codes)].tolist(), vals.tolist())
+        self.assertEqual((got[len(codes)], known[len(codes)]), (0, True))
+        self.assertTrue(known[:len(codes)].all())
+        self.assertFalse(known[len(codes) + 1:].any())
+
+
+class TestMiddle(unittest.TestCase):
+    def test_middle(self):
+        """Края поля 7 x 7 - сборкой по линиям, середина 4 x 4 - отдельным полем (точным поиском): ходы
+        корректны, на местах все фишки, какие можно"""
+        rng = random.Random(41)
+        for costs in ([1, 1, 1, 1], [2, 1, 1, 1]):
+            field = random_field(rng, 7, 7)
+            costs = np.array(costs)
+            with self.subTest(field=field.tolist(), costs=costs.tolist()):
+                result = ch.check_order(field, costs, sv.solve_middle(field, costs, 16))
+                self.assertEqual(result.placed, 48 if ch.is_solvable(field) else 47)
+
+
+class TestRounds(unittest.TestCase):
+    def test_rounds(self):
+        """Лучевые поиски по оставшейся области по очереди со сборкой линий (на 7 x 7 - с области 4 x 4): ходы
+        корректны, на местах все фишки, какие можно; на 12 x 12 ходов меньше, чем при сборке по линиям"""
+        rng = random.Random(41)
+        for rows, costs, start in ((7, [1, 1, 1, 1], 16), (7, [2, 1, 1, 1], 16), (12, [1, 1, 1, 1], sv.ROUNDS_CELLS)):
+            field = random_field(rng, rows, rows)
+            costs = np.array(costs)
+            with self.subTest(field=field.tolist(), costs=costs.tolist()):
+                moves = sv.solve_rounds(field, costs, start)
+                result = ch.check_order(field, costs, moves)
+                self.assertEqual(result.placed, rows*rows - (1 if ch.is_solvable(field) else 2))
+                if rows == 12:
+                    self.assertLess(len(moves), 0.85 * len(sv.construct(field, costs)))
+
+
+class TestBigVariants(unittest.TestCase):
+    def test_parallel(self):
+        """Варианты большого поля в отдельных процессах дают те же ходы, что по очереди (8 x 8: середина 4 x 4
+        отдельным полем, поиски по очереди с обычным лучом со всего поля и втрое более широким с области 6 x 6)"""
+        rng = random.Random(3)
+        field, costs = random_field(rng, 8, 8), np.array([2, 1, 1, 1])
+        variants = [('middle', 16), ('rounds', (1, 64)), ('rounds', (3, 36))]
+        serial = sv._big_variants(field, costs, variants)
+        reports = []
+        sv.progress, sv.workers = (lambda text, stage=False: reports.append(text)), 3
+        try:
+            parallel = sv._big_variants(field, costs, variants)
+        finally:
+            sv.progress, sv.workers = None, 1
+        self.assertIn('готово 3 из 3', reports)     # решались в процессах, а не по очереди
+        self.assertEqual(parallel, serial)
+        for moves in parallel:
+            self.assertEqual(ch.check_order(field, costs, moves).placed, 63 if ch.is_solvable(field) else 62)
+
+
+class TestExactSearch(unittest.TestCase):
+    def test_optimum_4x4(self):
+        """Поля 4 x 4 с оптимумом, найденным отдельным точным решателем (IDA* на C с базами шаблонов): нерешаемое
+        поле Матвея (раньше 1332) и решаемое поле, где раньше было на 2 хода больше"""
+        for rows, costs, want in (([[13, 11, 1, 10], [4, 12, 6, 15], [9, 14, 5, 3], [8, E, 7, 2]], [2, 1, 1, 1], 1333),
+                                  ([[4, E, 15, 14], [5, 13, 6, 8], [7, 1, 11, 12], [9, 2, 3, 10]], [1, 1, 1, 1], 1447)):
+            field, costs = np.array(rows), np.array(costs)
+            with self.subTest(field=rows):
+                self.assertEqual(ch.check_order(field, costs, sv.solve(field, costs)).target, want)
+
+    def test_bound(self):
+        """Поле 3 x 5, перемешанное ходами: поиск находит решение не длиннее перемешивания (цены 1),
+        а с границей, равной стоимости найденного, - ничего (дешевле нет); оба поиска закончены"""
+        rng = random.Random(31)
+        for steps in (30, 60):
+            field = scrambled_field(rng, 3, 5, steps)
+            for costs in (np.array([1, 1, 1, 1]), np.array([rng.randint(1, 4) for _ in range(4)])):
+                with self.subTest(steps=steps, costs=costs.tolist()):
+                    moves, done = sv.exact_search(field, costs, 10**6)
+                    self.assertTrue(done)
+                    result = ch.check_order(field, costs, moves)
+                    self.assertEqual(result.placed, 14)
+                    if costs.max() == 1:
+                        self.assertLessEqual(len(moves), steps)
+                    self.assertEqual(sv.exact_search(field, costs, result.cost), (None, True))
+
+    def test_small_shapes(self):
+        """Поля 3 x 4, 2 x 6, 5 x 3, 2 x 7 (и нерешаемые): решение не хуже быстрого и ставит все фишки,
+        какие можно"""
+        rng = random.Random(32)
+        for rows, cols in ((3, 4), (2, 6), (5, 3), (2, 7)):
+            field = random_field(rng, rows, cols)
+            costs = np.array([rng.randint(1, 5) for _ in range(4)])
+            with self.subTest(field=field.tolist(), costs=costs.tolist()):
+                most = rows*cols - (1 if ch.is_solvable(field) else 2)
+                quick = ch.check_order(field, costs, sv._quick_solve(field, costs)).target
+                moves, done = sv.exact_search(field, costs, 100*most - quick)
+                self.assertTrue(done)
+                if moves is not None:
+                    result = ch.check_order(field, costs, moves)
+                    self.assertIn(result.placed, (most, most-1))
+                    self.assertGreater(result.target, quick)
+
+    def test_fewer_tiles_bound(self):
+        """Нижняя оценка решений с меньшим P: на собранном поле таких решений нет, у поля с одной фишкой
+        не на месте - 100 (так её и оставить)"""
+        solved = np.array(list(range(1, 12)) + [E]).reshape(3, 4)
+        costs = np.array([1, 2, 3, 4])
+        self.assertEqual(sv.fewer_tiles_bound(solved, costs, 11, 2), float('inf'))
+        field = np.array([[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, E, 11]])
+        self.assertEqual(sv.fewer_tiles_bound(field, costs, 11, 1), 100)
 
 
 class TestProgress(unittest.TestCase):
