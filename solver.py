@@ -54,7 +54,8 @@
    и поиски идут снова, пока это дешевле линии). У каждого варианта поисков по очереди есть ещё два решения:
    на поздней стадии беспорядок у края области решается отдельным полем - окном до 5 или до 15 линий
    (_edge_window); большие окна решаются и сами поисками по очереди.
-   Эти варианты друг от друга не зависят, и main.py решает их одновременно в отдельных процессах (workers).
+   Все эти способы решения друг от друга не зависят, и main.py решает их одновременно в отдельных процессах
+   (workers).
 """
 import bisect
 import heapq
@@ -254,10 +255,12 @@ ROUNDS_WINDOW_SCALE = 3
 # решения с окнами у каждого варианта поисков по очереди: (наибольшее число линий окна, как решать окно -
 # level для _window_moves)
 ROUNDS_WINDOWS = ((ROUNDS_WINDOW_LINES, 0), (ROUNDS_WIDE_WINDOW_LINES, 2))
-# варианты решения большого поля (solve_middle, solve_rounds) друг от друга не зависят: если workers > 1, они
-# решаются одновременно в отдельных процессах (не больше workers), ответ тот же, что по очереди. main.py ставит
-# число ядер процессора; по умолчанию (при вызове решателя из других программ) - по очереди в этом процессе
+# способы решения (распутывание, лучевые поиски, варианты большого поля) друг от друга не зависят: если
+# workers > 1, на поле от PARALLEL_MIN_CELLS клеток они решаются одновременно в отдельных процессах
+# (не больше workers), ответ тот же, что по очереди. main.py ставит число ядер процессора; по умолчанию
+# (при вызове решателя из других программ) - по очереди в этом процессе
 workers = 1
+PARALLEL_MIN_CELLS = 25
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
 COST_SCALE = 10**6
@@ -1157,112 +1160,162 @@ def solve(field, costs, rounds=True):
     best = _solve_general(field, costs)
     if score(quick) > score(best):
         best = quick
+    full = ch.check_order(field, costs, best).placed >= most - 1     # полная сборка окупается
+    pool = _pool(workers) if workers > 1 and field.size >= PARALLEL_MIN_CELLS else None
+    try:
+        try:
+            found = _solve_candidates(field, costs, full, rounds, pool)
+        except Exception:
+            if pool is None:
+                raise
+            # процессы не запустились или прервались (например, программа, вызвавшая решатель, запускает свой код
+            # без проверки __name__ == '__main__') - по очереди в этом процессе
+            found = _solve_candidates(field, costs, full, rounds, None)
+    finally:
+        if pool is not None:
+            pool.shutdown(cancel_futures=True)
+    for moves in found:     # из ответов лучший (при равной F - раньше найденный)
+        if moves is not None and score(moves) > score(best):
+            best = moves
+    return best
 
-    def begin(title, method):
-        """Начало решения методом method, остаток - обычным решением, переоптимизация в малых окнах"""
-        _report(title, True)
-        board = Board(field, costs)
-        method(board)
-        if not board.moves:
-            return None
-        rest = np.array(board.cells).reshape(rows, cols)
-        unfinished = ch.count_placed(rest) < most and mean_shift(rest) > 0
-        return polish(field, costs, board.moves + (_solve_general(rest, costs) if unfinished else []))
 
-    def far_beams(defect):
-        """Поиски с добавками far и pull (BEAM_FAR_VARIANTS) и их цепочки: остаток каждого - сборкой по линиям,
-        BEAM_FAR_KEEP лучших поисков и лучшая цепочка (если она лучше их) доделываются, как в begin"""
-        variants = BEAM_FAR_VARIANTS
-
-        def run(moves, order):
-            """Поиски order по очереди от расположения после moves, пока поле не собрано"""
-            board = Board(field, costs)
-            board.apply_moves(moves)
-            for far, pull in order:
-                _report('Лучевой поиск: сначала дальние фишки', True)
-                beam(board, defect=defect, far=far, pull=pull, even=True)
-                rest = np.array(board.cells).reshape(rows, cols)
-                if ch.count_placed(rest) >= most:
-                    return board.moves, rest, False
-            return board.moves, rest, mean_shift(rest) > 0
-
-        def screen(moves, rest, unfinished):
-            """F, если остаток быстро доделать сборкой по линиям"""
-            tail = construct(rest, costs, True) if unfinished else []
-            return score(best_prefix(field, costs, polish(field, costs, moves + tail)))
-
-        singles = [run([], [v]) for v in variants]
-        quick = [screen(*v) if v[0] else None for v in singles]
-        ranked = sorted((k for k in range(len(variants)) if singles[k][0]), key=lambda k: (-quick[k], k))
-        if not ranked:
-            return []
-        chosen = [singles[k] for k in ranked[:BEAM_FAR_KEEP]]
-        # цепочки: где поиск застрял, продолжают остальные варианты по очереди - от первого, от последнего
-        # и от лучшего поиска (на 12 x 12 - 20 x 20 ещё до +100-900 F; второй и третий круг ничего не дали)
-        chains, starts = [], []
-        for k, order in ((0, variants[1:] + variants[:1]), (len(variants)-1, variants[-2::-1] + variants[-1:]),
-                         (ranked[0], [v for j, v in enumerate(variants) if j != ranked[0]] + [variants[ranked[0]]])):
-            if singles[k][2] and (k, order) not in starts:
-                starts.append((k, order))
-                chain = run(singles[k][0], order)
-                if len(chain[0]) > len(singles[k][0]):
-                    chains.append((screen(*chain), len(chains), chain))
-        best_chain = max(chains, key=lambda v: (v[0], -v[1]), default=None)
-        if best_chain and best_chain[0] > quick[ranked[0]]:
-            chosen.append(best_chain[2])
-        return [polish(field, costs, moves + (_solve_general(rest, costs) if unfinished else []))
-                for moves, rest, unfinished in chosen]
-
-    # распутывание и лучевой поиск, из ответов лучший
-    begun = []
+def _solve_candidates(field, costs, full, rounds, pool):
+    """Решения поля способами, кроме сборки и жадной установки (их даёт _solve_general), каждое доведено
+    глубокой переоптимизацией (_candidates), по порядку: распутывание, лучевые поиски (у нерешаемого поля -
+    ещё и к фишке в углу), поиски «сначала дальние фишки», варианты большого поля (full - полная сборка
+    окупается, rounds - с поисками по очереди). pool - процессы, где способы решаются одновременно (ответы те же:
+    каждый решается сам по себе); None - по очереди в этом процессе"""
+    solvable = ch.is_solvable(field)
+    plan = []   # способы по порядку: (заголовок, вид, параметр) для _candidates
     if field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field):
-        begun.append(begin('Распутывание поля', unwind))
+        plan.append(('Распутывание поля', 'begin', ('unwind', {})))
     if field.size <= BEAM_MAX_CELLS:
-        begun.append(begin('Лучевой поиск', beam))
-        huge = partial(beam, states=BEAM_HUGE_STATES, max_width=BEAM_HUGE_MAX_WIDTH)
+        plan.append(('Лучевой поиск', 'begin', ('beam', {})))
+        huge = dict(states=BEAM_HUGE_STATES, max_width=BEAM_HUGE_MAX_WIDTH)
         if solvable and field.size >= BEAM_WIDE_MIN_CELLS:
-            wide = partial(beam, states=BEAM_WIDE * BEAM_STATES_PER_CELL * field.size)
-            begun.append(begin('Широкий лучевой поиск', wide))
+            wide = dict(states=BEAM_WIDE * BEAM_STATES_PER_CELL * field.size)
+            plan.append(('Широкий лучевой поиск', 'begin', ('beam', wide)))
         if solvable and field.size >= BEAM_HUGE_MIN_CELLS:
-            begun.append(begin('Очень широкий лучевой поиск', huge))
+            plan.append(('Очень широкий лучевой поиск', 'begin', ('beam', huge)))
+        to = None       # у нерешаемого поля - клетка, к фишке в которой ведут остальные поиски
         if not solvable:
             # поиски к расположениям с фишкой в углу: глубокая переоптимизация (она дольше всего) - у лучших
             defects = defect_cells(field, costs)
             if field.size > BEAM_ALL_DEFECTS_CELLS:
                 defects = defects[:BEAM_DEFECTS]
-            tried = [(begin('Лучевой поиск к фишке в углу', partial(beam, defect=x)), x) for x in defects]
-            tried = sorted(((m, x) for m, x in tried if m is not None),
-                           key=lambda v: -score(best_prefix(field, costs, v[0])))
-            begun += [m for m, _ in tried[:BEAM_DEFECTS_DEEP]]
-            if tried and field.size >= BEAM_HUGE_MIN_CELLS:
-                begun.append(begin('Очень широкий лучевой поиск к фишке в углу', partial(huge, defect=tried[0][1])))
-            if tried and field.size >= BEAM_FAR_MIN_CELLS:
-                begun += far_beams(tried[0][1])
+            begun = _run(field, costs, [('Лучевой поиск к фишке в углу', _begin, ('beam', dict(defect=x)))
+                                        for x in defects], pool)
+            tried = sorted(((m, x) for m, x in zip(begun, defects) if m is not None),
+                           key=lambda v: -ch.check_order(field, costs, best_prefix(field, costs, v[0])).target)
+            plan += [('Лучевой поиск к фишке в углу: доводка', 'finish', m) for m, _ in tried[:BEAM_DEFECTS_DEEP]]
+            if tried:
+                to = tried[0][1]
+                if field.size >= BEAM_HUGE_MIN_CELLS:
+                    plan.append(('Очень широкий лучевой поиск к фишке в углу', 'begin', ('beam', dict(huge, defect=to))))
+                if field.size >= BEAM_FAR_MIN_CELLS:
+                    plan.append(('Лучевой поиск: сначала дальние фишки', 'far', to))
         elif field.size >= BEAM_FAR_MIN_CELLS:
-            begun += far_beams(None)
-        if field.size >= BEAM_FAR_HUGE_MIN_CELLS and (solvable or tried):
-            to = None if solvable else tried[0][1]
-            begun += [begin('Очень широкий лучевой поиск: сначала дальние фишки',
-                            partial(huge, far=far, pull=pull, even=True, defect=to))
-                      for far, pull in BEAM_FAR_VARIANTS + BEAM_FAR_HUGE_EXTRA]
-    full = ch.check_order(field, costs, best).placed >= most - 1     # полная сборка окупается
-    big = []    # варианты большого поля: (вид, параметр) для _big_variant
+            plan.append(('Лучевой поиск: сначала дальние фишки', 'far', None))
+        if field.size >= BEAM_FAR_HUGE_MIN_CELLS and (solvable or to is not None):
+            plan += [('Очень широкий лучевой поиск: сначала дальние фишки', 'begin',
+                      ('beam', dict(huge, far=far, pull=pull, even=True, defect=to)))
+                     for far, pull in BEAM_FAR_VARIANTS + BEAM_FAR_HUGE_EXTRA]
     if field.size > BEAM_MAX_CELLS and full:
-        big.append(('middle', MIDDLE_CELLS))
+        plan.append(('Сборка краёв, середина - отдельным полем', 'middle', MIDDLE_CELLS))
     if rounds and field.size >= ROUNDS_MIN_CELLS and full:
-        big += [('rounds', run) for run in dict.fromkeys((k, min(start, field.size), 0, False)
-                                                         for k, start in ROUNDS_RUNS)]
-        for runs, center in ((ROUNDS_SWEEP_RUNS, False), (ROUNDS_CENTER_RUNS, True)):
-            big += [('rounds', run) for run in dict.fromkeys((k, min(start, field.size), ROUNDS_SWEEPS, center)
-                                                             for k, start in runs)]
-    begun += [moves for found in _big_variants(field, costs, big) for moves in found]
-    for moves in begun:
+        runs = list(dict.fromkeys((k, min(start, field.size), 0, False) for k, start in ROUNDS_RUNS))
+        for sweep_runs, center in ((ROUNDS_SWEEP_RUNS, False), (ROUNDS_CENTER_RUNS, True)):
+            runs += dict.fromkeys((k, min(start, field.size), ROUNDS_SWEEPS, center) for k, start in sweep_runs)
+        plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds', run) for run in runs]
+    found = _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool)
+    return [moves for variant in found for moves in variant]
+
+
+def _begin(field, costs, method, kwargs):
+    """Начало решения методом method ('unwind' - распутывание, 'beam' - лучевой поиск с параметрами kwargs),
+    остаток - обычным решением, переоптимизация в малых окнах; None - метод не сделал ни хода"""
+    board = Board(field, costs)
+    if method == 'unwind':
+        unwind(board)
+    else:
+        beam(board, **kwargs)
+    if not board.moves:
+        return None
+    rest = np.array(board.cells).reshape(field.shape)
+    most = field.size - (1 if ch.is_solvable(field) else 2)
+    unfinished = ch.count_placed(rest) < most and mean_shift(rest) > 0
+    return polish(field, costs, board.moves + (_solve_general(rest, costs) if unfinished else []))
+
+
+def _far_beams(field, costs, defect):
+    """Поиски с добавками far и pull (BEAM_FAR_VARIANTS) и их цепочки (у нерешаемого поля - к фишке в углу
+    клетки defect): остаток каждого - сборкой по линиям, BEAM_FAR_KEEP лучших поисков и лучшая цепочка
+    (если она лучше их) доделываются, как в _begin"""
+    variants = BEAM_FAR_VARIANTS
+    most = field.size - (1 if ch.is_solvable(field) else 2)
+
+    def run(moves, order):
+        """Поиски order по очереди от расположения после moves, пока поле не собрано"""
+        board = Board(field, costs)
+        board.apply_moves(moves)
+        for far, pull in order:
+            _report('Лучевой поиск: сначала дальние фишки', True)
+            beam(board, defect=defect, far=far, pull=pull, even=True)
+            rest = np.array(board.cells).reshape(field.shape)
+            if ch.count_placed(rest) >= most:
+                return board.moves, rest, False
+        return board.moves, rest, mean_shift(rest) > 0
+
+    def screen(moves, rest, unfinished):
+        """F, если остаток быстро доделать сборкой по линиям"""
+        tail = construct(rest, costs, True) if unfinished else []
+        return ch.check_order(field, costs, best_prefix(field, costs, polish(field, costs, moves + tail))).target
+
+    singles = [run([], [v]) for v in variants]
+    quick = [screen(*v) if v[0] else None for v in singles]
+    ranked = sorted((k for k in range(len(variants)) if singles[k][0]), key=lambda k: (-quick[k], k))
+    if not ranked:
+        return []
+    chosen = [singles[k] for k in ranked[:BEAM_FAR_KEEP]]
+    # цепочки: где поиск застрял, продолжают остальные варианты по очереди - от первого, от последнего
+    # и от лучшего поиска (на 12 x 12 - 20 x 20 ещё до +100-900 F; второй и третий круг ничего не дали)
+    chains, starts = [], []
+    for k, order in ((0, variants[1:] + variants[:1]), (len(variants)-1, variants[-2::-1] + variants[-1:]),
+                     (ranked[0], [v for j, v in enumerate(variants) if j != ranked[0]] + [variants[ranked[0]]])):
+        if singles[k][2] and (k, order) not in starts:
+            starts.append((k, order))
+            chain = run(singles[k][0], order)
+            if len(chain[0]) > len(singles[k][0]):
+                chains.append((screen(*chain), len(chains), chain))
+    best_chain = max(chains, key=lambda v: (v[0], -v[1]), default=None)
+    if best_chain and best_chain[0] > quick[ranked[0]]:
+        chosen.append(best_chain[2])
+    return [polish(field, costs, moves + (_solve_general(rest, costs) if unfinished else []))
+            for moves, rest, unfinished in chosen]
+
+
+def _candidates(field, costs, kind, param):
+    """Решения поля одним способом (список; None - решения нет), каждое доведено глубокой переоптимизацией
+    и обрезано до лучшего префикса: 'begin' - начало методом, остаток - обычным решением (param - метод
+    и параметры для _begin); 'finish' - param - уже найденное решение; 'far' - поиски «сначала дальние фишки»
+    (param - клетка для фишки в углу или None, _far_beams); 'middle', 'rounds' - вариант большого поля
+    (_big_variant)"""
+    if kind == 'begin':
+        found = [_begin(field, costs, *param)]
+    elif kind == 'finish':
+        found = [param]
+    elif kind == 'far':
+        found = _far_beams(field, costs, param)
+    else:
+        found = _big_variant(kind, field, costs, param)
+    done = []
+    for moves in found:
         if moves is not None:
             _report('Переоптимизация ходов', True)
             moves = best_prefix(field, costs, deep_polish(field, costs, moves))
-            if score(moves) > score(best):
-                best = moves
-    return best
+        done.append(moves)
+    return done
 
 
 def _solve_general(field, costs):
@@ -1488,10 +1541,6 @@ def _window_moves(field, costs, scale, level=0):
     return min(found, key=lambda v: v[0])[1] if found else None
 
 
-_BIG_TITLES = {'middle': 'Сборка краёв, середина - отдельным полем',
-               'rounds': 'Лучевые поиски по очереди со сборкой линий'}
-
-
 def _big_variant(kind, field, costs, param):
     """Решения большого поля одним вариантом с переоптимизацией в малых окнах (список): 'middle' - края сборкой
     по линиям, область до param клеток - отдельным полем (solve_middle); 'rounds' - поиски по очереди
@@ -1507,35 +1556,33 @@ def _big_variant(kind, field, costs, param):
 
 
 def _quiet():
-    """Начало процесса для вариантов большого поля: без вывода хода решения (его ведёт основной процесс)
+    """Начало процесса для способов решения: без вывода хода решения (его ведёт основной процесс)
     и без своих процессов"""
     global progress, workers
     progress, workers = None, 1
 
 
-def _big_variants(field, costs, variants):
-    """Списки решений вариантами variants ((вид, параметр) для _big_variant) в том же порядке. Если workers > 1,
-    варианты решаются одновременно в отдельных процессах (ответы те же: каждый решается сам по себе). Если
-    процессы не запустились (например, программа, вызвавшая решатель, запускает свой код без проверки
-    __name__ == '__main__'), - по очереди в этом процессе"""
-    if workers > 1 and len(variants) > 1:
-        try:
-            # spawn - новый процесс Python, как в Windows, на всех системах одинаково
-            with ProcessPoolExecutor(min(workers, len(variants)), multiprocessing.get_context('spawn'),
-                                     initializer=_quiet) as pool:
-                # варианты в конце списка дольше: они начинаются первыми, чтобы в конце не ждать одного из них
-                futures = [pool.submit(_big_variant, kind, field, costs, param) for kind, param in variants[::-1]][::-1]
-                _report(f'Варианты для большого поля одновременно ({len(futures)})', True)
-                for done, _ in enumerate(as_completed(futures), 1):
-                    _report(f'готово {done} из {len(futures)}')
-                return [f.result() for f in futures]
-        except Exception:   # процессы не запустились или прервались - по очереди
-            pass
-    results = []
-    for kind, param in variants:
-        _report(_BIG_TITLES[kind], True)
-        results.append(_big_variant(kind, field, costs, param))
-    return results
+def _pool(n):
+    """n процессов для способов решения (_run). spawn - новый процесс Python, как в Windows, на всех системах
+    одинаково"""
+    return ProcessPoolExecutor(n, multiprocessing.get_context('spawn'), initializer=_quiet)
+
+
+def _run(field, costs, tasks, pool=None):
+    """Результаты задач tasks (заголовок, функция, параметры: функция(field, costs, *параметры)) в том же порядке:
+    одновременно в процессах pool или, если pool нет, по очереди в этом процессе"""
+    if pool is None:
+        results = []
+        for title, func, args in tasks:
+            _report(title, True)
+            results.append(func(field, costs, *args))
+        return results
+    # задачи в конце списка дольше: они начинаются первыми, чтобы в конце не ждать одной из них
+    futures = [pool.submit(func, field, costs, *args) for _, func, args in tasks[::-1]][::-1]
+    _report(f'Способы решения одновременно ({len(futures)})', True)
+    for done, _ in enumerate(as_completed(futures), 1):
+        _report(f'готово {done} из {len(futures)}')
+    return [f.result() for f in futures]
 
 
 def _region(board, r0, c0):

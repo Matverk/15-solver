@@ -492,25 +492,35 @@ class TestRounds(unittest.TestCase):
 
 class TestBigVariants(unittest.TestCase):
     def test_parallel(self):
-        """Варианты большого поля в отдельных процессах дают те же ходы, что по очереди (8 x 8: середина 4 x 4
-        отдельным полем, поиски по очереди с обычным лучом со всего поля, втрое более широким с области 6 x 6,
-        с возвратом свободной клетки в угол области и к центру беспорядка)"""
+        """Способы решения в отдельных процессах дают те же ходы, что по очереди: варианты большого поля (8 x 8:
+        середина 4 x 4 отдельным полем, поиски по очереди с обычным лучом со всего поля, втрое более широким
+        с области 6 x 6, с возвратом свободной клетки в угол области и к центру беспорядка) и solve целиком
+        на нерешаемом поле 5 x 5 (сначала поиски к фишке в углу, потом по лучшей из них остальные способы)"""
         rng = random.Random(3)
         field, costs = random_field(rng, 8, 8), np.array([2, 1, 1, 1])
         variants = [('middle', 16), ('rounds', (1, 64, 0, False)), ('rounds', (3, 36, 0, False)),
                     ('rounds', (1, 64, 4, False)), ('rounds', (1, 64, 4, True))]
-        serial = sv._big_variants(field, costs, variants)
+        tasks = [('Вариант большого поля', sv._candidates, variant) for variant in variants]
+        serial = sv._run(field, costs, tasks)
+        small = next(f for f in (random_field(rng, 5, 5) for _ in range(20)) if not ch.is_solvable(f))
+        alone = sv.solve(small, costs)
         reports = []
-        sv.progress, sv.workers = (lambda text, stage=False: reports.append(text)), 3
+        sv.progress = lambda text, stage=False: reports.append(text)
         try:
-            parallel = sv._big_variants(field, costs, variants)
+            with sv._pool(3) as pool:
+                parallel = sv._run(field, costs, tasks, pool)
+            self.assertIn('готово 5 из 5', reports)     # решались в процессах, а не по очереди
+            reports.clear()
+            sv.workers = 3
+            together = sv.solve(small, costs)
         finally:
             sv.progress, sv.workers = None, 1
-        self.assertIn('готово 5 из 5', reports)     # решались в процессах, а не по очереди
         self.assertEqual(parallel, serial)
         for found in parallel:
             for moves in found:
                 self.assertEqual(ch.check_order(field, costs, moves).placed, 63 if ch.is_solvable(field) else 62)
+        self.assertIn('Способы решения одновременно (3)', reports)     # поиски к фишке в углу
+        self.assertEqual(together, alone)
 
 
 class TestExactSearch(unittest.TestCase):
