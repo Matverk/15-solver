@@ -46,8 +46,8 @@
    решателем на C), и остальные поиски не нужны: 4 x 4 решается за 5-10 с.
 9. Поле от 225 клеток, которое окупается собрать целиком, решается ещё и по частям: края - сборкой по линиям,
    середина до 15 x 15 - как отдельное поле (solve_middle); и по очереди: лучевые поиски по не собранной
-   области до 25 x 25, где они застряли - одна линия сборкой, и снова поиски (solve_rounds, с обычным и втрое
-   более широким лучом, а с широким - ещё и с области до 30 x 30 и 35 x 35). Эти варианты друг от друга
+   области до 25 x 25, где они застряли - одна линия сборкой, и снова поиски (solve_rounds, с обычным лучом
+   и лучом в 3 и 6 раз шире, а с широким - ещё и с области до 30 x 30 и 35 x 35). Эти варианты друг от друга
    не зависят, и main.py решает их одновременно в отдельных процессах (workers).
 """
 import bisect
@@ -197,12 +197,13 @@ ROUNDS_MIN_CELLS = 15 * 15
 ROUNDS_VARIANTS = ((0.1, 1.0), (0.2, 1.5), (0.1, 0.25))
 ROUNDS_MAX_WIDTH = 2500
 # поиски по очереди делаются в нескольких вариантах ROUNDS_RUNS: (во сколько раз луч шире обычного, с области
-# скольких клеток начинать поиски). Широкий луч чаще разгоняется на большой области: на 21 поле 15 x 15 - 50 x 50
-# луч в 3 раза шире лучше обычного на 13 (25 x 25: +2 166 F), но бывает и хуже (30 x 30: -1 764); с области
-# 30 x 30 - 35 x 35 он часто собирает ещё больше (40 x 40: +4 890 F с 900 клеток, 50 x 50: +1 938 с 1 225),
-# но лучшая область на каждом поле своя. Область не меньше поля - всё поле: такие варианты одинаковы, и из них
-# делается один
-ROUNDS_RUNS = ((1, ROUNDS_CELLS), (3, ROUNDS_CELLS), (3, 900), (3, 1225))
+# скольких клеток начинать поиски). Чем шире луч, тем чаще поиск разгоняется на большой области (и тем дольше
+# ищет), но лучший вариант на каждом поле свой: на 21 поле 15 x 15 - 50 x 50 луч в 3 раза шире обычного лучше
+# него на 13 (25 x 25: +2 166 F), но бывает и хуже (30 x 30: -1 764); с области 30 x 30 - 35 x 35 он часто
+# собирает ещё больше (40 x 40: +4 890 F с 900 клеток, 50 x 50: +1 938 с 1 225), а луч в 6 раз шире - ещё
+# +600 ... +3 000 на 7 полях 20 x 20 - 50 x 50 из 8. Область не меньше поля - всё поле: такие варианты
+# одинаковы, и из них делается один
+ROUNDS_RUNS = ((1, ROUNDS_CELLS), (3, ROUNDS_CELLS), (3, 900), (3, 1225), (6, ROUNDS_CELLS), (6, 900), (6, 1225))
 # варианты решения большого поля (solve_middle, solve_rounds) друг от друга не зависят: если workers > 1, они
 # решаются одновременно в отдельных процессах (не больше workers), ответ тот же, что по очереди. main.py ставит
 # число ядер процессора; по умолчанию (при вызове решателя из других программ) - по очереди в этом процессе
@@ -1594,15 +1595,34 @@ class _CodeSet:
     расположений распределены неравномерно (и старшие, и младшие биты), поэтому в таблице хранится хеш
     с перемешанными битами (перемешивание обратимое, как в MurmurHash3), а место в таблице - его старшие
     биты. Хеши ищутся и добавляются сразу пачками, массивами numpy. Размер таблицы - с запасом под expected
-    хешей (заполнено не больше 60%), чтобы не перестраивать её по ходу поиска"""
+    хешей (заполнено не больше 60%), чтобы не перестраивать её по ходу поиска.
+    Таблица (на больших полях - до 2 ГБ) переходит от поиска к поиску: после поиска (release) записанные места
+    снова нули, и таблицу берёт следующее множество, если она не меньше нужной. Новую память система отдаёт
+    по страницам (4 КБ) при первой записи в каждую, и это дорого: короткий поиск на поле 30 x 30 тратил на это
+    до 90% времени"""
     LOAD = 0.6
+    CLEAR_ALL = 16      # записей больше 1/16 таблицы - после поиска обнуляется вся таблица, иначе - только они
+    spare = None        # обнулённая таблица прошлого поиска
 
     def __init__(self, expected):
         self.bits = 16
         while (1 << self.bits) * self.LOAD < expected:
             self.bits += 1
-        self.table = np.zeros(1 << self.bits, np.uint64)
+        table, _CodeSet.spare = _CodeSet.spare, None
+        if table is None or len(table) < 1 << self.bits:
+            table = None
+            table = np.zeros(1 << self.bits, np.uint64)
+        self.table, self.bits = table, len(table).bit_length() - 1
         self.count = 0
+        self.written, self.marks = [], 0      # места записей, пока их не больше len(table) / CLEAR_ALL
+
+    def release(self):
+        """Множество больше не нужно: таблица, снова из нулей, - следующему"""
+        if self.written is None:
+            self.table.fill(0)
+        elif self.written:
+            self.table[np.concatenate(self.written)] = 0
+        _CodeSet.spare, self.table = self.table, None
 
     @staticmethod
     def _mix(codes):
@@ -1636,6 +1656,7 @@ class _CodeSet:
                 self.bits += 1
             self.table = None
             self.table = np.zeros(1 << self.bits, np.uint64)
+            self.written, self.marks = [], 0
             self._put(old)
         self._put(self._mix(codes))
         self.count += len(codes)
@@ -1648,14 +1669,84 @@ class _CodeSet:
         while len(act):
             free = table[idx[act]] == 0
             f = act[free]
-            table[idx[f]] = keys[f]         # из нескольких хешей на одно место записывается один
+            pos = idx[f]
+            table[pos] = keys[f]            # из нескольких хешей на одно место записывается один
+            if self.written is not None:
+                self.marks += len(pos)
+                if self.marks * self.CLEAR_ALL > len(table):
+                    self.written = None
+                else:
+                    self.written.append(pos)
             placed = np.zeros(len(act), bool)
-            placed[free] = table[idx[f]] == keys[f]
+            placed[free] = table[pos] == keys[f]
+            act = act[~placed]
+            idx[act] = (idx[act] + 1) & mask
+
+
+class _LineMemo:
+    """Запомненные ответы _out_of_line (сколько своих фишек выйдут из линии) по хешам линий: открытая
+    адресация, пачками, как в _CodeSet. Хеш 0 (в линии нет своих фишек) находится всегда, с ответом 0:
+    пустое место таблицы - тоже 0"""
+
+    def __init__(self):
+        self.bits, self.count = 12, 0
+        self.keys = np.zeros(1 << self.bits, np.uint64)
+        self.vals = np.zeros(1 << self.bits, np.int8)
+
+    def _find(self, keys):
+        """Место каждого ключа в таблице: там он сам или пусто"""
+        table, mask = self.keys, len(self.keys) - 1
+        idx = (keys >> np.uint64(64 - self.bits)).astype(np.int64)
+        act = np.arange(len(keys))
+        while len(act):
+            t = table[idx[act]]
+            act = act[(t != keys[act]) & (t != 0)]
+            idx[act] = (idx[act] + 1) & mask
+        return idx
+
+    def get(self, codes):
+        """Запомненные ответы для хешей codes и какие из них есть"""
+        keys = _CodeSet._mix(codes)
+        idx = self._find(keys)
+        return self.vals[idx].astype(np.int64), self.keys[idx] == keys
+
+    def put(self, codes, vals):
+        """Запомнить ответы vals для разных хешей codes, которых нет (заполнено не больше половины таблицы)"""
+        if (self.count + len(codes)) * 2 > len(self.keys):
+            full = self.keys != 0
+            old_keys, old_vals = self.keys[full], self.vals[full]
+            while (self.count + len(codes)) * 2 > 1 << self.bits:
+                self.bits += 1
+            self.keys = np.zeros(1 << self.bits, np.uint64)
+            self.vals = np.zeros(1 << self.bits, np.int8)
+            self._place(old_keys, old_vals)
+        self._place(_CodeSet._mix(codes), np.asarray(vals, np.int8))
+        self.count += len(codes)
+
+    def _place(self, keys, vals):
+        table, mask = self.keys, len(self.keys) - 1
+        idx = (keys >> np.uint64(64 - self.bits)).astype(np.int64)
+        act = np.arange(len(keys))
+        while len(act):
+            free = table[idx[act]] == 0
+            f = act[free]
+            pos = idx[f]
+            table[pos] = keys[f]            # из нескольких ключей на одно место записывается один
+            placed = np.zeros(len(act), bool)
+            placed[free] = table[pos] == keys[f]
+            self.vals[idx[act[placed]]] = vals[act[placed]]
             act = act[~placed]
             idx[act] = (idx[act] + 1) & mask
 
 
 _BITS8 = np.array([bin(b).count('1') for b in range(256)], np.int64)     # число битов в байте
+
+
+def _bit_count(a):
+    """Число битов каждого числа массива int64"""
+    if hasattr(np, 'bitwise_count'):   # numpy 2.0 и новее
+        return np.bitwise_count(a)
+    return _BITS8[a.view(np.uint8)].reshape(len(a), 8).sum(1)
 
 
 def _lis_tables(length):
@@ -1679,38 +1770,55 @@ def _lis_tables(length):
     return trans.reshape(-1), pairs, bits
 
 
-def _out_of_line(vals, tables):
-    """vals (M x L): своя координата фишки в линии (L - фишка не своя или свободная клетка). Для каждой
-    из M линий - сколько своих фишек выйдут из неё: все, кроме самой длинной возрастающей цепочки"""
-    m, length = vals.shape
-    own = (vals < length).sum(1)
+def _line_keys(length):
+    """Ключи для _out_of_line в линии из length клеток: [своя координата x] -> ключ, x = length - фишка
+    не своя или свободная клетка. Обычно ключ - сама координата, а в линиях 17-62 клеток - биты от x
+    и выше (-2^x; у не своей фишки 0)"""
+    x = np.arange(length + 1, dtype=np.int64)
+    if 16 < length <= 62:
+        return np.where(x < length, -(np.int64(1) << np.minimum(x, 62)), 0)
+    return x
+
+
+def _out_of_line(keys, tables):
+    """keys (L x M): ключи своих координат фишек (_line_keys) в M линиях по позициям. Для каждой линии -
+    сколько своих фишек выйдут из неё: все, кроме самой длинной возрастающей цепочки"""
+    length, m = keys.shape
     if tables is not None:
         trans, pairs, bits = tables
+        own = (keys < length).sum(0)
         state = np.zeros(m, np.int64)
         i = 0
         if pairs is not None:
             w = length + 1
             for i in range(0, length - 1, 2):
-                state = pairs[(state * w + vals[:, i]) * w + vals[:, i+1]]
+                state = pairs[(state * w + keys[i]) * w + keys[i+1]]
             i = length - length % 2
         for i in range(i, length):
-            state = trans[state * (length + 1) + vals[:, i]]
+            state = trans[state * (length + 1) + keys[i]]
         return own - bits[state]
     if length <= 62:
         # множество хвостов - битами числа, у всех линий сразу: наименьший хвост >= x - младший бит среди
-        # битов от x; не своя фишка (x = length) ничего не меняет
-        tails = np.zeros(m, np.int64)
-        for i in range(length):
-            x = vals[:, i].astype(np.int64)
-            higher = (tails >> x) << x
-            tails = (tails & ~(higher & -higher)) | ((x < length).astype(np.int64) << x)
-        return own - _BITS8[tails.view(np.uint8)].reshape(m, 8).sum(1)
+        # битов от x (ключ - биты от x и выше), он заменяется битом x; не своя фишка (ключ 0) ничего не меняет
+        keys = np.asarray(keys, np.int64)
+        tails = keys[0] & -keys[0]
+        low, tmp = np.empty(m, np.int64), np.empty(m, np.int64)
+        for i in range(1, length):
+            np.bitwise_and(tails, keys[i], out=low)
+            np.negative(low, out=tmp)
+            np.bitwise_and(low, tmp, out=low)
+            np.bitwise_xor(tails, low, out=tails)
+            np.negative(keys[i], out=tmp)
+            np.bitwise_and(tmp, keys[i], out=tmp)
+            np.bitwise_or(tails, tmp, out=tails)
+        return np.count_nonzero(keys, axis=0) - _bit_count(tails)
     # длинные линии: хвосты цепочек всех линий одним упорядоченным массивом (значения линии r сдвинуты
     # на r * (length + 1)), наименьший хвост >= x - двоичным поиском
+    own = (keys < length).sum(0)
     off = np.arange(m, dtype=np.int64) * (length + 1)
     tails = np.repeat(off + length, length)
     for i in range(length):
-        x = vals[:, i]
+        x = keys[i]
         s = np.nonzero(x < length)[0]
         key = x[s] + off[s]
         tails[np.searchsorted(tails, key)] = key
@@ -1779,9 +1887,11 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     zob = ((np.arange(n * n, dtype=np.uint64) * np.uint64(0x9E3779B97F4A7C15) + np.uint64(0x632BE59BD9B4E019))
            * np.uint64(0xBF58476D1CE4E5B9)).reshape(n, n)
     zob_blank = zob[:, blank].copy()
-    # своя координата фишки в линии: own_c[r, k] - столбец места фишки k, если оно в строке r, иначе cols
+    # ключ своей координаты фишки в линии (_line_keys): row_key[r, k] - по столбцу места фишки k, если оно
+    # в строке r, иначе ключ не своей фишки; у свободной клетки (k = blank) - тоже
     own_c = np.where(home_r[None, :] == np.arange(rows)[:, None], home_c[None, :], cols)
     own_r = np.where(home_c[None, :] == np.arange(cols)[:, None], home_r[None, :], rows)
+    row_key, col_key = _line_keys(cols)[own_c], _line_keys(rows)[own_r]
     row_tab, col_tab = _lis_tables(cols), _lis_tables(rows)
     row_idx = np.arange(rows)[:, None] * cols + np.arange(cols)[None, :]      # клетки строк
     col_idx = np.arange(cols)[:, None] + np.arange(rows)[None, :] * cols      # клетки столбцов
@@ -1789,8 +1899,8 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     start = np.array([blank if t == EMPTY else t-1 for t in board.cells], np.int64)
     # уровень: расположения S (по строке на расположение), свободная клетка Z, оценка H, стоимость G, хеш C,
     # откуда пришла свободная клетка BACK, сколько фишек выйдут из каждой строки LR и каждого столбца LC
-    LR = _out_of_line(own_c[np.arange(rows)[:, None], start[row_idx]], row_tab)[None, :].astype(np.int8)
-    LC = _out_of_line(own_r[np.arange(cols)[:, None], start[col_idx]], col_tab)[None, :].astype(np.int8)
+    LR = _out_of_line(row_key[np.arange(rows)[:, None], start[row_idx]].T, row_tab)[None, :].astype(np.int8)
+    LC = _out_of_line(col_key[np.arange(cols)[:, None], start[col_idx]].T, col_tab)[None, :].astype(np.int8)
     h0 = int(dist[start, np.arange(n)].sum()) + v_pen * int(LR.sum()) + h_pen * int(LC.sum())
     tiles = start != blank
     md = int((np.abs(home_r[start] - cell_r) + np.abs(home_c[start] - cell_c))[tiles].sum())   # без цен
@@ -1805,11 +1915,40 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         w0 = away[start, np.arange(n)]
         SX, SY, M = (np.array([int((w0 * v).sum())], np.int64) for v in (cell_c, cell_r, np.ones(n, np.int64)))
     C = np.array([np.bitwise_xor.reduce(zob[np.arange(n), start])], np.uint64)
+    # хеши линий: RK[., r] - по своим фишкам строки r (фишка k в клетке q даёт zob[q, k]), CK - столбцов.
+    # Число выходящих из линии фишек зависит только от её своих фишек, и одни и те же линии встречаются снова
+    # и снова (на 20 x 20 из 40 млн линий новых 0,65%): оно запоминается по хешу линии (memo)
+    RK, CK = np.zeros((1, rows), np.uint64), np.zeros((1, cols), np.uint64)
+    zs = zob[np.arange(n), start]
+    a = home_r[start] == cell_r
+    np.bitwise_xor.at(RK[0], cell_r[a], zs[a])
+    a = home_c[start] == cell_c
+    np.bitwise_xor.at(CK[0], cell_c[a], zs[a])
+    memo = _LineMemo()
     BACK = np.array([-1], np.int64)
     seen = _CodeSet(width * (2*md + 10 + BEAM_STALL))
     seen.add(C)
     parents = []    # по ходам: номер родителя в прошлом уровне * 4 + направление хода свободной клетки
     best = (h0, 0, 0, 0)    # (оценка, стоимость, номер хода, номер в уровне)
+
+    def conflicts(A, lines, codes, enter, pos, key, idx, tab):
+        """Сколько своих фишек выйдут из линии места фишки K у новых расположений A: lines - номера этих линий
+        (строк или столбцов), codes - их хеши, enter - K входит в линию (иначе выходит), pos - позиция хода
+        в линии. Запомненное - по хешу, новые линии считаются (_out_of_line) по одной на хеш: линия прошлого
+        расположения, на месте хода - фишка K или свободная клетка; все сразу, по позициям"""
+        out, known = memo.get(codes)
+        new = np.nonzero(~known)[0]
+        if len(new):
+            fresh, first, back = np.unique(codes[new], return_index=True, return_inverse=True)
+            one = new[first]
+            B, lb = A[one], lines[one]
+            keys = key[lb[None, :], S.reshape(-1)[(P[B] * n)[None, :] + idx[lb].T]]
+            keys[pos[one], np.arange(len(B))] = key[lb, np.where(enter[one], K[B], blank)]
+            counted = _out_of_line(keys, tab)
+            memo.put(fresh, counted)
+            out[new] = counted[back]
+        return out
+
     while best[0] > 0 and len(parents) - best[2] <= BEAM_STALL:
         J = Z[:, None] + offs[None, :]
         P, D = np.nonzero(valid[Z] & (J != BACK[:, None]))    # по родителям, у каждого - по направлениям
@@ -1817,7 +1956,8 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
             break
         Jd, Zd = J[P, D], Z[P]
         K = S[P, Jd].astype(np.int64)
-        NC = C[P] ^ zob[Jd, K] ^ zob[Zd, K] ^ zob_blank[Zd] ^ zob_blank[Jd]
+        zJ, zZ = zob[Jd, K], zob[Zd, K]     # фишка K в клетке J (до хода) и в клетке Z (после)
+        NC = C[P] ^ zJ ^ zZ ^ zob_blank[Zd] ^ zob_blank[Jd]
         NG = G[P] + step[D]
         NH = H[P] - dist[K, Jd] + dist[K, Zd]
         # порядок фишек меняется только в линии места фишки K, если K входит в неё или выходит
@@ -1828,16 +1968,16 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         A = np.nonzero(vert & ((r == zr) | (r == cell_r[Jd])))[0]
         if len(A):
             ra = r[A]
-            vals = own_c[ra[:, None], S[P[A][:, None], row_idx[ra]]]
-            vals[np.arange(len(A)), zc[A]] = np.where(ra == zr[A], own_c[ra, K[A]], cols)
-            conf[A] = _out_of_line(vals, row_tab)
+            enter = ra == zr[A]
+            codes = RK[P[A], ra] ^ np.where(enter, zZ[A], zJ[A])
+            conf[A] = conflicts(A, ra, codes, enter, zc[A], row_key, row_idx, row_tab)
             NH[A] += v_pen * (conf[A] - LR[P[A], ra])
         A = np.nonzero(~vert & ((c == zc) | (c == cell_c[Jd])))[0]
         if len(A):
             ca = c[A]
-            vals = own_r[ca[:, None], S[P[A][:, None], col_idx[ca]]]
-            vals[np.arange(len(A)), zr[A]] = np.where(ca == zc[A], own_r[ca, K[A]], rows)
-            conf[A] = _out_of_line(vals, col_tab)
+            enter = ca == zc[A]
+            codes = CK[P[A], ca] ^ np.where(enter, zZ[A], zJ[A])
+            conf[A] = conflicts(A, ca, codes, enter, zr[A], col_key, col_idx, col_tab)
             NH[A] += h_pen * (conf[A] - LC[P[A], ca])
         rank = NH + NG if even else NH
         if pull:
@@ -1888,10 +2028,16 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         S[num, Js] = blank
         LR, LC = LR[Ps], LC[Ps]
         conf, vs = conf[sel], vert[sel]
+        rs, cs = r[sel], c[sel]
         a = np.nonzero((conf >= 0) & vs)[0]
-        LR[a, r[sel][a]] = conf[a]
+        LR[a, rs[a]] = conf[a]
         a = np.nonzero((conf >= 0) & ~vs)[0]
-        LC[a, c[sel][a]] = conf[a]
+        LC[a, cs[a]] = conf[a]
+        # фишка K ушла из клетки J и встала в клетку Z: хеши линий её места, если она была или стала в них
+        RK, CK = RK[Ps], CK[Ps]
+        zJs, zZs, Zs = zJ[sel], zZ[sel], Zd[sel]
+        RK[num, rs] ^= np.where(cell_r[Js] == rs, zJs, np.uint64(0)) ^ np.where(cell_r[Zs] == rs, zZs, np.uint64(0))
+        CK[num, cs] ^= np.where(cell_c[Js] == cs, zJs, np.uint64(0)) ^ np.where(cell_c[Zs] == cs, zZs, np.uint64(0))
         BACK, Z = Zd[sel], Js
         H, G, C = NH[sel], NG[sel], NC[sel]
         parents.append((Ps.astype(np.uint32) << np.uint32(2)) | D[sel].astype(np.uint32))
@@ -1901,6 +2047,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
             i = int(np.lexsort((G, H))[0])     # лучшее по оценке без добавки
         if (int(H[i]), int(G[i])) < best[:2]:
             best = (int(H[i]), int(G[i]), len(parents), i)
+    seen.release()
     path, depth, i = [], best[2], best[3]
     while depth > 0:
         v = int(parents[depth-1][i])

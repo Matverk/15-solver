@@ -377,6 +377,44 @@ class TestBeam(unittest.TestCase):
                 if costs.max() == 1:
                     self.assertEqual(runs[1][1], runs[2][1])
 
+    def test_out_of_line(self):
+        """Сколько своих фишек выйдут из линии (все, кроме самой длинной возрастающей цепочки) - как простым
+        перебором: в линиях до 16 клеток (по таблице переходов), 17-62 (битами) и длиннее"""
+        rng = np.random.default_rng(5)
+        for length in (1, 2, 5, 12, 13, 16, 17, 30, 62, 63, 80):
+            vals = np.full((60, length), length)
+            for line in vals:
+                own = rng.integers(0, length + 1)
+                line[rng.choice(length, own, replace=False)] = rng.choice(length, own, replace=False)
+            want = []
+            for line in vals:
+                seq = [x for x in line if x < length]
+                chain = [1] * len(seq)
+                for i in range(len(seq)):
+                    for j in range(i):
+                        if seq[j] < seq[i]:
+                            chain[i] = max(chain[i], chain[j] + 1)
+                want.append(len(seq) - max(chain, default=0))
+            with self.subTest(length=length):
+                keys = sv._line_keys(length)[vals].T
+                self.assertEqual(sv._out_of_line(keys, sv._lis_tables(length)).tolist(), want)
+
+    def test_line_memo(self):
+        """Запомненные ответы по хешам линий: находятся все запомненные (и после роста таблицы), хеш 0 (линия
+        без своих фишек) - с ответом 0, других нет"""
+        rng = np.random.default_rng(6)
+        codes = np.unique(rng.integers(1, 2**63, 20000, dtype=np.int64).astype(np.uint64))
+        vals = rng.integers(0, 60, len(codes))
+        memo = sv._LineMemo()
+        for part in np.array_split(np.arange(len(codes)), 7):
+            memo.put(codes[part], vals[part])
+        other = rng.integers(1, 2**63, 100, dtype=np.int64).astype(np.uint64)
+        got, known = memo.get(np.concatenate((codes, np.zeros(1, np.uint64), other)))
+        self.assertEqual(got[:len(codes)].tolist(), vals.tolist())
+        self.assertEqual((got[len(codes)], known[len(codes)]), (0, True))
+        self.assertTrue(known[:len(codes)].all())
+        self.assertFalse(known[len(codes) + 1:].any())
+
 
 class TestMiddle(unittest.TestCase):
     def test_middle(self):
