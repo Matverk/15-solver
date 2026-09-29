@@ -10,7 +10,7 @@ import numpy as np
 
 import checker as ch
 import defines as ud
-from main import process_input_data
+from main import pop_time_limit, process_input_data
 
 E = ud.EMPTY_CELL_VALUE
 U, D, L, R = ud.UP_IVAL, ud.DOWN_IVAL, ud.LEFT_IVAL, ud.RIGHT_IVAL
@@ -184,3 +184,18 @@ class TestFiles(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestCommandLine(unittest.TestCase):
+    def test_time_limit(self):
+        """Предел времени решения (-t, --time, --time=) в любом месте убирается из аргументов; без числа,
+        с неположительным или бесконечным числом - ошибка"""
+        for args, want, rest in ((['in.txt'], None, ['in.txt']),
+                                 (['in.txt', '-t', '60', 'out.txt'], 60, ['in.txt', 'out.txt']),
+                                 (['--time', '2.5', 'in.txt'], 2.5, ['in.txt']),
+                                 (['in.txt', 'out.txt', '--time=90'], 90, ['in.txt', 'out.txt'])):
+            self.assertEqual(pop_time_limit(args), want)
+            self.assertEqual(args, rest)
+        for args in (['in.txt', '-t'], ['-t', '0', 'in.txt'], ['--time=-5'], ['-t', 'abc'], ['-t', 'inf']):
+            with self.assertRaises(ValueError):
+                pop_time_limit(args)

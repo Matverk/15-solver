@@ -57,9 +57,12 @@
    и поиски идут снова, пока это дешевле линии; на полях от 30 x 30 - ещё и лучом в 12 раз шире
    с возвратом к середине беспорядка). У каждого варианта поисков по очереди есть ещё два решения:
    на поздней стадии беспорядок у края области решается отдельным полем - окном до 5 или до 15 линий
-   (_edge_window); большие окна решаются и сами поисками по очереди.
+   (_edge_window); большие окна решаются и сами поисками по очереди. Меньшее поле с длинной стороной от 16
+   (и короткой от 4) решается и поисками по очереди со всего поля (с лучом обычным, в 3 и 6 раз шире,
+   с возвратом), если полная сборка окупается.
    Все эти способы решения друг от друга не зависят, и main.py решает их одновременно в отдельных процессах
-   (workers).
+   (workers). С пределом времени (deadline, в main.py - ключ -t) ответ - лучший из способов, законченных к сроку:
+   остальные прерываются, а быстрые способы тогда начинаются первыми.
 """
 import bisect
 import heapq
@@ -67,6 +70,8 @@ import multiprocessing
 import os
 import random
 import sys
+import threading
+import time
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from functools import partial
@@ -270,6 +275,16 @@ ROUNDS_CENTER_RUNS = ((3, 625), (6, 1225))
 # до 3,5 ГБ
 ROUNDS_WIDEST_RUN = (12, 1225)
 ROUNDS_WIDEST_MIN_CELLS = 900
+# поле меньше ROUNDS_MIN_CELLS клеток с длинной стороной от ROUNDS_MID_MIN_LENGTH (короткая - от ROUNDS_MID_MIN_SIDE),
+# которое окупается собрать целиком, решается ещё и поисками по очереди со всего поля с возвратом свободной клетки,
+# с лучом обычным, в 3 и 6 раз шире (ROUNDS_MID_SCALES): лучевой поиск на таком поле застревает у одного конца,
+# а после каждой линии поперёк поле короче, и поиски снова идут дальше. На 30 полях 4 x 16 - 14 x 16 лучше
+# на 18 (8 x 25 +1 292 F, 7 x 30 +1 143, 5 x 25 +924, 6 x 20 +900, 8 x 20 +738, 10 x 16 +322), на остальных
+# хуже других способов (4 x 50, 5 x 40, 12 x 17); на полях с длинной стороной до 15 (4 x 12 - 6 x 15, 13 x 15,
+# квадраты до 14 x 14) и в 3 ряда - хуже почти на всех
+ROUNDS_MID_MIN_LENGTH = 16
+ROUNDS_MID_MIN_SIDE = 4
+ROUNDS_MID_SCALES = (1, 3, 6)
 # поздняя стадия: окно у края области - до стольких линий (_edge_window)
 ROUNDS_WINDOW_LINES = 5
 # ещё одно решение с окнами - с окнами до стольких линий: окно побольше замыкается раньше и забирает
@@ -290,6 +305,12 @@ ROUNDS_WINDOWS = ((ROUNDS_WINDOW_LINES, 0), (ROUNDS_WIDE_WINDOW_LINES, 2))
 # (при вызове решателя из других программ) - по очереди в этом процессе
 workers = 1
 PARALLEL_MIN_CELLS = 10
+# предел времени решения - момент по time.monotonic(): способы решения (_run), не законченные к нему, прерываются,
+# и ответ - лучший из готовых (сборку и жадную установку всего поля, _solve_general, solve делает всегда).
+# None - без предела (по умолчанию): тогда ответ не зависит от скорости компьютера. main.py ставит его по ключу -t
+deadline = None
+# True - предел времени прервал хотя бы один способ решения
+interrupted = False
 WORKER_MEMORY = 5 * 1024**3 // 2
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
@@ -1271,8 +1292,11 @@ def _solve_candidates(field, costs, full, rounds, pool):
             k, start = ROUNDS_WIDEST_RUN
             runs.append((k, min(start, field.size), ROUNDS_SWEEPS, True))
         plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds', run) for run in runs]
+    elif rounds and full and min(field.shape) >= ROUNDS_MID_MIN_SIDE and max(field.shape) >= ROUNDS_MID_MIN_LENGTH:
+        plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds', (k, field.size, ROUNDS_SWEEPS, False))
+                 for k in ROUNDS_MID_SCALES]
     found = _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool)
-    return [moves for variant in found for moves in variant]
+    return [moves for variant in found if variant is not None for moves in variant]
 
 
 def _begin(field, costs, method, kwargs):
@@ -1379,7 +1403,9 @@ def _candidates(field, costs, kind, param):
 
 
 def _solve_general(field, costs):
-    """Решение поля не меньше 2 x 2 и больше EXACT_MAX_CELLS клеток: варианты сборки и жадной установки"""
+    """Решение поля не меньше 2 x 2 и больше EXACT_MAX_CELLS клеток: варианты сборки и жадной установки.
+    Им решается и всё поле (solve), и то, что осталось после распутывания и лучевых поисков (_begin, _far_beams):
+    там field - расположение после их ходов, и F ответа (100 * P - стоимость) их ходов не учитывает"""
     # варианты: полная сборка (лучший префикс), жадная установка выгодных фишек,
     # и жадная установка после лучшего префикса полной сборки. Жадная установка - либо сразу без учёта
     # подвода свободной клетки, либо сначала с учётом, потом без (дальние группы фишек - в конце).
@@ -1616,10 +1642,10 @@ def _big_variant(kind, field, costs, param):
 
 
 def _quiet():
-    """Начало процесса для способов решения: без вывода хода решения (его ведёт основной процесс)
-    и без своих процессов"""
-    global progress, workers
-    progress, workers = None, 1
+    """Начало процесса для способов решения: без вывода хода решения (его ведёт основной процесс),
+    без своих процессов и без предела времени (задачу по нему прерывает основной процесс)"""
+    global progress, workers, deadline
+    progress, workers, deadline = None, 1, None
 
 
 def _pool(n):
@@ -1664,19 +1690,55 @@ def _available_memory():
 
 def _run(field, costs, tasks, pool=None):
     """Результаты задач tasks (заголовок, функция, параметры: функция(field, costs, *параметры)) в том же порядке:
-    одновременно в процессах pool или, если pool нет, по очереди в этом процессе"""
+    одновременно в процессах pool или, если pool нет, по очереди в этом процессе. Задачи, не законченные
+    к пределу времени (deadline), дают None: в процессах они прерываются (_stop), по очереди - не начинаются"""
+    global interrupted
+    results = [None] * len(tasks)
     if pool is None:
-        results = []
-        for title, func, args in tasks:
+        for k, (title, func, args) in enumerate(tasks):
+            if _time_left() == 0:
+                interrupted = True
+                break
             _report(title, True)
-            results.append(func(field, costs, *args))
+            results[k] = func(field, costs, *args)
         return results
-    # задачи в конце списка дольше: они начинаются первыми, чтобы в конце не ждать одной из них
-    futures = [pool.submit(func, field, costs, *args) for _, func, args in tasks[::-1]][::-1]
+    if _time_left() == 0:
+        interrupted = True
+        return results
+    # задачи в конце списка дольше: без предела времени они начинаются первыми, чтобы в конце не ждать одной
+    # из них, а с пределом - последними, чтобы к сроку было готово как можно больше
+    starts = range(len(tasks)) if deadline is not None else range(len(tasks) - 1, -1, -1)
+    futures = {pool.submit(tasks[k][1], field, costs, *tasks[k][2]): k for k in starts}
     _report(f'Способы решения одновременно ({len(futures)})', True)
-    for done, _ in enumerate(as_completed(futures), 1):
-        _report(f'готово {done} из {len(futures)}')
-    return [f.result() for f in futures]
+    done = 0
+    try:
+        for future in as_completed(futures, timeout=_time_left()):
+            results[futures[future]] = future.result()
+            done += 1
+            _report(f'готово {done} из {len(futures)}')
+    except TimeoutError:
+        interrupted = True
+        _stop(pool)
+        _report(f'готово {done} из {len(futures)}, время вышло')
+    return results
+
+
+def _time_left():
+    """Сколько секунд осталось до предела времени (deadline): None - предела нет, 0 - время вышло"""
+    if deadline is None:
+        return None
+    return min(max(0.0, deadline - time.monotonic()), threading.TIMEOUT_MAX)
+
+
+def _stop(pool):
+    """Прерывает задачи pool: не начатые отменяются, процессы останавливаются (открытого способа прервать
+    идущую задачу у ProcessPoolExecutor нет, поэтому - через его список процессов)"""
+    processes = list((pool._processes or {}).values())
+    pool.shutdown(wait=False, cancel_futures=True)
+    for process in processes:
+        process.terminate()
+    for process in processes:
+        process.join()
 
 
 def _region(board, r0, c0):
