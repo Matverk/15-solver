@@ -1,7 +1,9 @@
 """Тесты решателя. Запуск из корня репозитория: python -m unittest discover tests"""
 import io
+import os
 import random
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -204,7 +206,8 @@ class TestSolve(unittest.TestCase):
 
     def test_cheap_tiles(self):
         """Жадная установка: ходы корректны, закреплённые клетки заняты своими фишками,
-        на случайном 30 x 30 (полная сборка там почти не окупается) F заметно больше нуля"""
+        на случайном 30 x 30 F заметно больше нуля (решение без поисков по очереди: с ними, всеми вариантами
+        по очереди, этот тест шёл больше часа)"""
         rng = random.Random(5)
         field = random_field(rng, 30, 30)
         costs = np.array([1, 1, 1, 1])
@@ -213,7 +216,23 @@ class TestSolve(unittest.TestCase):
             board.place_cheap_tiles(pay_travel)
             ch.check_order(field, costs, board.moves)
             self.assertTrue(all(board.cells[i] == i+1 for i in range(board.size-1) if board.locked[i]))
-        self.assertGreater(ch.check_order(field, costs, sv.solve(field, costs)).target, 8000)
+        self.assertGreater(ch.check_order(field, costs, sv.solve(field, costs, rounds=False)).target, 8000)
+
+    def test_greedy_orders(self):
+        """Жадная установка в другом порядке (_greedy_order): ходы корректны, ответ тот же при том же семени,
+        F не меньше, чем без ходов; с множителями 1 порядок - как без них"""
+        rng = random.Random(8)
+        field = random_field(rng, 12, 12)
+        costs = np.array([9, 9, 9, 9])     # полная сборка не окупается
+        board, same = sv.Board(field, costs), sv.Board(field, costs)
+        board.place_cheap_tiles(True)
+        same.place_cheap_tiles(True, [1] * field.size)
+        self.assertEqual(board.moves, same.moves)
+        nothing = ch.check_order(field, costs, []).target
+        for seed in (1, 2):
+            moves = sv._greedy_order(field, costs, seed)
+            self.assertGreaterEqual(ch.check_order(field, costs, moves).target, nothing)
+            self.assertEqual(moves, sv._greedy_order(field, costs, seed))
 
     def test_already_solved(self):
         field = np.array(list(range(1, 12)) + [E]).reshape(3, 4)
@@ -415,6 +434,23 @@ class TestBeam(unittest.TestCase):
         self.assertTrue(known[:len(codes)].all())
         self.assertFalse(known[len(codes) + 1:].any())
 
+    def test_code_set(self):
+        """Множество хешей расположений: находятся все добавленные и после нескольких ростов таблицы (прежние
+        хеши переносятся в новую частями), других нет; после release таблица снова из нулей"""
+        rng = np.random.default_rng(7)
+        codes = np.unique(rng.integers(1, 2**63, 300_000, dtype=np.int64).astype(np.uint64))
+        other = rng.integers(1, 2**63, 1000, dtype=np.int64).astype(np.uint64)
+        with mock.patch.object(sv._CodeSet, 'REHASH_CHUNK', 5000), mock.patch.object(sv._CodeSet, 'spare', None):
+            seen = sv._CodeSet(1000)
+            for part in np.array_split(codes, 30):
+                self.assertFalse(seen.contains(part).any())
+                seen.add(part)
+            self.assertGreaterEqual(len(seen.table), 2**19)    # таблица росла: начиналась с 2^16 мест
+            self.assertTrue(seen.contains(codes).all())
+            self.assertFalse(seen.contains(np.setdiff1d(other, codes)).any())
+            seen.release()
+            self.assertFalse(sv._CodeSet.spare.any())
+
 
 class TestMiddle(unittest.TestCase):
     def test_middle(self):
@@ -444,25 +480,117 @@ class TestRounds(unittest.TestCase):
                 if rows == 12:
                     self.assertLess(len(moves), 0.85 * len(sv.construct(field, costs)))
 
+    def test_sweeps(self):
+        """Поиски по очереди с возвратом свободной клетки в угол области или к центру беспорядка (на 12 x 12 -
+        со всего поля): ходы корректны, на местах все фишки, какие можно; без возвратов - те же ходы, что у обычного
+        варианта"""
+        rng = random.Random(43)
+        for rows, costs in ((12, [1, 1, 1, 1]), (12, [2, 1, 1, 1]), (9, [1, 3, 1, 2])):
+            field = random_field(rng, rows, rows)
+            costs = np.array(costs)
+            with self.subTest(field=field.tolist(), costs=costs.tolist()):
+                for center in (False, True):
+                    moves = sv.solve_rounds(field, costs, field.size, 1, sv.ROUNDS_SWEEPS, center=center)
+                    result = ch.check_order(field, costs, moves)
+                    self.assertEqual(result.placed, rows*rows - (1 if ch.is_solvable(field) else 2))
+                self.assertEqual(sv.solve_rounds(field, costs, field.size, 1, 0),
+                                 sv.solve_rounds(field, costs, field.size, 1))
+
+    def test_sweep_target(self):
+        """Куда возвращается свободная клетка: первая клетка с фишкой не на месте или ближайшая к центру таких клеток"""
+        field = np.array([[1, 2, 3, 4], [5, 7, 6, 8], [9, 10, 12, 11], [13, 14, 15, E]])
+        region = sv.Board(field, np.array([1, 1, 1, 1]))
+        self.assertEqual(sv._sweep_target(region, False), 5)
+        self.assertEqual(sv._sweep_target(region, True), 6)     # центр (1,5; 2): клетки 6 и 10 ближе всех, 6 - первая
+        self.assertIsNone(sv._sweep_target(sv.Board(np.array([[1, 2], [3, E]]), np.array([1, 1, 1, 1])), True))
+
+    def test_windows(self):
+        """Поиски по очереди с окнами на поздней стадии (ROUNDS_WINDOWS): первое решение - то же, что без окон,
+        решения с окнами корректны и ставят на места все фишки, какие можно. Окна до 5 линий, решённые глубже
+        (level 1, 2), обходятся не дороже: конечное расположение окна то же, дальше решение идёт так же"""
+        rng = random.Random(43)
+        fields = [random_field(rng, rows, rows) for rows in (12, 12, 10)]
+        for field, costs in ((fields[0], [1, 1, 1, 1]), (fields[2], [1, 3, 1, 2])):
+            costs = np.array(costs)
+            with self.subTest(field=field.tolist(), costs=costs.tolist()):
+                plain, *alts = sv.solve_rounds(field, costs, field.size, 1, 0, sv.ROUNDS_WINDOWS)
+                self.assertEqual(plain, sv.solve_rounds(field, costs, field.size, 1, 0))
+                self.assertEqual(len(alts), len(sv.ROUNDS_WINDOWS))
+                for alt in alts:
+                    self.assertIsNotNone(alt)
+                    self.assertEqual(ch.check_order(field, costs, alt).placed,
+                                     field.size - (1 if ch.is_solvable(field) else 2))
+                levels = sv.solve_rounds(field, costs, field.size, 1, 0, ((5, 0), (5, 1), (5, 2)))[1:]
+                prices = [ch.check_order(field, costs, m).cost for m in levels]
+                self.assertEqual(prices, sorted(prices, reverse=True))
+
 
 class TestBigVariants(unittest.TestCase):
     def test_parallel(self):
-        """Варианты большого поля в отдельных процессах дают те же ходы, что по очереди (8 x 8: середина 4 x 4
-        отдельным полем, поиски по очереди с обычным лучом со всего поля и втрое более широким с области 6 x 6)"""
+        """Способы решения в отдельных процессах дают те же ходы, что по очереди: варианты большого поля (8 x 8:
+        середина 4 x 4 отдельным полем, поиски по очереди с обычным лучом со всего поля, втрое более широким
+        с области 6 x 6, с возвратом свободной клетки в угол области и к центру беспорядка) и solve целиком
+        на нерешаемом поле 5 x 5 (сначала поиски к фишке в углу, потом по лучшей из них остальные способы)"""
         rng = random.Random(3)
         field, costs = random_field(rng, 8, 8), np.array([2, 1, 1, 1])
-        variants = [('middle', 16), ('rounds', (1, 64)), ('rounds', (3, 36))]
-        serial = sv._big_variants(field, costs, variants)
+        variants = [('middle', 16), ('rounds', (1, 64, 0, False)), ('rounds', (3, 36, 0, False)),
+                    ('rounds', (1, 64, 4, False)), ('rounds', (1, 64, 4, True))]
+        tasks = [('Вариант большого поля', sv._candidates, variant) for variant in variants]
+        serial = sv._run(field, costs, tasks)
+        small = next(f for f in (random_field(rng, 5, 5) for _ in range(20)) if not ch.is_solvable(f))
+        alone = sv.solve(small, costs)
         reports = []
-        sv.progress, sv.workers = (lambda text, stage=False: reports.append(text)), 3
+        sv.progress = lambda text, stage=False: reports.append(text)
         try:
-            parallel = sv._big_variants(field, costs, variants)
+            with sv._pool(3) as pool:
+                parallel = sv._run(field, costs, tasks, pool)
+            self.assertIn('готово 5 из 5', reports)     # решались в процессах, а не по очереди
+            reports.clear()
+            sv.workers = 3
+            together = sv.solve(small, costs)
         finally:
             sv.progress, sv.workers = None, 1
-        self.assertIn('готово 3 из 3', reports)     # решались в процессах, а не по очереди
         self.assertEqual(parallel, serial)
-        for moves in parallel:
-            self.assertEqual(ch.check_order(field, costs, moves).placed, 63 if ch.is_solvable(field) else 62)
+        for found in parallel:
+            for moves in found:
+                self.assertEqual(ch.check_order(field, costs, moves).placed, 63 if ch.is_solvable(field) else 62)
+        self.assertIn('Способы решения одновременно (3)', reports)     # поиски к фишке в углу
+        self.assertEqual(together, alone)
+
+    def test_plan(self):
+        """Какие способы решаются: на поле 2 x 9 (точный поиск его не решает), если полная сборка окупается, - все
+        лучевые поиски (широкий, очень широкий, «сначала дальние фишки» и они же очень широким лучом), иначе - только
+        обычный и жадная установка в других порядках; на поле 30 x 30 первым начинается вариант поисков по очереди
+        с лучом в 12 раз шире со всего поля"""
+        rng = random.Random(8)
+        small = next(f for f in (random_field(rng, 2, 9) for _ in range(20)) if ch.is_solvable(f))
+        costs = np.array([1, 1, 1, 1])
+        plans = []
+
+        def capture(field, costs, tasks, pool=None):
+            plans.append([args for _, _, args in tasks])
+            return [[None] for _ in tasks]
+
+        with mock.patch.object(sv, '_run', side_effect=capture):
+            for full in (True, False):
+                sv._solve_candidates(small, costs, full, True, None)
+            sv._solve_candidates(random_field(rng, 30, 30), costs, True, True, None)
+        beams = [[p for kind, p in plan if kind == 'begin' and p[0] == 'beam'] for plan in plans]
+        far = [[kind for kind, _ in plan].count('far') for plan in plans]
+        self.assertEqual((len(beams[0]), far[0]), (3 + len(sv.BEAM_FAR_VARIANTS + sv.BEAM_FAR_HUGE_EXTRA), 1))
+        self.assertEqual((len(beams[1]), far[1]), (1, 0))
+        self.assertEqual([kind for kind, _ in plans[1]].count('greedy'), sv.GREEDY_ORDERS)
+        self.assertEqual(plans[2][-1], ('rounds', (12, 900, sv.ROUNDS_SWEEPS, True)))
+
+
+    def test_worker_count(self):
+        """Процессов хотя бы один и не больше, чем ядер; если доступной памяти мало - по WORKER_MEMORY на процесс"""
+        cores = os.cpu_count() or 1
+        self.assertTrue(1 <= sv.worker_count() <= cores)
+        for memory, want in ((3 * sv.WORKER_MEMORY + 1, min(3, cores)), (0, 1), (None, cores)):
+            with mock.patch.object(sv, '_available_memory', return_value=memory):
+                self.assertEqual(sv.worker_count(), want)
+        self.assertGreater(sv._available_memory(), 0)
 
 
 class TestExactSearch(unittest.TestCase):
@@ -529,6 +657,7 @@ class TestProgress(unittest.TestCase):
             sv.solve(random_field(rng, 12, 12), np.array([1, 1, 1, 1]))
             self.assertEqual(calls[0], ('Сборка поля по линиям (вариант 1 из 12)', True))
             self.assertIn(('собрано линий 0 из 19, ходов 0', False), calls)
+            self.assertIn(('Очень широкий лучевой поиск: сначала дальние фишки', True), calls)
             calls.clear()
             field, costs = random_field(rng, 101, 101), np.array([60, 60, 60, 60])
             moves = sv.solve(field, costs)
