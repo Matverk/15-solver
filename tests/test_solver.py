@@ -541,8 +541,8 @@ class TestBigVariants(unittest.TestCase):
         на нерешаемом поле 5 x 5 (сначала поиски к фишке в углу, потом по лучшей из них остальные способы)"""
         rng = random.Random(3)
         field, costs = random_field(rng, 8, 8), np.array([2, 1, 1, 1])
-        variants = [('middle', 16), ('rounds', (1, 64, 0, False)), ('rounds', (3, 36, 0, False)),
-                    ('rounds', (1, 64, 4, False)), ('rounds', (1, 64, 4, True))]
+        variants = [('middle', 16), ('rounds', (1, 64, 0, False, 0)), ('rounds', (3, 36, 0, False, 0)),
+                    ('rounds', (1, 64, 4, False, 0)), ('rounds', (1, 64, 4, True, 0))]
         tasks = [('Вариант большого поля', sv._candidates, variant) for variant in variants]
         serial = sv._run(field, costs, tasks)
         small = next(f for f in (random_field(rng, 5, 5) for _ in range(20)) if not ch.is_solvable(f))
@@ -597,10 +597,10 @@ class TestBigVariants(unittest.TestCase):
         self.assertEqual((len(beams[0]), far[0]), (3 + len(sv.BEAM_FAR_VARIANTS + sv.BEAM_FAR_HUGE_EXTRA), 1))
         self.assertEqual((len(beams[1]), far[1]), (1, 0))
         self.assertEqual([kind for kind, _ in plans[1]].count('greedy'), sv.GREEDY_ORDERS)
-        self.assertEqual(plans[2][-1], ('rounds', (12, 900, sv.ROUNDS_SWEEPS, True)))
+        self.assertEqual(plans[2][-1], ('rounds', (12, 900, sv.ROUNDS_SWEEPS, True, 0)))
         rounds = [[p for kind, p in plan if kind == 'rounds'] for plan in plans[3:]]
-        mid = [[(k, cells, sv.ROUNDS_SWEEPS, False) for k in sv.ROUNDS_MID_SCALES] for cells in (125, 224)]
-        edge = [(k, start, sv.ROUNDS_SWEEPS, True) for k, start in sv.ROUNDS_EDGE_RUNS]
+        mid = [[(k, cells, sv.ROUNDS_SWEEPS, False, 0) for k in sv.ROUNDS_MID_SCALES] for cells in (125, 224)]
+        edge = [(k, start, sv.ROUNDS_SWEEPS, True, 0) for k, start in sv.ROUNDS_EDGE_RUNS]
         self.assertEqual(rounds, mid + [[]] * 3 + [edge, []])
 
 
