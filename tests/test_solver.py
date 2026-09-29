@@ -1,7 +1,9 @@
 """Тесты решателя. Запуск из корня репозитория: python -m unittest discover tests"""
 import io
+import multiprocessing
 import os
 import random
+import time
 import unittest
 from unittest import mock
 
@@ -21,6 +23,12 @@ def random_field(rng, rows, cols):
     vals = list(range(1, rows*cols)) + [E]
     rng.shuffle(vals)
     return np.array(vals).reshape(rows, cols)
+
+
+def pause(field, costs, seconds):
+    """Задача для _run (процессы находят её по имени модуля), которая идёт seconds секунд"""
+    time.sleep(seconds)
+    return seconds
 
 
 class GenRandomField(unittest.TestCase):
@@ -589,6 +597,29 @@ class TestBigVariants(unittest.TestCase):
         mid = [[(k, cells, sv.ROUNDS_SWEEPS, False) for k in sv.ROUNDS_MID_SCALES] for cells in (125, 224)]
         self.assertEqual(rounds, mid + [[]] * 3)
 
+
+    def test_deadline(self):
+        """Предел времени: по очереди задачи после срока не начинаются, а в процессах не законченные к сроку
+        прерываются (готовая задача есть в ответе, долгая - None, процессы остановлены); solve после срока
+        даёт ответ _solve_general"""
+        rng = random.Random(5)
+        field, costs = random_field(rng, 5, 5), np.array([1, 1, 1, 1])
+        calls = []
+        try:
+            sv.deadline = time.monotonic() - 1
+            found = sv._run(field, costs, [('Задача', lambda f, c, x: calls.append(x), (1,))])
+            self.assertEqual((found, calls, sv.interrupted), ([None], [], True))
+            self.assertEqual(sv.solve(field, costs), sv._solve_general(field, costs))
+            sv.interrupted = False
+            sv.deadline = time.monotonic() + 10
+            start = time.monotonic()
+            with sv._pool(2) as pool:
+                found = sv._run(field, costs, [('Быстрая', pause, (0,)), ('Долгая', pause, (600,))], pool)
+            self.assertEqual((found, sv.interrupted), ([0, None], True))
+            self.assertLess(time.monotonic() - start, 60)
+            self.assertEqual(multiprocessing.active_children(), [])
+        finally:
+            sv.deadline, sv.interrupted = None, False
 
     def test_worker_count(self):
         """Процессов хотя бы один и не больше, чем ядер; если доступной памяти мало - по WORKER_MEMORY на процесс"""
