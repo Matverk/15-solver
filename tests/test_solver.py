@@ -561,7 +561,8 @@ class TestBigVariants(unittest.TestCase):
         """Какие способы решаются: на поле 2 x 9 (точный поиск его не решает), если полная сборка окупается, - все
         лучевые поиски (широкий, очень широкий, «сначала дальние фишки» и они же очень широким лучом), иначе - только
         обычный и жадная установка в других порядках; на поле 30 x 30 первым начинается вариант поисков по очереди
-        с лучом в 12 раз шире со всего поля"""
+        с лучом в 12 раз шире со всего поля; на полях 5 x 25 и 14 x 16 (длинная сторона от 16) поиски по очереди
+        со всего поля идут с лучом обычным, в 3 и 6 раз шире, а на 10 x 10, 4 x 15 и 3 x 40 - нет"""
         rng = random.Random(8)
         small = next(f for f in (random_field(rng, 2, 9) for _ in range(20)) if ch.is_solvable(f))
         costs = np.array([1, 1, 1, 1])
@@ -575,12 +576,18 @@ class TestBigVariants(unittest.TestCase):
             for full in (True, False):
                 sv._solve_candidates(small, costs, full, True, None)
             sv._solve_candidates(random_field(rng, 30, 30), costs, True, True, None)
+            for rows, cols in ((5, 25), (14, 16), (10, 10), (4, 15), (3, 40)):
+                field = next(f for f in (random_field(rng, rows, cols) for _ in range(20)) if ch.is_solvable(f))
+                sv._solve_candidates(field, costs, True, True, None)
         beams = [[p for kind, p in plan if kind == 'begin' and p[0] == 'beam'] for plan in plans]
         far = [[kind for kind, _ in plan].count('far') for plan in plans]
         self.assertEqual((len(beams[0]), far[0]), (3 + len(sv.BEAM_FAR_VARIANTS + sv.BEAM_FAR_HUGE_EXTRA), 1))
         self.assertEqual((len(beams[1]), far[1]), (1, 0))
         self.assertEqual([kind for kind, _ in plans[1]].count('greedy'), sv.GREEDY_ORDERS)
         self.assertEqual(plans[2][-1], ('rounds', (12, 900, sv.ROUNDS_SWEEPS, True)))
+        rounds = [[p for kind, p in plan if kind == 'rounds'] for plan in plans[3:]]
+        mid = [[(k, cells, sv.ROUNDS_SWEEPS, False) for k in sv.ROUNDS_MID_SCALES] for cells in (125, 224)]
+        self.assertEqual(rounds, mid + [[]] * 3)
 
 
     def test_worker_count(self):
