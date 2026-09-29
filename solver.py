@@ -22,7 +22,9 @@
    На полях больше 100 x 100 сборка не начинается, если не окупается даже по нижней оценке (сумма
    расстояний фишек до мест с ценами ходов).
 5. Отдельно пробуется жадная установка только выгодных фишек (каждая дешевле 100), с нуля и после
-   лучшего префикса полной сборки. На больших случайных полях выигрывает этот вариант.
+   лучшего префикса полной сборки. На больших случайных полях выигрывает этот вариант. Если полная сборка
+   не окупается, жадная установка идёт ещё и в 16 других порядках фишек (к оценке фишки при выборе -
+   случайная добавка, у каждого порядка своё семя, так что ответ всегда тот же), берётся лучший.
 6. Поле до 25 x 25 и почти собранное поле любого размера (фишки смещены в среднем не больше чем на 2 клетки,
    как у поля, перемешанного ходами от собранного) ещё и распутывается (unwind): свободная клетка ведётся так,
    чтобы фишки шли к своим местам (у перемешанного поля - назад по следу перемешивания), остаток решается
@@ -61,6 +63,7 @@ import bisect
 import heapq
 import multiprocessing
 import os
+import random
 import sys
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -136,6 +139,15 @@ SKIP_HOPELESS_MIN_CELLS = 100 * 100
 # (stage=True, text - название этапа) и по ходу этапа (stage=False, text - сколько сделано)
 progress = None
 GREEDY_BLOCK = 8    # сторона квадратов, по которым жадная установка ищет ближайшие выгодные фишки
+# где полная сборка не окупается, жадная установка идёт ещё и в GREEDY_ORDERS других порядках фишек
+# (_greedy_order): при выборе следующей фишки её оценка умножается на 1 + случайная добавка до GREEDY_NOISE
+# (у каждой фишки своя, семя - номер порядка, так что ответ всегда тот же), берётся лучший порядок.
+# На 6 полях 60 x 60 - 100 x 100 (цены 1 1 1 1 и 2 1 1 1) solve() лучше на всех: +22...+415 F (в сумме +1 636,
+# с ценами 1 1 1 1 - на 1,2-1,3%), поле решается на 40-80 с дольше. Поля больше GREEDY_ORDERS_MAX_CELLS
+# не затрагиваются: там одна жадная установка идёт минуты
+GREEDY_ORDERS = 16
+GREEDY_NOISE = 0.1
+GREEDY_ORDERS_MAX_CELLS = 100 * 100
 # распутывание почти собранного поля (unwind): оно пробуется, если фишки смещены от мест в среднем не больше
 # чем на UNWIND_MAX_SHIFT клеток (у поля, перемешанного случайными ходами от собранного, - 1-2 клетки,
 # у случайного поля 10 x 10 - около 6,6) и не больше доли UNWIND_REL_SHIFT от среднего смещения
@@ -962,10 +974,11 @@ class Board:
         for tile, _ in moves:
             self.step_blank(self.pos[tile])     # фишка соседствует со свободной клеткой и едет в неё
 
-    def place_cheap_tiles(self, pay_travel=True):
+    def place_cheap_tiles(self, pay_travel=True, noise=None):
         """Жадно ставит на места по одной фишке, пока находятся такие, что окупаются (дешевле 100).
         Фишки на своих местах закрепляются. Каждый раз берётся фишка с наименьшей оценкой стоимости:
-        подвести свободную клетку к фишке + довести фишку до места.
+        подвести свободную клетку к фишке + довести фишку до места (noise - множители оценок при выборе
+        по номерам фишек, не меньше 1, для другого порядка установки; окупаемость - по самим оценкам).
         pay_travel=True: подвод свободной клетки тоже должен окупиться этой фишкой.
         pay_travel=False: подвод не учитывается в окупаемости, так свободная клетка может уйти
         к дальней группе дешёвых фишек (лишний хвост потом отрежет выбор лучшего префикса).
@@ -1008,8 +1021,9 @@ class Board:
                     travel = self._wdist(self.blank, self.pos[t], self.blank_costs)
                     if (push + travel if pay_travel else push) >= self.reward:
                         continue
-                    if best_est is None or push + travel < best_est or push + travel == best_est and t < best_tile:
-                        best_tile, best_est, best_travel = t, push + travel, travel
+                    est = push + travel if noise is None else (push + travel) * noise[t]
+                    if best_est is None or est < best_est or est == best_est and t < best_tile:
+                        best_tile, best_est, best_travel = t, est, travel
             if best_tile is None:
                 break
             blocks[where.pop(best_tile)].discard(best_tile)
@@ -1187,12 +1201,15 @@ def solve(field, costs, rounds=True):
 
 def _solve_candidates(field, costs, full, rounds, pool):
     """Решения поля способами, кроме сборки и жадной установки (их даёт _solve_general), каждое доведено
-    глубокой переоптимизацией (_candidates), по порядку: распутывание, лучевые поиски (у нерешаемого поля -
-    ещё и к фишке в углу), поиски «сначала дальние фишки», варианты большого поля (full - полная сборка
-    окупается, rounds - с поисками по очереди). pool - процессы, где способы решаются одновременно (ответы те же:
+    глубокой переоптимизацией (_candidates), по порядку: жадная установка в других порядках фишек (если полная
+    сборка не окупается), распутывание, лучевые поиски (у нерешаемого поля - ещё и к фишке в углу), поиски
+    «сначала дальние фишки», варианты большого поля (full - полная сборка окупается, rounds - с поисками
+    по очереди). pool - процессы, где способы решаются одновременно (ответы те же:
     каждый решается сам по себе); None - по очереди в этом процессе"""
     solvable = ch.is_solvable(field)
     plan = []   # способы по порядку: (заголовок, вид, параметр) для _candidates
+    if not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
+        plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
     if field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field):
         plan.append(('Распутывание поля', 'begin', ('unwind', {})))
     if field.size <= BEAM_MAX_CELLS:
@@ -1253,6 +1270,21 @@ def _begin(field, costs, method, kwargs):
     return polish(field, costs, board.moves + (_solve_general(rest, costs) if unfinished else []))
 
 
+def _greedy_order(field, costs, seed):
+    """Жадная установка выгодных фишек с нуля (оба варианта, как в _solve_general) в другом порядке:
+    множители оценок фишек при выборе - 1 + случайная добавка до GREEDY_NOISE (семя seed).
+    Лучший префикс лучшего варианта, переоптимизированный в малых окнах"""
+    rng = random.Random(seed)
+    noise = [1 + GREEDY_NOISE * rng.random() for _ in range(field.size)]
+    found = []
+    for passes in ((True, False), (False,)):
+        board = Board(field, costs)
+        for pay_travel in passes:
+            board.place_cheap_tiles(pay_travel, noise)
+        found.append(best_prefix(field, costs, board.moves))
+    return polish(field, costs, max(found, key=lambda m: ch.check_order(field, costs, m).target))
+
+
 def _far_beams(field, costs, defect):
     """Поиски с добавками far и pull (BEAM_FAR_VARIANTS) и их цепочки (у нерешаемого поля - к фишке в углу
     клетки defect): остаток каждого - сборкой по линиям, BEAM_FAR_KEEP лучших поисков и лучшая цепочка
@@ -1304,14 +1336,16 @@ def _candidates(field, costs, kind, param):
     """Решения поля одним способом (список; None - решения нет), каждое доведено глубокой переоптимизацией
     и обрезано до лучшего префикса: 'begin' - начало методом, остаток - обычным решением (param - метод
     и параметры для _begin); 'finish' - param - уже найденное решение; 'far' - поиски «сначала дальние фишки»
-    (param - клетка для фишки в углу или None, _far_beams); 'middle', 'rounds' - вариант большого поля
-    (_big_variant)"""
+    (param - клетка для фишки в углу или None, _far_beams); 'greedy' - жадная установка в другом порядке
+    (param - семя, _greedy_order); 'middle', 'rounds' - вариант большого поля (_big_variant)"""
     if kind == 'begin':
         found = [_begin(field, costs, *param)]
     elif kind == 'finish':
         found = [param]
     elif kind == 'far':
         found = _far_beams(field, costs, param)
+    elif kind == 'greedy':
+        found = [_greedy_order(field, costs, param)]
     else:
         found = _big_variant(kind, field, costs, param)
     done = []

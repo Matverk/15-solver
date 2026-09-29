@@ -218,6 +218,22 @@ class TestSolve(unittest.TestCase):
             self.assertTrue(all(board.cells[i] == i+1 for i in range(board.size-1) if board.locked[i]))
         self.assertGreater(ch.check_order(field, costs, sv.solve(field, costs, rounds=False)).target, 8000)
 
+    def test_greedy_orders(self):
+        """Жадная установка в другом порядке (_greedy_order): ходы корректны, ответ тот же при том же семени,
+        F не меньше, чем без ходов; с множителями 1 порядок - как без них"""
+        rng = random.Random(8)
+        field = random_field(rng, 12, 12)
+        costs = np.array([9, 9, 9, 9])     # полная сборка не окупается
+        board, same = sv.Board(field, costs), sv.Board(field, costs)
+        board.place_cheap_tiles(True)
+        same.place_cheap_tiles(True, [1] * field.size)
+        self.assertEqual(board.moves, same.moves)
+        nothing = ch.check_order(field, costs, []).target
+        for seed in (1, 2):
+            moves = sv._greedy_order(field, costs, seed)
+            self.assertGreaterEqual(ch.check_order(field, costs, moves).target, nothing)
+            self.assertEqual(moves, sv._greedy_order(field, costs, seed))
+
     def test_already_solved(self):
         field = np.array(list(range(1, 12)) + [E]).reshape(3, 4)
         self.assertEqual(sv.solve(field, np.array([1, 1, 1, 1])), [])
