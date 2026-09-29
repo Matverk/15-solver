@@ -35,7 +35,8 @@
    Решаемое поле от 36 клеток ищется ещё и втрое более широким лучом, от 25 клеток - очень широким
    (15 млн расположений, на 10 x 10 вдесятеро больше обычного). Поиски «сначала дальние фишки» (к оценке
    добавляется квадрат расстояния фишки и удаление свободной клетки от беспорядка) идут обычным лучом,
-   а от 36 клеток - ещё и очень широким.
+   а от 36 клеток - ещё и очень широким. На меньших полях, которые не решает точный поиск (2 x 8 - 2 x 17,
+   3 x 6 - 3 x 11, 4 x 5 - 4 x 8, 5 x 5 - 5 x 7), все эти поиски идут, если полная сборка окупается.
    Нерешаемое поле поиск ведёт ещё и к расположениям с P = N*M - 2: в правом нижнем углу фишка одной
    из клеток на чётном расстоянии от угла, свободная клетка - на её месте. До такого расположения поиск
    может дойти до конца, а сборка оставляет лишнюю фишку только в последнем блоке. На полях до 16 клеток
@@ -53,7 +54,8 @@
    области до 25 x 25, где они застряли - одна линия сборкой, и снова поиски (solve_rounds, с обычным лучом
    и лучом в 3 и 6 раз шире, а с широким - ещё и с области до 30 x 30 и 35 x 35; где поиски застряли,
    в вариантах с возвратом свободная клетка сначала возвращается в угол области или к середине беспорядка
-   и поиски идут снова, пока это дешевле линии). У каждого варианта поисков по очереди есть ещё два решения:
+   и поиски идут снова, пока это дешевле линии; на полях от 30 x 30 - ещё и лучом в 12 раз шире
+   с возвратом к середине беспорядка). У каждого варианта поисков по очереди есть ещё два решения:
    на поздней стадии беспорядок у края области решается отдельным полем - окном до 5 или до 15 линий
    (_edge_window); большие окна решаются и сами поисками по очереди.
    Все эти способы решения друг от друга не зависят, и main.py решает их одновременно в отдельных процессах
@@ -212,6 +214,11 @@ BEAM_FAR_MIN_CELLS = 25
 # на 25 полях 6 x 6 - 14 x 14 лучше на всех (6 x 6 +6...+46 F, 7 x 7 - 8 x 8 +21...+86, 10 x 10 - 14 x 14
 # +14...+266, в сумме +2 138), поле решается на 1-2 минуты дольше; на 5 x 5 - от 0 до +2 F
 BEAM_FAR_HUGE_MIN_CELLS = 36
+# на поле меньше этих размеров, которое не решил точный поиск, все эти поиски (широкий, очень широкий, «сначала
+# дальние фишки» и они же очень широким лучом) идут, если полная сборка окупается: у полей в 2-3 ряда обычный
+# поиск часто застревает. На 27 полях 2 x 9 - 4 x 6 лучше на 21, хуже ни на одном (+614 F; 2 x 11, 2 x 12 -
+# до +96, 3 x 7, 3 x 8 - до +28, 3 x 6, 4 x 5 - 0...+4), на 2 x 13 - 2 x 17 ещё +22...+38, 5 x 5 - 0...+4;
+# в одном процессе поле решается 1-3 минуты вместо 2-40 с
 # очень широким лучом идут ещё и эти варианты (far, pull): на 6 полях 6 x 6 - 10 x 12 из 25 ещё +1...+276 F
 # (в сумме +520), поле решается ещё примерно на минуту дольше
 BEAM_FAR_HUGE_EXTRA = ((0.3, 0.0), (0.1, 0.5), (0.3, 0.25))
@@ -257,6 +264,12 @@ ROUNDS_SWEEP_RUNS = ((3, 625), (6, 1225))     # самый долгий - пос
 # только в одну сторону и снова застревает, а из середины беспорядка - во все. На 11 полях 18 x 18 - 50 x 50 лучше
 # на 3 (40 x 40 +1 970 F, 22 x 22 +452, 18 x 18 +145), хуже ни на одном; большое поле решается на 20-30% дольше
 ROUNDS_CENTER_RUNS = ((3, 625), (6, 1225))
+# и ещё такой вариант с лучом в 12 раз шире обычного (ширина, область) - на полях от ROUNDS_WIDEST_MIN_CELLS
+# клеток: на 40 x 40 +2 174 F, 50 x 50 +924, 30 x 30 +332, на 35 x 35 не лучше других (-106), на 25 x 25
+# заметно хуже (-994). Он самый долгий (40 x 40 - 44 мин в одном процессе) и начинается первым; памяти ему нужно
+# до 3,5 ГБ
+ROUNDS_WIDEST_RUN = (12, 1225)
+ROUNDS_WIDEST_MIN_CELLS = 900
 # поздняя стадия: окно у края области - до стольких линий (_edge_window)
 ROUNDS_WINDOW_LINES = 5
 # ещё одно решение с окнами - с окнами до стольких линий: окно побольше замыкается раньше и забирает
@@ -272,12 +285,12 @@ ROUNDS_WINDOWS = ((ROUNDS_WINDOW_LINES, 0), (ROUNDS_WIDE_WINDOW_LINES, 2))
 # способы решения (распутывание, лучевые поиски, варианты большого поля) друг от друга не зависят: если
 # workers > 1, на поле от PARALLEL_MIN_CELLS клеток они решаются одновременно в отдельных процессах
 # (не больше workers), ответ тот же, что по очереди. main.py ставит worker_count(): по числу ядер процессора,
-# но не больше, чем помещается в доступную память по WORKER_MEMORY байт на процесс (столько с запасом нужно
-# поискам по очереди на больших полях); по умолчанию (при вызове решателя из других программ) - по очереди
-# в этом процессе
+# но не больше, чем помещается в доступную память по WORKER_MEMORY байт на процесс (поискам по очереди на больших
+# полях нужно до 2 ГБ, с лучом в 12 раз шире - до 3,5 ГБ, запас на него - за счёт остальных); по умолчанию
+# (при вызове решателя из других программ) - по очереди в этом процессе
 workers = 1
-PARALLEL_MIN_CELLS = 25
-WORKER_MEMORY = 2 * 1024**3
+PARALLEL_MIN_CELLS = 10
+WORKER_MEMORY = 5 * 1024**3 // 2
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
 COST_SCALE = 10**6
@@ -1215,10 +1228,15 @@ def _solve_candidates(field, costs, full, rounds, pool):
     if field.size <= BEAM_MAX_CELLS:
         plan.append(('Лучевой поиск', 'begin', ('beam', {})))
         huge = dict(states=BEAM_HUGE_STATES, max_width=BEAM_HUGE_MAX_WIDTH)
-        if solvable and field.size >= BEAM_WIDE_MIN_CELLS:
+
+        def fits(cells):
+            """Поиск идёт на поле от cells клеток, а меньшем - если полная сборка окупается"""
+            return field.size >= cells or full
+
+        if solvable and fits(BEAM_WIDE_MIN_CELLS):
             wide = dict(states=BEAM_WIDE * BEAM_STATES_PER_CELL * field.size)
             plan.append(('Широкий лучевой поиск', 'begin', ('beam', wide)))
-        if solvable and field.size >= BEAM_HUGE_MIN_CELLS:
+        if solvable and fits(BEAM_HUGE_MIN_CELLS):
             plan.append(('Очень широкий лучевой поиск', 'begin', ('beam', huge)))
         to = None       # у нерешаемого поля - клетка, к фишке в которой ведут остальные поиски
         if not solvable:
@@ -1233,13 +1251,13 @@ def _solve_candidates(field, costs, full, rounds, pool):
             plan += [('Лучевой поиск к фишке в углу: доводка', 'finish', m) for m, _ in tried[:BEAM_DEFECTS_DEEP]]
             if tried:
                 to = tried[0][1]
-                if field.size >= BEAM_HUGE_MIN_CELLS:
+                if fits(BEAM_HUGE_MIN_CELLS):
                     plan.append(('Очень широкий лучевой поиск к фишке в углу', 'begin', ('beam', dict(huge, defect=to))))
-                if field.size >= BEAM_FAR_MIN_CELLS:
+                if fits(BEAM_FAR_MIN_CELLS):
                     plan.append(('Лучевой поиск: сначала дальние фишки', 'far', to))
-        elif field.size >= BEAM_FAR_MIN_CELLS:
+        elif fits(BEAM_FAR_MIN_CELLS):
             plan.append(('Лучевой поиск: сначала дальние фишки', 'far', None))
-        if field.size >= BEAM_FAR_HUGE_MIN_CELLS and (solvable or to is not None):
+        if fits(BEAM_FAR_HUGE_MIN_CELLS) and (solvable or to is not None):
             plan += [('Очень широкий лучевой поиск: сначала дальние фишки', 'begin',
                       ('beam', dict(huge, far=far, pull=pull, even=True, defect=to)))
                      for far, pull in BEAM_FAR_VARIANTS + BEAM_FAR_HUGE_EXTRA]
@@ -1249,6 +1267,9 @@ def _solve_candidates(field, costs, full, rounds, pool):
         runs = list(dict.fromkeys((k, min(start, field.size), 0, False) for k, start in ROUNDS_RUNS))
         for sweep_runs, center in ((ROUNDS_SWEEP_RUNS, False), (ROUNDS_CENTER_RUNS, True)):
             runs += dict.fromkeys((k, min(start, field.size), ROUNDS_SWEEPS, center) for k, start in sweep_runs)
+        if field.size >= ROUNDS_WIDEST_MIN_CELLS:
+            k, start = ROUNDS_WIDEST_RUN
+            runs.append((k, min(start, field.size), ROUNDS_SWEEPS, True))
         plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds', run) for run in runs]
     found = _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool)
     return [moves for variant in found for moves in variant]
@@ -1929,6 +1950,7 @@ class _CodeSet:
     до 90% времени"""
     LOAD = 0.6
     CLEAR_ALL = 16      # записей больше 1/16 таблицы - после поиска обнуляется вся таблица, иначе - только они
+    REHASH_CHUNK = 1 << 22
     spare = None        # обнулённая таблица прошлого поиска
 
     def __init__(self, expected):
@@ -1976,7 +1998,10 @@ class _CodeSet:
         return res
 
     def add(self, codes):
-        """Добавление разных хешей, которых в множестве нет; если места мало - таблица вдвое больше"""
+        """Добавление разных хешей, которых в множестве нет; если места мало - таблица вдвое больше.
+        Прежние хеши переносятся в неё частями по REHASH_CHUNK: у _put на каждый хеш - несколько временных
+        чисел, и перенос 80 млн хешей сразу занимал ещё 4-5 ГБ (поиск по очереди с лучом в 12 раз шире
+        на области 35 x 35 - до 7 ГБ на процесс)"""
         if self.count + len(codes) > len(self.table) * self.LOAD:
             old = self.table[self.table != 0]
             while (1 << self.bits) * self.LOAD < self.count + len(codes):
@@ -1984,7 +2009,9 @@ class _CodeSet:
             self.table = None
             self.table = np.zeros(1 << self.bits, np.uint64)
             self.written, self.marks = [], 0
-            self._put(old)
+            for i in range(0, len(old), self.REHASH_CHUNK):
+                self._put(old[i:i + self.REHASH_CHUNK])
+            old = None
         self._put(self._mix(codes))
         self.count += len(codes)
 

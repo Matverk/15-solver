@@ -434,6 +434,23 @@ class TestBeam(unittest.TestCase):
         self.assertTrue(known[:len(codes)].all())
         self.assertFalse(known[len(codes) + 1:].any())
 
+    def test_code_set(self):
+        """Множество хешей расположений: находятся все добавленные и после нескольких ростов таблицы (прежние
+        хеши переносятся в новую частями), других нет; после release таблица снова из нулей"""
+        rng = np.random.default_rng(7)
+        codes = np.unique(rng.integers(1, 2**63, 300_000, dtype=np.int64).astype(np.uint64))
+        other = rng.integers(1, 2**63, 1000, dtype=np.int64).astype(np.uint64)
+        with mock.patch.object(sv._CodeSet, 'REHASH_CHUNK', 5000), mock.patch.object(sv._CodeSet, 'spare', None):
+            seen = sv._CodeSet(1000)
+            for part in np.array_split(codes, 30):
+                self.assertFalse(seen.contains(part).any())
+                seen.add(part)
+            self.assertGreaterEqual(len(seen.table), 2**19)    # таблица росла: начиналась с 2^16 мест
+            self.assertTrue(seen.contains(codes).all())
+            self.assertFalse(seen.contains(np.setdiff1d(other, codes)).any())
+            seen.release()
+            self.assertFalse(sv._CodeSet.spare.any())
+
 
 class TestMiddle(unittest.TestCase):
     def test_middle(self):
@@ -539,6 +556,31 @@ class TestBigVariants(unittest.TestCase):
                 self.assertEqual(ch.check_order(field, costs, moves).placed, 63 if ch.is_solvable(field) else 62)
         self.assertIn('Способы решения одновременно (3)', reports)     # поиски к фишке в углу
         self.assertEqual(together, alone)
+
+    def test_plan(self):
+        """Какие способы решаются: на поле 2 x 9 (точный поиск его не решает), если полная сборка окупается, - все
+        лучевые поиски (широкий, очень широкий, «сначала дальние фишки» и они же очень широким лучом), иначе - только
+        обычный и жадная установка в других порядках; на поле 30 x 30 первым начинается вариант поисков по очереди
+        с лучом в 12 раз шире со всего поля"""
+        rng = random.Random(8)
+        small = next(f for f in (random_field(rng, 2, 9) for _ in range(20)) if ch.is_solvable(f))
+        costs = np.array([1, 1, 1, 1])
+        plans = []
+
+        def capture(field, costs, tasks, pool=None):
+            plans.append([args for _, _, args in tasks])
+            return [[None] for _ in tasks]
+
+        with mock.patch.object(sv, '_run', side_effect=capture):
+            for full in (True, False):
+                sv._solve_candidates(small, costs, full, True, None)
+            sv._solve_candidates(random_field(rng, 30, 30), costs, True, True, None)
+        beams = [[p for kind, p in plan if kind == 'begin' and p[0] == 'beam'] for plan in plans]
+        far = [[kind for kind, _ in plan].count('far') for plan in plans]
+        self.assertEqual((len(beams[0]), far[0]), (3 + len(sv.BEAM_FAR_VARIANTS + sv.BEAM_FAR_HUGE_EXTRA), 1))
+        self.assertEqual((len(beams[1]), far[1]), (1, 0))
+        self.assertEqual([kind for kind, _ in plans[1]].count('greedy'), sv.GREEDY_ORDERS)
+        self.assertEqual(plans[2][-1], ('rounds', (12, 900, sv.ROUNDS_SWEEPS, True)))
 
 
     def test_worker_count(self):
