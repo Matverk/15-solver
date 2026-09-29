@@ -570,7 +570,9 @@ class TestBigVariants(unittest.TestCase):
         лучевые поиски (широкий, очень широкий, «сначала дальние фишки» и они же очень широким лучом), иначе - только
         обычный и жадная установка в других порядках; на поле 30 x 30 первым начинается вариант поисков по очереди
         с лучом в 12 раз шире со всего поля; на полях 5 x 25 и 14 x 16 (длинная сторона от 16) поиски по очереди
-        со всего поля идут с лучом обычным, в 3 и 6 раз шире, а на 10 x 10, 4 x 15 и 3 x 40 - нет"""
+        со всего поля идут с лучом обычным, в 3 и 6 раз шире, а на 10 x 10, 4 x 15 и 3 x 40 - нет; на поле 50 x 50,
+        где полная сборка не окупилась, поиски по очереди ROUNDS_EDGE_RUNS идут, только если они могут обогнать
+        ответ (edge)"""
         rng = random.Random(8)
         small = next(f for f in (random_field(rng, 2, 9) for _ in range(20)) if ch.is_solvable(f))
         costs = np.array([1, 1, 1, 1])
@@ -587,6 +589,9 @@ class TestBigVariants(unittest.TestCase):
             for rows, cols in ((5, 25), (14, 16), (10, 10), (4, 15), (3, 40)):
                 field = next(f for f in (random_field(rng, rows, cols) for _ in range(20)) if ch.is_solvable(f))
                 sv._solve_candidates(field, costs, True, True, None)
+            field = random_field(rng, 50, 50)
+            for edge in (True, False):
+                sv._solve_candidates(field, costs, False, True, None, edge)
         beams = [[p for kind, p in plan if kind == 'begin' and p[0] == 'beam'] for plan in plans]
         far = [[kind for kind, _ in plan].count('far') for plan in plans]
         self.assertEqual((len(beams[0]), far[0]), (3 + len(sv.BEAM_FAR_VARIANTS + sv.BEAM_FAR_HUGE_EXTRA), 1))
@@ -595,8 +600,22 @@ class TestBigVariants(unittest.TestCase):
         self.assertEqual(plans[2][-1], ('rounds', (12, 900, sv.ROUNDS_SWEEPS, True)))
         rounds = [[p for kind, p in plan if kind == 'rounds'] for plan in plans[3:]]
         mid = [[(k, cells, sv.ROUNDS_SWEEPS, False) for k in sv.ROUNDS_MID_SCALES] for cells in (125, 224)]
-        self.assertEqual(rounds, mid + [[]] * 3)
+        edge = [(k, start, sv.ROUNDS_SWEEPS, True) for k, start in sv.ROUNDS_EDGE_RUNS]
+        self.assertEqual(rounds, mid + [[]] * 3 + [edge, []])
 
+
+    def test_edge_rounds_pay(self):
+        """Поиски по очереди там, где полная сборка не окупилась: сборка всего поля для оценки делается, только если
+        по сумме расстояний фишек поиски могут обогнать ответ, и они идут, если F сборки + ROUNDS_EDGE_GAIN
+        (цены ходов 1) больше F ответа"""
+        field, costs = random_field(random.Random(6), 50, 50), np.array([1, 1, 1, 1])
+        start = ch.check_order(field, costs, []).target     # F без ходов (сборка подменена пустой)
+        with mock.patch.object(sv, 'construct', return_value=[]) as built:
+            self.assertFalse(sv._edge_rounds_pay(field, costs, 10**9))
+            built.assert_not_called()
+            self.assertTrue(sv._edge_rounds_pay(field, costs, start + sv.ROUNDS_EDGE_GAIN - 1))
+            self.assertFalse(sv._edge_rounds_pay(field, costs, start + sv.ROUNDS_EDGE_GAIN))
+            self.assertEqual(built.call_count, 2)
 
     def test_deadline(self):
         """Предел времени: по очереди задачи после срока не начинаются, а в процессах не законченные к сроку

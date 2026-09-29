@@ -59,7 +59,9 @@
    на поздней стадии беспорядок у края области решается отдельным полем - окном до 5 или до 15 линий
    (_edge_window); большие окна решаются и сами поисками по очереди. Меньшее поле с длинной стороной от 16
    (и короткой от 4) решается и поисками по очереди со всего поля (с лучом обычным, в 3 и 6 раз шире,
-   с возвратом), если полная сборка окупается.
+   с возвратом), если полная сборка окупается. Поле от 50 x 50, где жадная установка лучше сборки, решается
+   ещё и поисками по очереди с лучом в 6 и 12 раз шире с возвратом, если по F сборки всего поля видно, что они
+   могут обогнать ответ (58 x 58 и 59 x 59: на 33% и 23% больше F).
    Все эти способы решения друг от друга не зависят, и main.py решает их одновременно в отдельных процессах
    (workers). С пределом времени (deadline, в main.py - ключ -t) ответ - лучший из способов, законченных к сроку:
    остальные прерываются, а быстрые способы тогда начинаются первыми.
@@ -285,6 +287,18 @@ ROUNDS_WIDEST_MIN_CELLS = 900
 ROUNDS_MID_MIN_LENGTH = 16
 ROUNDS_MID_MIN_SIDE = 4
 ROUNDS_MID_SCALES = (1, 3, 6)
+# поле от ROUNDS_EDGE_MIN_CELLS клеток, где жадная установка лучше сборки (full - нет; на больших случайных полях
+# сборка бросается по прогнозу), решается ещё и поисками по очереди с возвратом к середине беспорядка
+# (ROUNDS_EDGE_RUNS - (во сколько раз шире луч, с области скольких клеток)), если они могут обогнать лучший ответ:
+# F сборки всего поля (без отказа по прогнозу) + ROUNDS_EDGE_GAIN ходов по средней цене хода больше него
+# (_edge_rounds_pay). Поиски по очереди дешевле этой сборки на 17-20 тысяч ходов: на 58 x 58 и 59 x 59
+# F 34 533 и 31 196 вместо 25 989 и 25 401 у жадной установки, а на 60 x 60 (25 620 против 25 777) и 63 x 63 они
+# хуже. Сборка для оценки (полминуты на 60 x 60) не делается, если поиски не обгонят ответ даже при
+# ROUNDS_EDGE_RATIO ходах сборки на единицу суммы расстояний фишек до мест (на полях 55 x 55 - 63 x 63 - 2,46-2,49)
+ROUNDS_EDGE_MIN_CELLS = 50 * 50
+ROUNDS_EDGE_RUNS = ((6, 1225), (12, 1225))
+ROUNDS_EDGE_GAIN = 17000
+ROUNDS_EDGE_RATIO = 2.35
 # поздняя стадия: окно у края области - до стольких линий (_edge_window)
 ROUNDS_WINDOW_LINES = 5
 # ещё одно решение с окнами - с окнами до стольких линий: окно побольше замыкается раньше и забирает
@@ -1214,16 +1228,18 @@ def solve(field, costs, rounds=True):
     if score(quick) > score(best):
         best = quick
     full = ch.check_order(field, costs, best).placed >= most - 1     # полная сборка окупается
+    # сборка не окупилась, но с поисками по очереди может окупиться (ROUNDS_EDGE_RUNS)
+    edge = rounds and not full and field.size >= ROUNDS_EDGE_MIN_CELLS and _edge_rounds_pay(field, costs, score(best))
     pool = _pool(workers) if workers > 1 and field.size >= PARALLEL_MIN_CELLS else None
     try:
         try:
-            found = _solve_candidates(field, costs, full, rounds, pool)
+            found = _solve_candidates(field, costs, full, rounds, pool, edge)
         except Exception:
             if pool is None:
                 raise
             # процессы не запустились или прервались (например, программа, вызвавшая решатель, запускает свой код
             # без проверки __name__ == '__main__') - по очереди в этом процессе
-            found = _solve_candidates(field, costs, full, rounds, None)
+            found = _solve_candidates(field, costs, full, rounds, None, edge)
     finally:
         if pool is not None:
             pool.shutdown(cancel_futures=True)
@@ -1233,13 +1249,14 @@ def solve(field, costs, rounds=True):
     return best
 
 
-def _solve_candidates(field, costs, full, rounds, pool):
+def _solve_candidates(field, costs, full, rounds, pool, edge=False):
     """Решения поля способами, кроме сборки и жадной установки (их даёт _solve_general), каждое доведено
     глубокой переоптимизацией (_candidates), по порядку: жадная установка в других порядках фишек (если полная
     сборка не окупается), распутывание, лучевые поиски (у нерешаемого поля - ещё и к фишке в углу), поиски
     «сначала дальние фишки», варианты большого поля (full - полная сборка окупается, rounds - с поисками
-    по очереди). pool - процессы, где способы решаются одновременно (ответы те же:
-    каждый решается сам по себе); None - по очереди в этом процессе"""
+    по очереди; edge - полная сборка не окупилась, но поиски по очереди ROUNDS_EDGE_RUNS могут обогнать ответ).
+    pool - процессы, где способы решаются одновременно (ответы те же: каждый решается сам по себе);
+    None - по очереди в этом процессе"""
     solvable = ch.is_solvable(field)
     plan = []   # способы по порядку: (заголовок, вид, параметр) для _candidates
     if not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
@@ -1295,8 +1312,24 @@ def _solve_candidates(field, costs, full, rounds, pool):
     elif rounds and full and min(field.shape) >= ROUNDS_MID_MIN_SIDE and max(field.shape) >= ROUNDS_MID_MIN_LENGTH:
         plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds', (k, field.size, ROUNDS_SWEEPS, False))
                  for k in ROUNDS_MID_SCALES]
+    elif rounds and edge:
+        plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds',
+                  (k, min(start, field.size), ROUNDS_SWEEPS, True)) for k, start in ROUNDS_EDGE_RUNS]
     found = _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool)
     return [moves for variant in found if variant is not None for moves in variant]
+
+
+def _edge_rounds_pay(field, costs, best):
+    """Могут ли поиски по очереди ROUNDS_EDGE_RUNS обогнать ответ с F best на поле, где полная сборка не окупилась:
+    F сборки всего поля (без отказа по прогнозу) + ROUNDS_EDGE_GAIN ходов по средней цене хода больше best.
+    Сборка не делается, если по сумме расстояний фишек до мест видно, что поиски не обгонят ответ
+    даже при ROUNDS_EDGE_RATIO ходах сборки на единицу этой суммы"""
+    lower, gain = full_solve_bounds(field, costs)
+    bonus = ROUNDS_EDGE_GAIN * float(np.mean(costs))
+    if gain - ROUNDS_EDGE_RATIO * lower + bonus <= best:
+        return False
+    _report('Сборка всего поля: окупятся ли поиски по очереди', True)
+    return ch.check_order(field, costs, construct(field, costs)).target + bonus > best
 
 
 def _begin(field, costs, method, kwargs):
