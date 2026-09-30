@@ -1832,7 +1832,7 @@ def worker_count():
     чем помещается в доступную память (WORKER_MEMORY на процесс); если память не узнать - по числу ядер"""
     count = min(os.cpu_count() or 1, MAX_WORKERS)
     memory = _available_memory()
-    return count if memory is None else max(1, min(count, memory // WORKER_MEMORY))
+    return int(count if memory is None else max(1, min(count, memory // WORKER_MEMORY)))
 
 
 def _available_memory():
