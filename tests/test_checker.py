@@ -188,14 +188,15 @@ if __name__ == '__main__':
 
 class TestCommandLine(unittest.TestCase):
     def test_time_limit(self):
-        """Предел времени решения (-t, --time, --time=) в любом месте убирается из аргументов; без числа,
-        с неположительным или бесконечным числом - ошибка"""
+        """Предел времени решения (-t, --time, --time=) в любом месте убирается из аргументов (0 - без предела,
+        не задан - None); без числа, с отрицательным, бесконечным числом или не числом - ошибка"""
         for args, want, rest in ((['in.txt'], None, ['in.txt']),
                                  (['in.txt', '-t', '60', 'out.txt'], 60, ['in.txt', 'out.txt']),
                                  (['--time', '2.5', 'in.txt'], 2.5, ['in.txt']),
+                                 (['-t', '0', 'in.txt'], 0, ['in.txt']),
                                  (['in.txt', 'out.txt', '--time=90'], 90, ['in.txt', 'out.txt'])):
             self.assertEqual(pop_time_limit(args), want)
             self.assertEqual(args, rest)
-        for args in (['in.txt', '-t'], ['-t', '0', 'in.txt'], ['--time=-5'], ['-t', 'abc'], ['-t', 'inf']):
+        for args in (['in.txt', '-t'], ['--time=-5'], ['-t', 'abc'], ['-t', 'inf'], ['-t', 'nan']):
             with self.assertRaises(ValueError):
                 pop_time_limit(args)

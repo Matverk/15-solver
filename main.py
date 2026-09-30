@@ -185,7 +185,8 @@ def writeout_result(out_fpath, target_val, field_data, costs, res_order):
 
 def pop_time_limit(args):
     """Убирает из списка аргументов командной строки args предел времени решения (-t СЕКУНДЫ, --time СЕКУНДЫ
-    или --time=СЕКУНДЫ) и возвращает его в секундах; None - предел не задан"""
+    или --time=СЕКУНДЫ) и возвращает его в секундах: 0 - без предела; None - предел не задан (тогда он
+    defines.TIME_LIMIT)"""
     for k, arg in enumerate(args):
         if arg in ('-t', '--time') or arg.startswith('--time='):
             if '=' in arg:
@@ -196,17 +197,20 @@ def pop_time_limit(args):
             try:
                 seconds = float(value)
             except ValueError:
-                seconds = 0.0
-            if not (seconds > 0 and math.isfinite(seconds)):
-                raise ValueError(f'Предел времени решения - положительное число секунд, а задано: \'{value}\'')
+                seconds = -1.0
+            if not (seconds >= 0 and math.isfinite(seconds)):
+                raise ValueError(f'Предел времени решения - число секунд (0 - без предела), а задано: \'{value}\'')
             return seconds
     return None
 
 
 # ======================== Программа начинается тут ========================
 if __name__ == '__main__':
+    time_start = time.monotonic()
     args = sys.argv[1:]
-    time_limit = pop_time_limit(args)   # необязательный предел времени решения, с
+    time_limit = pop_time_limit(args)   # предел времени решения, с (0 - без предела)
+    if time_limit is None:
+        time_limit = ud.TIME_LIMIT
     input_fpath, output_fpath = None, None
     if len(args) > 1:
         input_fpath, output_fpath = args[0], args[1]
@@ -238,9 +242,11 @@ if __name__ == '__main__':
             if field.size > ud.PROGRESS_MIN_CELLS:
                 sv.progress = ConsoleProgress()
             sv.workers = sv.worker_count()      # способы решения - одновременно на всех ядрах, сколько хватит памяти
-            if time_limit is not None:
-                print(f'{ud.INFO_LOG_KW} Предел времени решения: {time_limit:g} с')
-                sv.deadline = time.monotonic() + time_limit
+            if time_limit:
+                print(f'{ud.INFO_LOG_KW} Предел времени решения: {time_limit:g} с (ключ -t 0 - без предела)')
+                sv.deadline = time_start + time_limit - min(ud.TIME_LIMIT_MARGIN, time_limit / 20)
+            else:
+                print(f'{ud.INFO_LOG_KW} Без предела времени решения')
             time_solve_start = time.perf_counter()
             order = np.array(sv.solve(field, costs), dtype=int).reshape(-1, 2)
             time_solve_end = time.perf_counter()
@@ -248,7 +254,8 @@ if __name__ == '__main__':
                 sv.progress.done()
             print(f'{ud.TIME_LOG_KW} Решение - за {time_solve_end-time_solve_start:f} с')
             if sv.interrupted:
-                print(f'{ud.WARN_LOG_KW} Вышел предел времени: ответ - лучший из способов решения, законченных к нему')
+                print(f'{ud.WARN_LOG_KW} Предел времени: часть способов решения закончена раньше (остаток - сборкой) '
+                      'или не начата, ответ - лучший из них')
             result = ch.check_order(field, costs, order)    # решение проверяется независимо
             time_chk_end = time.perf_counter()
             print(f'{ud.TIME_LOG_KW} Проверка решения - за {time_chk_end-time_solve_end:f} с')
@@ -264,4 +271,5 @@ if __name__ == '__main__':
         print(f'{ud.INFO_LOG_KW} Целевая функция F = {ud.TILE_REWARD} * {result.placed} - {result.cost} = {result.target}')
     else:
         raise ValueError("\nИспользование:\n<python exec> <файл .py> <входной файл> [<выходной файл>] [-t <секунды>]\n"
-                         "-t - предел времени решения: ответ - лучший из способов, законченных к нему")
+                         f"-t - предел времени решения (по умолчанию {ud.TIME_LIMIT:g} с, 0 - без предела): "
+                         "ответ - лучший из способов решения к сроку")
