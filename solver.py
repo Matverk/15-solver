@@ -62,9 +62,13 @@
    с возвратом), если полная сборка окупается. Поле от 50 x 50, где жадная установка лучше сборки, решается
    ещё и поисками по очереди с лучом в 6 и 12 раз шире с возвратом, если по F сборки всего поля видно, что они
    могут обогнать ответ (58 x 58 и 59 x 59: на 33% и 23% больше F).
+   Поле от 225 клеток решается ещё и поисками по очереди с разнообразием лучей со всего поля (луч идёт
+   в разных местах поля сразу и не застревает у угла): если полная сборка окупается, а если нет - то когда
+   по сумме расстояний фишек до мест видно, что с ними окупится (до 65 x 65 - 68 x 68).
    Все эти способы решения друг от друга не зависят, и main.py решает их одновременно в отдельных процессах
-   (workers). С пределом времени (deadline, в main.py - ключ -t) ответ - лучший из способов, законченных к сроку:
-   остальные прерываются, а быстрые способы тогда начинаются первыми.
+   (workers), самые долгие и выгодные - первыми. С пределом времени (deadline, в main.py - константа
+   defines.TIME_LIMIT или ключ -t) долгие поиски кончаются к сроку, остаток решения доделывается сборкой,
+   и ответ - лучший из способов, законченных к сроку.
 """
 import bisect
 import heapq
@@ -314,6 +318,18 @@ ROUNDS_WINDOW_SCALE = 3
 # решения с окнами у каждого варианта поисков по очереди: (наибольшее число линий окна, как решать окно -
 # level для _window_moves)
 ROUNDS_WINDOWS = ((ROUNDS_WINDOW_LINES, 0), (ROUNDS_WIDE_WINDOW_LINES, 2))
+# поиски по очереди с разнообразием лучей (beam(..., spread)) со всего поля с возвратом к середине беспорядка:
+# (во сколько раз луч шире обычного, spread). Без разнообразия на свежем большом поле луч застревает у угла,
+# и почти всё поле собирается линиями (2,2-3 хода на единицу суммы расстояний фишек до мест), а с ним луч идёт
+# в разных местах поля сразу (1,65-1,7 хода): одним вариантом (3, 64) 25 x 25 +3,8% F к лучшему из остальных,
+# 30 x 30 +10%, 35 x 35 +21%, 40 x 40 +24%, 50 x 50 +80%. Они идут на поле от ROUNDS_MIN_CELLS клеток, если
+# полная сборка окупается, а если нет - когда 100 * P - ROUNDS_SPREAD_RATIO * (сумма расстояний фишек до мест
+# с ценами ходов) больше ответа (_spread_rounds_pay). В конце плана: в процессах начинаются первыми, первым - последний.
+# Поиски начинаются с области не больше ROUNDS_SPREAD_MAX_CELLS клеток (края большего поля - сборкой): таблицы
+# луча - по числу клеток в квадрате (на 70 x 70 - по 190 МБ)
+ROUNDS_SPREAD_RUNS = ((6, 64), (1, 64), (3, 64))
+ROUNDS_SPREAD_RATIO = 2.0
+ROUNDS_SPREAD_MAX_CELLS = 70 * 70
 # способы решения (распутывание, лучевые поиски, варианты большого поля) друг от друга не зависят: если
 # workers > 1, на поле от PARALLEL_MIN_CELLS клеток они решаются одновременно в отдельных процессах
 # (не больше workers), ответ тот же, что по очереди. main.py ставит worker_count(): по числу ядер процессора,
@@ -322,11 +338,24 @@ ROUNDS_WINDOWS = ((ROUNDS_WINDOW_LINES, 0), (ROUNDS_WIDE_WINDOW_LINES, 2))
 # (при вызове решателя из других программ) - по очереди в этом процессе
 workers = 1
 PARALLEL_MIN_CELLS = 10
-# предел времени решения - момент по time.monotonic(): способы решения (_run), не законченные к нему, прерываются,
-# и ответ - лучший из готовых (сборку и жадную установку всего поля, _solve_general, solve делает всегда).
-# None - без предела (по умолчанию): тогда ответ не зависит от скорости компьютера. main.py ставит его по ключу -t
+# предел времени решения - момент по time.monotonic(), к которому нужен ответ; None - без предела (по умолчанию:
+# тогда ответ не зависит от скорости компьютера). main.py ставит его по константе defines.TIME_LIMIT или ключу -t.
+# Сборку и жадную установку всего поля (_solve_general) solve делает всегда. Долгие поиски (лучевые, поиски
+# по очереди, распутывание) кончаются, когда до предела остаётся запас на доделку reserve секунд (_late), и остаток
+# решения собирается линиями; переоптимизация кончается за долю POLISH_STOP_SHARE запаса до самого предела.
+# Так каждый начатый способ решения даёт ответ к сроку. Способ, не начатый, когда до предела меньше TASK_START_SHARE
+# запасов, не начинается (даёт None), а процесс, всё же не успевший к пределу, останавливается (_run)
 deadline = None
-# True - предел времени прервал хотя бы один способ решения
+# запас на доделку, с: solve ставит его по тому, сколько шли сборка и жадная установка всего поля (_solve_general), -
+# RESERVE_BASE + RESERVE_FACTOR * это время. Доделка - сборка остатка и переоптимизация одного-трёх решений
+# в процессах, которые идут одновременно (на 50 x 50 сборка всего поля - 13 с, переоптимизация - 6 с,
+# _solve_general - 20 с)
+reserve = 0.0
+RESERVE_BASE = 1.0
+RESERVE_FACTOR = 3.0
+POLISH_STOP_SHARE = 0.1
+TASK_START_SHARE = 2.0
+# True - предел времени оборвал хотя бы один поиск или способ решения
 interrupted = False
 WORKER_MEMORY = 5 * 1024**3 // 2
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
@@ -1194,6 +1223,7 @@ def best_prefix(field, costs, moves):
 def solve(field, costs, rounds=True):
     """Возвращает ORDER - список [фишка, направление] с как можно большей целевой функцией.
     rounds=False - без поисков по очереди со сборкой линий (solve_rounds)"""
+    global reserve
     rows, cols = field.shape
     if rows == 1 or cols == 1:  # поле-линейка: порядок фишек не меняется, выбираем только место свободной клетки
         variants = []
@@ -1227,23 +1257,30 @@ def solve(field, costs, rounds=True):
             return quick
     else:
         quick = []
+    begun = time.monotonic()
     best = _solve_general(field, costs)
+    spent = time.monotonic() - begun
     if score(quick) > score(best):
         best = quick
     full = ch.check_order(field, costs, best).placed >= most - 1     # полная сборка окупается
     # сборка не окупилась, но с поисками по очереди может окупиться (ROUNDS_EDGE_RUNS)
     edge = rounds and not full and field.size >= ROUNDS_EDGE_MIN_CELLS and _edge_rounds_pay(field, costs, score(best))
+    spread = rounds and field.size >= ROUNDS_MIN_CELLS and (full or _spread_rounds_pay(field, costs, score(best)))
+    # запас на доделку - по этому полю, если решение не идёт внутри способа решения большего поля (solve_middle)
+    outer = reserve
+    reserve = max(reserve, RESERVE_BASE + RESERVE_FACTOR * spent)
     pool = _pool(workers) if workers > 1 and field.size >= PARALLEL_MIN_CELLS else None
     try:
         try:
-            found = _solve_candidates(field, costs, full, rounds, pool, edge)
+            found = _solve_candidates(field, costs, full, rounds, pool, edge, spread)
         except Exception:
             if pool is None:
                 raise
             # процессы не запустились или прервались (например, программа, вызвавшая решатель, запускает свой код
             # без проверки __name__ == '__main__') - по очереди в этом процессе
-            found = _solve_candidates(field, costs, full, rounds, None, edge)
+            found = _solve_candidates(field, costs, full, rounds, None, edge, spread)
     finally:
+        reserve = outer
         if pool is not None:
             pool.shutdown(cancel_futures=True)
     for moves in found:     # из ответов лучший (при равной F - раньше найденный)
@@ -1252,18 +1289,18 @@ def solve(field, costs, rounds=True):
     return best
 
 
-def _solve_candidates(field, costs, full, rounds, pool, edge=False):
+def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False):
     """Решения поля способами, кроме сборки и жадной установки (их даёт _solve_general), каждое доведено
-    глубокой переоптимизацией (_candidates), по порядку: жадная установка в других порядках фишек (если полная
-    сборка не окупается), распутывание, лучевые поиски (у нерешаемого поля - ещё и к фишке в углу), поиски
-    «сначала дальние фишки», варианты большого поля (full - полная сборка окупается, rounds - с поисками
-    по очереди; edge - полная сборка не окупилась, но поиски по очереди ROUNDS_EDGE_RUNS могут обогнать ответ).
+    глубокой переоптимизацией (_candidates), по порядку: распутывание, лучевые поиски (у нерешаемого поля - ещё
+    и к фишке в углу), поиски «сначала дальние фишки», варианты большого поля (full - полная сборка окупается,
+    rounds - с поисками по очереди; edge - полная сборка не окупилась, но поиски по очереди ROUNDS_EDGE_RUNS могут
+    обогнать ответ; spread - поиски по очереди с разнообразием лучей ROUNDS_SPREAD_RUNS), жадная установка
+    в других порядках фишек (если полная сборка не окупается). В процессах способы начинаются с конца: сначала
+    быстрые жадные установки, потом самые выгодные долгие поиски.
     pool - процессы, где способы решаются одновременно (ответы те же: каждый решается сам по себе);
     None - по очереди в этом процессе"""
     solvable = ch.is_solvable(field)
     plan = []   # способы по порядку: (заголовок, вид, параметр) для _candidates
-    if not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
-        plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
     if field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field):
         plan.append(('Распутывание поля', 'begin', ('unwind', {})))
     if field.size <= BEAM_MAX_CELLS:
@@ -1318,6 +1355,12 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False):
     elif rounds and edge:
         plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds',
                   (k, min(start, field.size), ROUNDS_SWEEPS, True, 0)) for k, start in ROUNDS_EDGE_RUNS]
+    if spread:
+        start = min(field.size, ROUNDS_SPREAD_MAX_CELLS)
+        plan += [('Поиски по очереди с разнообразием лучей', 'rounds', (k, start, ROUNDS_SWEEPS, True, s))
+                 for k, s in ROUNDS_SPREAD_RUNS]
+    if not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
+        plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
     found = _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool)
     return [moves for variant in found if variant is not None for moves in variant]
 
@@ -1333,6 +1376,15 @@ def _edge_rounds_pay(field, costs, best):
         return False
     _report('Сборка всего поля: окупятся ли поиски по очереди', True)
     return ch.check_order(field, costs, construct(field, costs)).target + bonus > best
+
+
+def _spread_rounds_pay(field, costs, best):
+    """Могут ли поиски по очереди с разнообразием лучей (ROUNDS_SPREAD_RUNS) обогнать ответ с F best на поле, где
+    полная сборка не окупилась: 100 * P (все фишки, какие можно, на местах) - ROUNDS_SPREAD_RATIO * (сумма
+    расстояний фишек до мест с ценами ходов) больше best. У случайного поля с ценами 1 - до 65 x 65 - 68 x 68"""
+    lower = full_solve_bounds(field, costs)[0]
+    most = field.size - (1 if ch.is_solvable(field) else 2)
+    return ud.TILE_REWARD * most - ROUNDS_SPREAD_RATIO * lower > best
 
 
 def _begin(field, costs, method, kwargs):
@@ -1527,8 +1579,11 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
     now = None                      # сейчас идёт решение с окнами: (линий, level); None - обычное
 
     def search(board, r0, c0):
-        """Поиски по области, True - все фишки, какие можно, на местах"""
+        """Поиски по области, True - все фишки, какие можно, на местах. Когда до предела времени остаётся запас
+        на доделку (_late), поисков больше нет: остаток собирается линиями"""
         nonlocal fails, now
+        if _late():
+            return False
         sub, tiles = _region(board, r0, c0)
         region = Board(sub, costs)
 
@@ -1544,7 +1599,7 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
             kept = 0
             for _ in range(sweeps):
                 target = _sweep_target(region, center)
-                if target is None:
+                if target is None or _late():
                     break
                 snap = region._snapshot()
                 before = region.route_distance()
@@ -1562,7 +1617,7 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
         board.apply_moves([[tiles[t], d] for t, d in region.moves])
         done = ch.count_placed(np.array(board.cells).reshape(field.shape)) >= most
         for i, mode in enumerate(windows):
-            if alts[i] is not None or now or done:
+            if alts[i] is not None or now or done or _late():
                 continue
             # решение с окнами с этой области до конца; поле затем возвращается, и решение идёт как обычно
             snap, away, kept_fails = board._snapshot(), board.away[:], fails
@@ -1659,7 +1714,7 @@ def _window_moves(field, costs, scale, level=0, spread=0):
         found += [polish(field, costs, m) for m in solve_rounds(field, costs, field.size, ROUNDS_WINDOW_SCALE, 0,
                                                               ((ROUNDS_WINDOW_LINES, 0),), spread=spread)
                   if m is not None]
-    if level:
+    if level and not _late():   # к пределу времени - без неё: ей нужен запас на доделку всего поля
         found = [deep_polish(field, costs, m) for m in found]
     found = [(ch.check_order(field, costs, m), m) for m in found]
     found = [(res.cost, m) for res, m in found if res.placed == field.size - 1]
@@ -1683,7 +1738,7 @@ def _big_variant(kind, field, costs, param):
 
 def _quiet():
     """Начало процесса для способов решения: без вывода хода решения (его ведёт основной процесс),
-    без своих процессов и без предела времени (задачу по нему прерывает основной процесс)"""
+    без своих процессов и без предела времени (его задаёт каждая задача, _task)"""
     global progress, workers, deadline
     progress, workers, deadline = None, 1, None
 
@@ -1730,30 +1785,33 @@ def _available_memory():
 
 def _run(field, costs, tasks, pool=None):
     """Результаты задач tasks (заголовок, функция, параметры: функция(field, costs, *параметры)) в том же порядке:
-    одновременно в процессах pool или, если pool нет, по очереди в этом процессе. Задачи, не законченные
-    к пределу времени (deadline), дают None: в процессах они прерываются (_stop), по очереди - не начинаются"""
+    одновременно в процессах pool или, если pool нет, по очереди в этом процессе. С пределом времени (deadline)
+    задача, не начатая, когда до него меньше TASK_START_SHARE запасов на доделку (reserve), даёт None, а начатые
+    кончают поиски к сроку (_late) и дают ответ; процессы, всё же не успевшие к пределу, останавливаются (_stop),
+    и их задачи тоже дают None"""
     global interrupted
     results = [None] * len(tasks)
     if pool is None:
         for k, (title, func, args) in enumerate(tasks):
-            if _time_left() == 0:
-                interrupted = True
+            if _late(TASK_START_SHARE):
                 break
             _report(title, True)
             results[k] = func(field, costs, *args)
         return results
-    if _time_left() == 0:
-        interrupted = True
+    if _late(TASK_START_SHARE):
         return results
-    # задачи в конце списка дольше: без предела времени они начинаются первыми, чтобы в конце не ждать одной
-    # из них, а с пределом - последними, чтобы к сроку было готово как можно больше
-    starts = range(len(tasks)) if deadline is not None else range(len(tasks) - 1, -1, -1)
-    futures = {pool.submit(tasks[k][1], field, costs, *tasks[k][2]): k for k in starts}
+    # задачи в конце списка начинаются первыми: там самые долгие и выгодные (без предела времени в конце не ждать
+    # одной долгой, с пределом - к сроку готово самое выгодное). Предел передаётся по часам time.time(): у процессов
+    # они общие, а отсчёт time.monotonic() может быть у каждого свой
+    until = None if deadline is None else time.time() + _time_left()
+    futures = {pool.submit(_task, until, reserve, tasks[k][1], field, costs, *tasks[k][2]): k
+               for k in range(len(tasks) - 1, -1, -1)}
     _report(f'Способы решения одновременно ({len(futures)})', True)
     done = 0
     try:
         for future in as_completed(futures, timeout=_time_left()):
-            results[futures[future]] = future.result()
+            results[futures[future]], cut = future.result()
+            interrupted = interrupted or cut
             done += 1
             _report(f'готово {done} из {len(futures)}')
     except TimeoutError:
@@ -1761,6 +1819,27 @@ def _run(field, costs, tasks, pool=None):
         _stop(pool)
         _report(f'готово {done} из {len(futures)}, время вышло')
     return results
+
+
+def _task(until, share, func, field, costs, *args):
+    """Задача _run в процессе: предел времени until (по time.time(); None - без предела) и запас на доделку share.
+    Возвращает её результат и то, оборвал ли её предел времени (не начатая к сроку даёт None)"""
+    global deadline, reserve, interrupted
+    deadline = None if until is None else time.monotonic() + (until - time.time())
+    reserve, interrupted = share, False
+    if _late(TASK_START_SHARE):
+        return None, True
+    return func(field, costs, *args), interrupted
+
+
+def _late(share=1.0):
+    """Пора кончать: до предела времени (deadline) меньше share запасов на доделку (reserve); тогда отмечается,
+    что предел времени оборвал решение (interrupted)"""
+    global interrupted
+    if deadline is None or time.monotonic() < deadline - share * reserve:
+        return False
+    interrupted = True
+    return True
 
 
 def _time_left():
@@ -1902,7 +1981,7 @@ def unwind(board):
     UNWIND_COMMIT. Штраф нужен, чтобы не оставлять позади переставленные пары: оценка у них мала, а исправлять
     их долго. Останавливается, когда поиск не находит, как уменьшить оценку: остаются разрозненные перестановки
     или запутанные участки (на больших случайных полях свободная клетка упирается в край), их доделывает
-    обычное решение. Ходы добавляются в board"""
+    обычное решение; и когда до предела времени остаётся запас на доделку (_late). Ходы добавляются в board"""
     cells, cols = board.cells, board.cols
     row_of, col_of, nbrs = board.row_of, board.col_of, board.nbrs
     rc = board.route_cost
@@ -1964,7 +2043,7 @@ def unwind(board):
     # повториться (так бывает при нулевой цене хода). Следующий шаг зависит только от расположения, так что
     # после повтора распутывание пошло бы по кругу - оно останавливается
     state, visited = 0, set()
-    while h_root > 0:
+    while h_root > 0 and not _late():
         for limit in (UNWIND_NODES, 4*UNWIND_NODES):
             best, par, blank_at, gs, hs = _unwind_search(board, h_root, limit, delta, key, step_cost)
             if hs[best] < h_root:
@@ -2290,8 +2369,9 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     к месту какую-нибудь фишку: на полях 6 x 6 - 10 x 10 ходов до 20% меньше. На больших полях свободная
     клетка упирается в край, где все соседние фишки хотят от неё уйти, и поиск застревает раньше конца
     (на 20 x 20 - в самом начале).
-    Кончается, когда все фишки на местах или лучшая оценка BEAM_STALL ходов подряд не улучшалась;
-    в board делаются ходы до лучшего найденного расположения (остаток доделывает обычное решение).
+    Кончается, когда все фишки на местах, лучшая оценка BEAM_STALL ходов подряд не улучшалась или до предела времени
+    остался запас на доделку (_late); в board делаются ходы до лучшего найденного расположения (остаток доделывает
+    обычное решение).
     defect - клетка для нерешаемого поля: её фишка едет в правый нижний угол, а свободная клетка встаёт
     на её место (от угла до defect чётное число шагов). Такое расположение (P = N*M - 2) достижимо,
     и поиск может дойти до конца, а не застрять у недостижимого конечного расположения.
@@ -2401,6 +2481,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     if spread:
         zone_of = cell_r // BEAM_ZONE * ((cols + BEAM_ZONE - 1) // BEAM_ZONE) + cell_c // BEAM_ZONE
         cap = max(1, width // spread)   # расположений уровня со свободной клеткой в одной зоне
+        unused = np.zeros(int(zone_of[-1]) + 1, np.int64)
 
     def conflicts(A, lines, codes, enter, pos, key, idx, tab):
         """Сколько своих фишек выйдут из линии места фишки K у новых расположений A: lines - номера этих линий
@@ -2420,7 +2501,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
             out[new] = counted[back]
         return out
 
-    while best[0] > 0 and len(parents) - best[2] <= BEAM_STALL:
+    while best[0] > 0 and len(parents) - best[2] <= BEAM_STALL and not _late():
         J = Z[:, None] + offs[None, :]
         P, D = np.nonzero(valid[Z] & (J != BACK[:, None]))    # по родителям, у каждого - по направлениям
         if not len(P):
@@ -2463,45 +2544,52 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         # по стоимости, из них берётся первое - самое дешёвое, из равных - встреченное первым (сортировка
         # устойчивая). Сортируются только лучшие с запасом (остальные - если запаса не хватит); уже бывшие
         # расположения редки, так что они отсеиваются только среди лучших, пока не наберётся ширина луча
-        gmax = int(NG.max())
-        key = rank * (gmax + 1) + NG if int(rank.max()) * (gmax + 1) + gmax < 1 << 62 else None
-        spare = width + width // 16 + 16
-        if key is None or len(P) <= 2 * spare:
-            ranked, tail = np.lexsort((NC, NG, rank)), None
-        else:
-            head = key <= np.partition(key, spare)[spare]
-            tail = np.nonzero(~head)[0]
-            head = np.nonzero(head)[0]
-            ranked = head[np.lexsort((NC[head], key[head]))]
-        chosen, taken, done = [], 0, 0
         if spread:
-            used = np.zeros(int(zone_of[-1]) + 1, np.int64)     # взято в зоны
-        while taken < width:
-            if done == len(ranked):
-                if tail is None:
-                    break
-                ranked, tail = np.concatenate((ranked, tail[np.lexsort((NC[tail], key[tail]))])), None
-                continue
-            # с разнообразием многие лучшие отсеиваются, и они берутся большими пачками
-            part = ranked[done:done + max(width - taken, width // 4 if spread else 0) + 16]
-            done += len(part)
-            codes = NC[part]
+            # с разнообразием многие лучшие отсеиваются, и отбор идёт сразу по всем (по пачкам - в 5-6 раз больше
+            # вызовов): от лучших - первые из одинаковых расположений, ещё не бывшие, в каждой зоне - не больше cap,
+            # всего - не больше ширины луча
+            sel = np.lexsort((NC, NG, rank))
+            codes = NC[sel]
             first = np.sort(np.unique(codes, return_index=True)[1])
-            part, codes = part[first], codes[first]
+            sel, codes = sel[first], codes[first]
             fresh = ~seen.contains(codes)
-            part, codes = part[fresh], codes[fresh]
-            if spread:
-                ok = _within_cap(zone_of[Jd[part]], used, cap)
-                part, codes = part[ok], codes[ok]
-            part, codes = part[:width - taken], codes[:width - taken]
-            if spread:
-                np.add.at(used, zone_of[Jd[part]], 1)
+            sel, codes = sel[fresh], codes[fresh]
+            ok = _within_cap(zone_of[Jd[sel]], unused, cap)
+            sel, codes = sel[ok][:width], codes[ok][:width]
             seen.add(codes)
-            chosen.append(part)
-            taken += len(part)
-        if not taken:
-            break
-        sel = np.concatenate(chosen)
+            if not len(sel):
+                break
+        else:
+            gmax = int(NG.max())
+            key = rank * (gmax + 1) + NG if int(rank.max()) * (gmax + 1) + gmax < 1 << 62 else None
+            spare = width + width // 16 + 16
+            if key is None or len(P) <= 2 * spare:
+                ranked, tail = np.lexsort((NC, NG, rank)), None
+            else:
+                head = key <= np.partition(key, spare)[spare]
+                tail = np.nonzero(~head)[0]
+                head = np.nonzero(head)[0]
+                ranked = head[np.lexsort((NC[head], key[head]))]
+            chosen, taken, done = [], 0, 0
+            while taken < width:
+                if done == len(ranked):
+                    if tail is None:
+                        break
+                    ranked, tail = np.concatenate((ranked, tail[np.lexsort((NC[tail], key[tail]))])), None
+                    continue
+                part = ranked[done:done + width - taken + 16]
+                done += len(part)
+                codes = NC[part]
+                first = np.sort(np.unique(codes, return_index=True)[1])
+                part, codes = part[first], codes[first]
+                fresh = ~seen.contains(codes)
+                part, codes = part[fresh][:width - taken], codes[fresh][:width - taken]
+                seen.add(codes)
+                chosen.append(part)
+                taken += len(part)
+            if not taken:
+                break
+            sel = np.concatenate(chosen)
         Ps, Js = P[sel], Jd[sel]
         first = np.unique(Ps, return_index=True)[1]
         new = np.empty(len(sel), np.int64)
@@ -2559,8 +2647,8 @@ def _within_cap(zone, used, cap):
         return np.zeros(0, bool)
     order = np.argsort(zone, kind='stable')
     z = zone[order]
-    first = np.r_[0, np.flatnonzero(z[1:] != z[:-1]) + 1]
-    sizes = np.diff(np.r_[first, len(z)])
+    first = np.concatenate(([0], np.flatnonzero(z[1:] != z[:-1]) + 1))
+    sizes = np.diff(np.append(first, len(z)))
     ok = np.empty(len(z), bool)
     ok[order] = np.arange(len(z)) - np.repeat(first, sizes) < np.repeat(cap - used[z[first]], sizes)
     return ok
@@ -2992,6 +3080,8 @@ def deep_polish(field, costs, moves, conflicts=True):
     conflicts = heavy and conflicts
     for node_limit, max_len, repeats in levels:
         for _ in range(repeats):
+            if _late(POLISH_STOP_SHARE):
+                return moves
             shorter = polish(field, costs, moves, DEEP_POLISH_SHAPES, node_limit, max_len, conflicts, _window_results)
             if price(shorter) >= current:
                 break
@@ -3092,7 +3182,9 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
     прямоугольнике (A*, не больше node_limit состояний). Так сокращаются лишние обходы, которые получаются,
     когда путь выбирается ради попутного сдвига фишек к их местам (около 2,5% ходов полной сборки).
     conflicts=True - поиск с оценкой по конфликтам в линиях (_box_path_lc).
-    cache - словарь для результатов поисков (_window_results), чтобы не повторять одинаковые"""
+    cache - словарь для результатов поисков (_window_results), чтобы не повторять одинаковые.
+    С пределом времени переоптимизация кончается за долю POLISH_STOP_SHARE запаса на доделку до него: дальше путь
+    остаётся как был"""
     rows, cols = field.shape
     state = field.flatten().tolist()
     cost_of = {d: int(costs[ud.intdir2costidx[d]]) * COST_SCALE + 1 for d in ud.intdir2costidx}
@@ -3182,6 +3274,8 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
         a, b = path[s], path[s+1]
         state[a], state[b] = state[b], EMPTY
         s += 1
+        if s % 256 == 0 and _late(POLISH_STOP_SHARE):
+            break   # путь и так верный: дальше он не переоптимизирован
         if progress is not None and s % 4096 == 0:
             _report(f'пройдено {100*s // len(path)}% ходов')
         for q in (lo_r, hi_r, lo_c, hi_c):

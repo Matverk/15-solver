@@ -572,7 +572,8 @@ class TestBigVariants(unittest.TestCase):
         с лучом в 12 раз шире со всего поля; на полях 5 x 25 и 14 x 16 (длинная сторона от 16) поиски по очереди
         со всего поля идут с лучом обычным, в 3 и 6 раз шире, а на 10 x 10, 4 x 15 и 3 x 40 - нет; на поле 50 x 50,
         где полная сборка не окупилась, поиски по очереди ROUNDS_EDGE_RUNS идут, только если они могут обогнать
-        ответ (edge)"""
+        ответ (edge); поиски по очереди с разнообразием лучей (spread) - в конце плана перед жадными установками
+        (в процессах первыми начинаются жадные установки, за ними - они)"""
         rng = random.Random(8)
         small = next(f for f in (random_field(rng, 2, 9) for _ in range(20)) if ch.is_solvable(f))
         costs = np.array([1, 1, 1, 1])
@@ -592,6 +593,7 @@ class TestBigVariants(unittest.TestCase):
             field = random_field(rng, 50, 50)
             for edge in (True, False):
                 sv._solve_candidates(field, costs, False, True, None, edge)
+            sv._solve_candidates(field, costs, False, True, None, False, True)
         beams = [[p for kind, p in plan if kind == 'begin' and p[0] == 'beam'] for plan in plans]
         far = [[kind for kind, _ in plan].count('far') for plan in plans]
         self.assertEqual((len(beams[0]), far[0]), (3 + len(sv.BEAM_FAR_VARIANTS + sv.BEAM_FAR_HUGE_EXTRA), 1))
@@ -601,7 +603,10 @@ class TestBigVariants(unittest.TestCase):
         rounds = [[p for kind, p in plan if kind == 'rounds'] for plan in plans[3:]]
         mid = [[(k, cells, sv.ROUNDS_SWEEPS, False, 0) for k in sv.ROUNDS_MID_SCALES] for cells in (125, 224)]
         edge = [(k, start, sv.ROUNDS_SWEEPS, True, 0) for k, start in sv.ROUNDS_EDGE_RUNS]
-        self.assertEqual(rounds, mid + [[]] * 3 + [edge, []])
+        spread = [(k, 2500, sv.ROUNDS_SWEEPS, True, s) for k, s in sv.ROUNDS_SPREAD_RUNS]
+        self.assertEqual(rounds, mid + [[]] * 3 + [edge, [], spread])
+        greedy = [('greedy', seed) for seed in range(1, sv.GREEDY_ORDERS + 1)]
+        self.assertEqual(plans[-1], [('rounds', p) for p in spread] + greedy)
 
 
     def test_edge_rounds_pay(self):
@@ -616,6 +621,39 @@ class TestBigVariants(unittest.TestCase):
             self.assertTrue(sv._edge_rounds_pay(field, costs, start + sv.ROUNDS_EDGE_GAIN - 1))
             self.assertFalse(sv._edge_rounds_pay(field, costs, start + sv.ROUNDS_EDGE_GAIN))
             self.assertEqual(built.call_count, 2)
+
+    def test_spread_rounds_pay(self):
+        """Поиски по очереди с разнообразием лучей там, где полная сборка не окупилась, идут, если 100 * P -
+        ROUNDS_SPREAD_RATIO * сумма расстояний фишек до мест больше F ответа: на 60 x 60 - да, на 100 x 100 - нет"""
+        rng, costs = random.Random(6), np.array([1, 1, 1, 1])
+        field = random_field(rng, 60, 60)
+        most = field.size - (1 if ch.is_solvable(field) else 2)
+        bound = ud.TILE_REWARD * most - sv.ROUNDS_SPREAD_RATIO * sv.full_solve_bounds(field, costs)[0]
+        self.assertGreater(bound, 50000)
+        self.assertTrue(sv._spread_rounds_pay(field, costs, bound - 1))
+        self.assertFalse(sv._spread_rounds_pay(field, costs, bound))
+        self.assertFalse(sv._spread_rounds_pay(random_field(rng, 100, 100), costs, 0))
+
+    def test_anytime(self):
+        """С пределом времени долгие поиски кончаются к сроку: вариант поисков по очереди с разнообразием лучей
+        на поле 30 x 30 (без предела - минуты) к пределу через 20 с даёт полное решение (остаток - сборкой);
+        задача процесса, не начатая к сроку, даёт None"""
+        field, costs = random_field(random.Random(4), 30, 30), np.array([1, 1, 1, 1])
+        most = field.size - (1 if ch.is_solvable(field) else 2)
+        try:
+            sv.deadline, sv.reserve = time.monotonic() + 20, 3.0
+            start = time.monotonic()
+            found = sv._candidates(field, costs, 'rounds', (3, field.size, sv.ROUNDS_SWEEPS, True, 64))
+            spent = time.monotonic() - start
+            self.assertTrue(sv.interrupted)
+            self.assertEqual(sv._task(time.time() - 1, 0.0, pause, field, costs, 5), (None, True))
+            self.assertEqual(sv._task(None, 0.0, pause, field, costs, 0), (0, False))
+        finally:
+            sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
+        self.assertLess(spent, 20)
+        self.assertTrue(found)
+        for moves in found:
+            self.assertEqual(ch.check_order(field, costs, moves).placed, most)
 
     def test_deadline(self):
         """Предел времени: по очереди задачи после срока не начинаются, а в процессах не законченные к сроку
