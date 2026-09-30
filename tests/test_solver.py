@@ -199,6 +199,20 @@ class TestSolve(unittest.TestCase):
             moves = sv.solve(field, costs)
             self.assertEqual(len(moves), 31)
             self.assertEqual(ch.check_order(field, costs, moves).target, 800 - 31)
+            self.assertEqual(sv.answer_method, 'Перебор всех расположений (оптимум)')
+
+    def test_answer_method(self):
+        """Какой способ дал ответ (answer_method, его выводит main.py): у поля в одну линию - свободная клетка
+        в выгодный конец, у собранных полей ходов нет"""
+        costs = np.array([1, 1, 1, 1])
+        self.assertEqual(ch.check_order(np.array([[1, E, 2]]), costs, sv.solve(np.array([[1, E, 2]]), costs)).target,
+                         200 - 1)
+        self.assertEqual(sv.answer_method, 'Поле в одну линию: свободная клетка - в выгодный конец')
+        for rows, cols in ((1, 3), (4, 5)):
+            solved = np.array(list(range(1, rows * cols)) + [E]).reshape(rows, cols)
+            with self.subTest(rows=rows, cols=cols):
+                self.assertEqual(sv.solve(solved, costs), [])
+                self.assertEqual(sv.answer_method, sv.NO_MOVES_METHOD)
 
     def test_not_worse_than_full_or_nothing(self):
         """Обрезка до лучшего префикса не хуже ни полной сборки, ни пустого ORDER"""
@@ -569,7 +583,8 @@ class TestBigVariants(unittest.TestCase):
         """Способы решения в отдельных процессах дают те же ходы, что по очереди: варианты большого поля (8 x 8:
         середина 4 x 4 отдельным полем, поиски по очереди с обычным лучом со всего поля, втрое более широким
         с области 6 x 6, с возвратом свободной клетки в угол области и к центру беспорядка) и solve целиком
-        на нерешаемом поле 5 x 5 (сначала поиски к фишке в углу, потом по лучшей из них остальные способы)"""
+        на нерешаемом поле 5 x 5 (сначала поиски к фишке в углу, потом по лучшей из них остальные способы)
+        с тем же способом, давшим ответ"""
         rng = random.Random(3)
         field, costs = random_field(rng, 8, 8), np.array([2, 1, 1, 1])
         variants = [('middle', 16), ('rounds', (1, 64, 0, False, 0)), ('rounds', (3, 36, 0, False, 0)),
@@ -577,7 +592,7 @@ class TestBigVariants(unittest.TestCase):
         tasks = [('Вариант большого поля', sv._candidates, variant) for variant in variants]
         serial = sv._run(field, costs, tasks)
         small = next(f for f in (random_field(rng, 5, 5) for _ in range(20)) if not ch.is_solvable(f))
-        alone = sv.solve(small, costs)
+        alone = sv.solve(small, costs), sv.answer_method
         reports = []
         sv.progress = lambda text, stage=False: reports.append(text)
         try:
@@ -586,13 +601,14 @@ class TestBigVariants(unittest.TestCase):
             self.assertIn('готово 5 из 5', reports)     # решались в процессах, а не по очереди
             reports.clear()
             sv.workers = 3
-            together = sv.solve(small, costs)
+            together = sv.solve(small, costs), sv.answer_method
         finally:
             sv.progress, sv.workers = None, 1
         self.assertEqual(parallel, serial)
         for found in parallel:
-            for moves in found:
-                self.assertEqual(ch.check_order(field, costs, moves).placed, 63 if ch.is_solvable(field) else 62)
+            for moves in found:     # None - решения с окнами на поздней стадии не было
+                if moves is not None:
+                    self.assertEqual(ch.check_order(field, costs, moves).placed, 63 if ch.is_solvable(field) else 62)
         self.assertIn('Способы решения одновременно (3)', reports)     # поиски к фишке в углу
         self.assertEqual(together, alone)
 
@@ -640,6 +656,25 @@ class TestBigVariants(unittest.TestCase):
         greedy = [('greedy', seed) for seed in range(1, sv.GREEDY_ORDERS + 1)]
         self.assertEqual(plans[-1], [('rounds', p) for p in spread] + greedy)
 
+    def test_method_name(self):
+        """Названия способов для вывода (answer_method): у поисков по очереди - ширина луча, разнообразие или
+        область, с которой начинаются поиски, возврат свободной клетки и окна на поздней стадии (номер решения
+        варианта), у жадной установки - номер порядка"""
+        rounds, spread = 'Лучевые поиски по очереди со сборкой линий', 'Поиски по очереди с разнообразием лучей'
+        for step, index, want in (
+                ((rounds, 'rounds', (1, 625, 0, False, 0)), 0, f'{rounds} (обычный луч, с области до 625 клеток)'),
+                ((rounds, 'rounds', (12, 900, 8, True, 0)), 2,
+                 f'{rounds} (луч в 12 раз шире, с области до 900 клеток, возврат клетки к середине беспорядка, '
+                 f'окна до {sv.ROUNDS_WINDOWS[1][0]} линий)'),
+                ((rounds, 'rounds', (3, 625, 8, False, 0)), 1, f'{rounds} (луч в 3 раза шире, с области до 625 клеток, '
+                 f'возврат клетки к первой фишке не на месте, окна до {sv.ROUNDS_WINDOWS[0][0]} линий)'),
+                ((spread, 'rounds', (6, 2500, 8, True, 64)), 0, f'{spread} (луч в 6 раз шире, разнообразие 64)'),
+                (('Жадная установка фишек в другом порядке', 'greedy', 5), 0,
+                 'Жадная установка фишек в другом порядке (порядок 5)'),
+                (('Лучевой поиск', 'begin', ('beam', {})), 0, 'Лучевой поиск')):
+            with self.subTest(want=want):
+                self.assertEqual(sv._method_name(*step, index), want)
+
 
     def test_edge_rounds_pay(self):
         """Поиски по очереди там, где полная сборка не окупилась: сборка всего поля для оценки делается, только если
@@ -677,20 +712,23 @@ class TestBigVariants(unittest.TestCase):
             start = time.monotonic()
             found = sv._candidates(field, costs, 'rounds', (3, field.size, sv.ROUNDS_SWEEPS, True, 64))
             spent = time.monotonic() - start
+            # решение и по одному с окнами на поздней стадии (None - окон не было)
+            self.assertEqual(len(found), 1 + len(sv.ROUNDS_WINDOWS))
+            self.assertIsNotNone(found[0])
             self.assertTrue(sv.interrupted)
-            self.assertEqual(sv._task(time.time() - 1, 0.0, pause, field, costs, 5), (None, True))
-            self.assertEqual(sv._task(None, 0.0, pause, field, costs, 0), (0, False))
+            self.assertEqual(sv._task(time.time() - 1, 0.0, sv.TASK_START_SHARE, pause, field, costs, 5), (None, True))
+            self.assertEqual(sv._task(None, 0.0, sv.TASK_START_SHARE, pause, field, costs, 0), (0, False))
         finally:
             sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
         self.assertLess(spent, 20)
-        self.assertTrue(found)
         for moves in found:
-            self.assertEqual(ch.check_order(field, costs, moves).placed, most)
+            if moves is not None:
+                self.assertEqual(ch.check_order(field, costs, moves).placed, most)
 
     def test_deadline(self):
-        """Предел времени: по очереди задачи после срока не начинаются (первой идёт последняя задача списка),
-        а в процессах не законченные к сроку прерываются (готовая задача есть в ответе, долгая - None, процессы
-        остановлены); solve после срока даёт ответ _solve_general"""
+        """Предел времени: по очереди задачи после срока не начинаются (первой идёт последняя задача списка,
+        она начинается и ближе к сроку), а в процессах не законченные к сроку прерываются (готовая задача есть
+        в ответе, долгая - None, процессы остановлены); solve после срока даёт ответ _solve_general"""
         rng = random.Random(5)
         field, costs = random_field(rng, 5, 5), np.array([1, 1, 1, 1])
         calls = []
@@ -704,12 +742,25 @@ class TestBigVariants(unittest.TestCase):
             sv.deadline = time.monotonic() - 1
             found = sv._run(field, costs, [('Задача', call, (1,))])
             self.assertEqual((found, calls, sv.interrupted), ([None], [], True))
-            self.assertEqual(sv.solve(field, costs), sv._solve_general(field, costs))
+            moves = sv.solve(field, costs)
+            general, name, portfolio = sv._solve_general(field, costs, details=True)
+            self.assertEqual((moves, sv.answer_method), (general, name))
+            self.assertGreater(portfolio, 0)    # 11 вариантов сборки после первого
             sv.interrupted = False
             # задачи начинаются, пока до срока больше двух запасов (4 с): последняя идёт 2 с, и первая уже не начата
             sv.deadline, sv.reserve = time.monotonic() + 5, 2.0
             found = sv._run(field, costs, [('Первая', call, (0,)), ('Последняя', call, (2,))])
             self.assertEqual((found, calls, sv.interrupted), ([None, 2], [2], True))
+            # самая первая задача начинается и при 1,25 запаса до срока (3 с), следующие - нет
+            calls.clear()
+            sv.deadline = time.monotonic() + 3
+            found = sv._run(field, costs, [('Вторая', call, (0,)), ('Первая', call, (0,))])
+            self.assertEqual((found, calls), ([None, 0], [0]))
+            # в процессах так же: первые задачи - по одной на процесс (здесь один), следующие к сроку не начинаются
+            sv.deadline, sv.reserve = time.monotonic() + 19, 10.0
+            with sv._pool(1) as pool:
+                found = sv._run(field, costs, [('Вторая', pause, (0,)), ('Первая', pause, (0,))], pool)
+            self.assertEqual(found, [None, 0])
             sv.interrupted, sv.reserve = False, 0.0
             sv.deadline = time.monotonic() + 10
             start = time.monotonic()
@@ -806,6 +857,7 @@ class TestProgress(unittest.TestCase):
             self.assertTrue(calls[0][0].startswith('Полная сборка пропущена'))
             self.assertFalse(any(text.startswith('Сборка поля') for text, _ in calls))
             self.assertGreaterEqual(ch.check_order(field, costs, moves).target, ud.TILE_REWARD * ch.count_placed(field))
+            self.assertEqual(sv.answer_method, 'Жадная установка фишек' if moves else sv.NO_MOVES_METHOD)
         finally:
             sv.progress = None
 

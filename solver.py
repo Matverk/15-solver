@@ -353,20 +353,27 @@ MAX_WORKERS = 61
 # по очереди, распутывание) кончаются, когда до предела остаётся запас на доделку reserve секунд (_late), и остаток
 # решения собирается линиями; переоптимизация кончается за долю POLISH_STOP_SHARE запаса до самого предела.
 # Так каждый начатый способ решения даёт ответ к сроку. Способ, не начатый, когда до предела меньше TASK_START_SHARE
-# запасов, не начинается (даёт None), а процесс, всё же не успевший к пределу, останавливается (_run)
+# запасов, не начинается (даёт None). Первые способы (по одному на процесс, без процессов - один) начинаются, пока
+# до предела больше FIRST_START_SHARE запасов: при коротком пределе поискам остаётся немного времени, но без них
+# ответ - одна сборка или жадная установка. Процесс, всё же не успевший к пределу, останавливается (_run)
 deadline = None
 # запас на доделку, с: solve ставит его по тому, сколько шли сборка и жадная установка всего поля (_solve_general), -
-# RESERVE_BASE + RESERVE_FACTOR * это время. Доделка - сборка остатка и переоптимизация одного-трёх решений
-# в процессах, которые идут одновременно (на 50 x 50 сборка всего поля - 13 с, переоптимизация - 6 с,
-# _solve_general - 20 с)
+# RESERVE_BASE + RESERVE_FACTOR * это время (без вариантов сборки малого поля, кроме первого: доделка их не повторяет).
+# Доделка - сборка остатка и переоптимизация одного-трёх решений в процессах, которые идут одновременно (на 50 x 50
+# сборка всего поля - 13 с, переоптимизация - 6 с, _solve_general - 20 с)
 reserve = 0.0
 RESERVE_BASE = 1.0
 RESERVE_FACTOR = 3.0
 POLISH_STOP_SHARE = 0.1
 TASK_START_SHARE = 2.0
+FIRST_START_SHARE = 1.25
 # True - предел времени оборвал хотя бы один поиск или способ решения
 interrupted = False
-WORKER_MEMORY = 2 * 1024**3     # запас памяти для одного процесса
+# какой способ решения дал ответ solve (его выводит main.py): вариант сборки или жадной установки (_solve_general),
+# точный поиск или способ из плана (_method_name)
+answer_method = None
+NO_MOVES_METHOD = 'Без ходов: ни один способ не дал F больше, чем у поля без ходов'
+WORKER_MEMORY = 2.2 * 1024**3
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
 COST_SCALE = 10**6
@@ -1256,8 +1263,8 @@ def _score(field, costs, moves):
 
 def solve(field, costs, rounds=True):
     """Возвращает ORDER - список [фишка, направление] с как можно большей целевой функцией.
-    rounds=False - без поисков по очереди со сборкой линий (solve_rounds)"""
-    global reserve
+    rounds=False - без поисков по очереди со сборкой линий (solve_rounds). Какой способ дал ответ - в answer_method"""
+    global reserve, answer_method
     rows, cols = field.shape
     if rows == 1 or cols == 1:  # поле-линейка: порядок фишек не меняется, выбираем только место свободной клетки
         variants = []
@@ -1265,10 +1272,13 @@ def solve(field, costs, rounds=True):
             board = Board(field, costs)
             board.route_blank(end)
             variants.append(best_prefix(field, costs, board.moves))
-        return max(variants, key=lambda m: ch.check_order(field, costs, m).target)
+        best = max(variants, key=lambda m: ch.check_order(field, costs, m).target)
+        answer_method = 'Поле в одну линию: свободная клетка - в выгодный конец' if best else NO_MOVES_METHOD
+        return best
     if field.size <= EXACT_MAX_CELLS:   # Дейкстра по всем расположениям: максимум F
         board = Board(field, costs)
         board.solve_final_block(0, 0)
+        answer_method = 'Перебор всех расположений (оптимум)'
         return board.moves
     _window_results.clear()
     solvable = ch.is_solvable(field)
@@ -1280,22 +1290,23 @@ def solve(field, costs, rounds=True):
     if exact_search_fits(rows, cols):
         # точный поиск лучшего решения с P = most (у решаемого поля и с P = most - 1) дешевле быстрого решения.
         # Если он закончен и по расстояниям фишек видно, что с меньшим P лучше не выйти, ответ - оптимум
-        quick = _quick_solve(field, costs)
+        quick, quick_method = _quick_solve(field, costs), 'Быстрое решение малого поля'
         _report('Точный поиск', True)
         moves, done = exact_search(field, costs, ud.TILE_REWARD * most - score(quick))
         if moves is not None:
             moves = best_prefix(field, costs, moves)
             if score(moves) > score(quick):
-                quick = moves
+                quick, quick_method = moves, 'Точный поиск'
         if done and ud.TILE_REWARD * most - score(quick) <= fewer_tiles_bound(field, costs, most, 2 if solvable else 1):
+            answer_method = f'{quick_method} (точный поиск доказал: это оптимум)'
             return quick
     else:
-        quick = []
+        quick, quick_method = [], None
     begun = time.monotonic()
-    best = _solve_general(field, costs)
-    spent = time.monotonic() - begun
+    best, method, portfolio = _solve_general(field, costs, details=True)
+    spent = time.monotonic() - begun - portfolio     # для запаса на доделку
     if score(quick) > score(best):
-        best = quick
+        best, method = quick, quick_method
     full = ch.check_order(field, costs, best).placed >= most - 1     # полная сборка окупается
     # сборка не окупилась, но с поисками по очереди может окупиться (ROUNDS_EDGE_RUNS)
     edge = rounds and not full and field.size >= ROUNDS_EDGE_MIN_CELLS and _edge_rounds_pay(field, costs, score(best))
@@ -1318,11 +1329,12 @@ def solve(field, costs, rounds=True):
         if pool is not None:
             pool.shutdown(cancel_futures=True)
     top = _score(field, costs, best)
-    for moves in found:     # из ответов лучший (при равной F - раньше найденный)
+    for moves, name in found:   # из ответов лучший (при равной F - раньше найденный)
         if moves is not None:
             value = _score(field, costs, moves)
             if value > top:
-                best, top = moves, value
+                best, top, method = moves, value, name
+    answer_method = method if best else NO_MOVES_METHOD
     return best
 
 
@@ -1401,7 +1413,29 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     if not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
     found = _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool)
-    return [moves for variant in found if variant is not None for moves in variant]
+    return [(moves, _method_name(*step, index)) for step, variant in zip(plan, found) if variant is not None
+            for index, moves in enumerate(variant)]
+
+
+def _method_name(title, kind, param, index=0):
+    """Название способа решения из плана (_solve_candidates) для вывода. У поисков по очереди - ширина луча,
+    разнообразие или область, с которой начинаются поиски, возврат свободной клетки и окна на поздней стадии
+    (index - номер решения варианта, _big_variant), у жадной установки - номер порядка"""
+    if kind == 'rounds':
+        k, start, sweeps, center, spread = param
+        parts = ['обычный луч' if k == 1 else f'луч в {k} {"раза" if k in (2, 3, 4) else "раз"} шире']
+        if spread:
+            parts.append(f'разнообразие {spread}')
+        else:
+            parts.append(f'с области до {start} клеток')
+            if sweeps:
+                parts.append('возврат клетки к ' + ('середине беспорядка' if center else 'первой фишке не на месте'))
+        if index:
+            parts.append(f'окна до {ROUNDS_WINDOWS[index - 1][0]} линий')
+        return f'{title} ({", ".join(parts)})'
+    if kind == 'greedy':
+        return f'{title} (порядок {param})'
+    return title
 
 
 def _edge_rounds_pay(field, costs, best):
@@ -1529,10 +1563,12 @@ def _candidates(field, costs, kind, param):
     return done
 
 
-def _solve_general(field, costs):
+def _solve_general(field, costs, details=False):
     """Решение поля не меньше 2 x 2 и больше EXACT_MAX_CELLS клеток: варианты сборки и жадной установки.
     Им решается и всё поле (solve), и то, что осталось после распутывания и лучевых поисков (_begin, _far_beams):
-    там field - расположение после их ходов, и F ответа (100 * P - стоимость) их ходов не учитывает"""
+    там field - расположение после их ходов, и F ответа (100 * P - стоимость) их ходов не учитывает.
+    details - вернуть ещё название варианта, давшего решение (для answer_method), и сколько секунд шли варианты
+    сборки, кроме первого (для запаса на доделку reserve)"""
     # варианты: полная сборка (лучший префикс), жадная установка выгодных фишек,
     # и жадная установка после лучшего префикса полной сборки. Жадная установка - либо сразу без учёта
     # подвода свободной клетки, либо сначала с учётом, потом без (дальние группы фишек - в конце).
@@ -1544,12 +1580,14 @@ def _solve_general(field, costs):
         count = 0
         _report(f'Полная сборка пропущена (стоит от {lower:_}, даёт {gain:_})'.replace('_', ' '), True)
     built = []  # (F, номер варианта, лучший префикс переоптимизированной сборки)
+    ready = []  # когда готов каждый вариант (time.monotonic())
     for away, col_first in CONSTRUCT_VARIANTS[:count]:
         _report('Сборка поля по линиям' + (f' (вариант {len(built)+1} из {count})' if count > 1 else ''), True)
         moves = construct(field, costs, True, away, col_first)
         _report('Переоптимизация ходов сборки', True)
         moves = best_prefix(field, costs, polish(field, costs, moves))
         built.append((ch.check_order(field, costs, moves).target, len(built), moves))
+        ready.append(time.monotonic())
     ranked = sorted(built, key=lambda v: (-v[0], v[1]))
     prefix = ranked[0][2] if ranked else []
     result = ch.check_order(field, costs, prefix)
@@ -1558,7 +1596,7 @@ def _solve_general(field, costs):
         starts.append([])
     if prefix and result.placed < field.size - 1:
         starts.append(prefix)
-    variants = [prefix]
+    variants = [(prefix, 'Сборка по линиям')]   # (ходы, название)
     for start in starts:
         for passes in ((True, False), (False,)):
             _report(f'Жадная установка фишек (вариант {len(variants)} из {2*len(starts)})', True)
@@ -1566,8 +1604,9 @@ def _solve_general(field, costs):
             board.apply_moves(start)
             for pay_travel in passes:
                 board.place_cheap_tiles(pay_travel)
-            variants.append(best_prefix(field, costs, board.moves))
-    best = max(variants, key=lambda m: ch.check_order(field, costs, m).target)
+            title = 'Сборка по линиям, остаток - жадной установкой фишек' if start else 'Жадная установка фишек'
+            variants.append((best_prefix(field, costs, board.moves), title))
+    best, name = max(variants, key=lambda v: ch.check_order(field, costs, v[0]).target)
     if best is not prefix:  # префиксы сборки уже переоптимизированы
         _report('Переоптимизация ходов', True)
         candidates = [polish(field, costs, best)]
@@ -1584,7 +1623,8 @@ def _solve_general(field, costs):
         for conflicts in (True, False) if len(m) <= DEEP_POLISH_HEAVY_MOVES else (True,):
             _report('Глубокая переоптимизация ходов', True)
             finals.append(best_prefix(field, costs, deep_polish(field, costs, m, conflicts)))
-    return max(finals, key=lambda m: ch.check_order(field, costs, m).target)
+    answer = max(finals, key=lambda m: ch.check_order(field, costs, m).target)
+    return (answer, name, ready[-1] - ready[0] if ready else 0.0) if details else answer
 
 
 def solve_middle(field, costs, stop_cells):
@@ -1765,14 +1805,13 @@ def _big_variant(kind, field, costs, param):
     по линиям, область до param клеток - отдельным полем (solve_middle); 'rounds' - поиски по очереди
     со сборкой линий, param = (во сколько раз луч шире обычного, с области скольких клеток начинать поиски,
     сколько раз возвращать свободную клетку, возвращать ли её к центру беспорядка, разнообразие лучей spread)
-    (solve_rounds), и решения с окнами на поздней стадии (ROUNDS_WINDOWS), если были"""
+    (solve_rounds), и решения с окнами на поздней стадии по одному на пару из ROUNDS_WINDOWS (None - не было)"""
     if kind == 'middle':
         found = [solve_middle(field, costs, param)]
     else:
         scale, start, sweeps, center, spread = param
-        found = [m for m in solve_rounds(field, costs, start, scale, sweeps, ROUNDS_WINDOWS, center, spread)
-                 if m is not None]
-    return [polish(field, costs, moves) for moves in found]
+        found = solve_rounds(field, costs, start, scale, sweeps, ROUNDS_WINDOWS, center, spread)
+    return [None if moves is None else polish(field, costs, moves) for moves in found]
 
 
 def _quiet():
@@ -1827,25 +1866,26 @@ def _run(field, costs, tasks, pool=None):
     одновременно в процессах pool или, если pool нет, по очереди в этом процессе. Задачи в конце списка начинаются
     первыми: там самые долгие и выгодные (без предела времени в процессах в конце не ждать одной долгой,
     с пределом - к сроку готово самое выгодное). С пределом времени (deadline) задача, не начатая, когда до него
-    меньше TASK_START_SHARE запасов на доделку (reserve), даёт None, а начатые кончают поиски к сроку (_late)
-    и дают ответ; процессы, всё же не успевшие к пределу, останавливаются (_stop), и их задачи тоже дают None"""
+    меньше TASK_START_SHARE запасов на доделку (reserve), даёт None (первые задачи, по одной на процесс, -
+    когда меньше FIRST_START_SHARE запасов), а начатые кончают поиски к сроку (_late) и дают ответ; процессы,
+    всё же не успевшие к пределу, останавливаются (_stop), и их задачи тоже дают None"""
     global interrupted
     results = [None] * len(tasks)
     if pool is None:
         for k in range(len(tasks) - 1, -1, -1):
-            if _late(TASK_START_SHARE):
+            if _late(FIRST_START_SHARE if k == len(tasks) - 1 else TASK_START_SHARE):
                 break
             title, func, args = tasks[k]
             _report(title, True)
             results[k] = func(field, costs, *args)
         return results
-    if _late(TASK_START_SHARE):
+    if _late(FIRST_START_SHARE):
         return results
     # предел передаётся по часам time.time(): у процессов они общие, а отсчёт time.monotonic() может быть у каждого
-    # свой
+    # свой. Первые workers задач (по одной на процесс) начинаются сразу
     until = None if deadline is None else time.time() + _time_left()
-    futures = {pool.submit(_task, until, reserve, tasks[k][1], field, costs, *tasks[k][2]): k
-               for k in range(len(tasks) - 1, -1, -1)}
+    futures = {pool.submit(_task, until, reserve, FIRST_START_SHARE if len(tasks) - k <= workers else TASK_START_SHARE,
+                           tasks[k][1], field, costs, *tasks[k][2]): k for k in range(len(tasks) - 1, -1, -1)}
     _report(f'Способы решения одновременно ({len(futures)})', True)
     done = 0
     try:
@@ -1861,13 +1901,14 @@ def _run(field, costs, tasks, pool=None):
     return results
 
 
-def _task(until, share, func, field, costs, *args):
-    """Задача _run в процессе: предел времени until (по time.time(); None - без предела) и запас на доделку share.
-    Возвращает её результат и то, оборвал ли её предел времени (не начатая к сроку даёт None)"""
+def _task(until, share, start, func, field, costs, *args):
+    """Задача _run в процессе: предел времени until (по time.time(); None - без предела) и запас на доделку share;
+    задача не начинается, если до предела меньше start запасов. Возвращает её результат и то, оборвал ли её предел
+    времени (не начатая к сроку даёт None)"""
     global deadline, reserve, interrupted
     deadline = None if until is None else time.monotonic() + (until - time.time())
     reserve, interrupted = share, False
-    if _late(TASK_START_SHARE):
+    if _late(start):
         return None, True
     return func(field, costs, *args), interrupted
 
