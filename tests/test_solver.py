@@ -675,18 +675,29 @@ class TestBigVariants(unittest.TestCase):
             self.assertEqual(ch.check_order(field, costs, moves).placed, most)
 
     def test_deadline(self):
-        """Предел времени: по очереди задачи после срока не начинаются, а в процессах не законченные к сроку
-        прерываются (готовая задача есть в ответе, долгая - None, процессы остановлены); solve после срока
-        даёт ответ _solve_general"""
+        """Предел времени: по очереди задачи после срока не начинаются (первой идёт последняя задача списка),
+        а в процессах не законченные к сроку прерываются (готовая задача есть в ответе, долгая - None, процессы
+        остановлены); solve после срока даёт ответ _solve_general"""
         rng = random.Random(5)
         field, costs = random_field(rng, 5, 5), np.array([1, 1, 1, 1])
         calls = []
+
+        def call(f, c, x):
+            calls.append(x)
+            time.sleep(x)
+            return x
+
         try:
             sv.deadline = time.monotonic() - 1
-            found = sv._run(field, costs, [('Задача', lambda f, c, x: calls.append(x), (1,))])
+            found = sv._run(field, costs, [('Задача', call, (1,))])
             self.assertEqual((found, calls, sv.interrupted), ([None], [], True))
             self.assertEqual(sv.solve(field, costs), sv._solve_general(field, costs))
             sv.interrupted = False
+            # задачи начинаются, пока до срока больше двух запасов (4 с): последняя идёт 2 с, и первая уже не начата
+            sv.deadline, sv.reserve = time.monotonic() + 5, 2.0
+            found = sv._run(field, costs, [('Первая', call, (0,)), ('Последняя', call, (2,))])
+            self.assertEqual((found, calls, sv.interrupted), ([None, 2], [2], True))
+            sv.interrupted, sv.reserve = False, 0.0
             sv.deadline = time.monotonic() + 10
             start = time.monotonic()
             with sv._pool(2) as pool:
@@ -695,7 +706,7 @@ class TestBigVariants(unittest.TestCase):
             self.assertLess(time.monotonic() - start, 60)
             self.assertEqual(multiprocessing.active_children(), [])
         finally:
-            sv.deadline, sv.interrupted = None, False
+            sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
 
     def test_worker_count(self):
         """Процессов хотя бы один и не больше, чем ядер; если доступной памяти мало - по WORKER_MEMORY на процесс"""
