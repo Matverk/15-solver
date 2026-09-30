@@ -59,9 +59,9 @@
    на поздней стадии беспорядок у края области решается отдельным полем - окном до 5 или до 15 линий
    (_edge_window); большие окна решаются и сами поисками по очереди. Меньшее поле с длинной стороной от 16
    (и короткой от 4) решается и поисками по очереди со всего поля (с лучом обычным, в 3 и 6 раз шире,
-   с возвратом), если полная сборка окупается. Поле от 50 x 50, где жадная установка лучше сборки, решается
-   ещё и поисками по очереди с лучом в 6 и 12 раз шире с возвратом, если по F сборки всего поля видно, что они
-   могут обогнать ответ (58 x 58 и 59 x 59: на 33% и 23% больше F).
+   с возвратом, и с разнообразием лучей), если полная сборка окупается. Поле от 50 x 50, где жадная
+   установка лучше сборки, решается ещё и поисками по очереди с лучом в 6 и 12 раз шире с возвратом, если
+   по F сборки всего поля видно, что они могут обогнать ответ (58 x 58 и 59 x 59: на 33% и 23% больше F).
    Поле от 225 клеток решается ещё и поисками по очереди с разнообразием лучей со всего поля (луч идёт
    в разных местах поля сразу и не застревает у угла): если полная сборка окупается, а если нет - то когда
    по сумме расстояний фишек до мест видно, что с ними окупится (до 65 x 65 - 68 x 68).
@@ -191,6 +191,9 @@ BEAM_STALL = 40
 # застревают через сотни ходов, а таблица на удвоенную сумму расстояний (область 35 x 35 - 30 тыс. ходов)
 # занимала до 8 ГБ, и первая запись в каждую её страницу памяти стоила больше самого поиска
 BEAM_SEEN_LEVELS = 5000
+# на поле до BEAM_TABLE_CELLS клеток расстояния фишек до мест и вклады в хеш берутся из таблиц n x n, на большем -
+# считаются (таблицы заняли бы на 60 x 60 по 100 МБ)
+BEAM_TABLE_CELLS = 1024
 # разнообразие луча (beam(..., spread)): в одной зоне BEAM_ZONE x BEAM_ZONE клеток свободная клетка - не больше
 # чем у ширины луча / spread расположений уровня
 BEAM_ZONE = 3
@@ -294,6 +297,10 @@ ROUNDS_WIDEST_MIN_CELLS = 900
 ROUNDS_MID_MIN_LENGTH = 16
 ROUNDS_MID_MIN_SIDE = 4
 ROUNDS_MID_SCALES = (1, 3, 6)
+# и поисками по очереди с разнообразием лучей (ROUNDS_SPREAD_RUNS) - (во сколько раз шире луч, spread): на таком
+# поле зон BEAM_ZONE x BEAM_ZONE мало (7 x 30 - 30), и при spread 64 луч сужается втрое, а при 16 - нет.
+# 7 x 30 +1 822 F (+13,5%), 8 x 25 +182; на 6 x 20, 5 x 25 хуже других способов
+ROUNDS_MID_SPREAD_RUNS = ((3, 16),)
 # поле от ROUNDS_EDGE_MIN_CELLS клеток, где жадная установка лучше сборки (full - нет; на больших случайных полях
 # сборка бросается по прогнозу), решается ещё и поисками по очереди с возвратом к середине беспорядка
 # (ROUNDS_EDGE_RUNS - (во сколько раз шире луч, с области скольких клеток)), если они могут обогнать лучший ответ:
@@ -334,7 +341,7 @@ ROUNDS_SPREAD_MAX_CELLS = 70 * 70
 # workers > 1, на поле от PARALLEL_MIN_CELLS клеток они решаются одновременно в отдельных процессах
 # (не больше workers), ответ тот же, что по очереди. main.py ставит worker_count(): по числу ядер процессора,
 # но не больше, чем помещается в доступную память по WORKER_MEMORY байт на процесс (поискам по очереди на больших
-# полях нужно до 2 ГБ, с лучом в 12 раз шире - до 3,5 ГБ, запас на него - за счёт остальных); по умолчанию
+# полях нужно до 2 ГБ, с лучом в 12 раз шире и с разнообразием лучей - до 3-3,5 ГБ); по умолчанию
 # (при вызове решателя из других программ) - по очереди в этом процессе
 workers = 1
 PARALLEL_MIN_CELLS = 10
@@ -357,7 +364,7 @@ POLISH_STOP_SHARE = 0.1
 TASK_START_SHARE = 2.0
 # True - предел времени оборвал хотя бы один поиск или способ решения
 interrupted = False
-WORKER_MEMORY = 5 * 1024**3 // 2
+WORKER_MEMORY = 3 * 1024**3
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
 COST_SCALE = 10**6
@@ -1352,6 +1359,8 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     elif rounds and full and min(field.shape) >= ROUNDS_MID_MIN_SIDE and max(field.shape) >= ROUNDS_MID_MIN_LENGTH:
         plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds', (k, field.size, ROUNDS_SWEEPS, False, 0))
                  for k in ROUNDS_MID_SCALES]
+        plan += [('Поиски по очереди с разнообразием лучей', 'rounds', (k, field.size, ROUNDS_SWEEPS, True, s))
+                 for k, s in ROUNDS_MID_SPREAD_RUNS]
     elif rounds and edge:
         plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds',
                   (k, min(start, field.size), ROUNDS_SWEEPS, True, 0)) for k, start in ROUNDS_EDGE_RUNS]
@@ -2132,6 +2141,7 @@ class _CodeSet:
     LOAD = 0.6
     CLEAR_ALL = 16      # записей больше 1/16 таблицы - после поиска обнуляется вся таблица, иначе - только они
     REHASH_CHUNK = 1 << 22
+    MAX_BITS = 28       # таблица не больше 2 ГБ (add)
     spare = None        # обнулённая таблица прошлого поиска
 
     def __init__(self, expected):
@@ -2182,17 +2192,30 @@ class _CodeSet:
         """Добавление разных хешей, которых в множестве нет; если места мало - таблица вдвое больше.
         Прежние хеши переносятся в неё частями по REHASH_CHUNK: у _put на каждый хеш - несколько временных
         чисел, и перенос 80 млн хешей сразу занимал ещё 4-5 ГБ (поиск по очереди с лучом в 12 раз шире
-        на области 35 x 35 - до 7 ГБ на процесс)"""
+        на области 35 x 35 - до 7 ГБ на процесс). Больше 2^MAX_BITS мест таблица не растёт: она очищается,
+        и поиск забывает давние расположения (к ним он почти не возвращается - оценка у них хуже нынешних).
+        Так бывает только у долгих лучей с разнообразием на полях от 50 x 50 (160 млн расположений)"""
         if self.count + len(codes) > len(self.table) * self.LOAD:
-            old = self.table[self.table != 0]
-            while (1 << self.bits) * self.LOAD < self.count + len(codes):
-                self.bits += 1
-            self.table = None
-            self.table = np.zeros(1 << self.bits, np.uint64)
-            self.written, self.marks = [], 0
-            for i in range(0, len(old), self.REHASH_CHUNK):
-                self._put(old[i:i + self.REHASH_CHUNK])
-            old = None
+            bits = self.bits
+            while (1 << bits) * self.LOAD < self.count + len(codes):
+                bits += 1
+            if bits > self.MAX_BITS:
+                if self.bits < self.MAX_BITS:
+                    self.table = None
+                    self.table = np.zeros(1 << self.MAX_BITS, np.uint64)
+                    self.bits = self.MAX_BITS
+                else:
+                    self.table.fill(0)
+                self.count, self.written, self.marks = 0, [], 0
+            else:
+                old = self.table[self.table != 0]
+                self.bits = bits
+                self.table = None
+                self.table = np.zeros(1 << self.bits, np.uint64)
+                self.written, self.marks = [], 0
+                for i in range(0, len(old), self.REHASH_CHUNK):
+                    self._put(old[i:i + self.REHASH_CHUNK])
+                old = None
         self._put(self._mix(codes))
         self.count += len(codes)
 
@@ -2409,13 +2432,30 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     home_r = np.array([row_of[q] for q in home] + [-1], np.int64)     # у свободной клетки -1
     home_c = np.array([col_of[q] for q in home] + [-1], np.int64)
     cell_r, cell_c = np.array(row_of, np.int64), np.array(col_of, np.int64)
-    # dist[k, q] - взвешенное расстояние фишки номер k из клетки q до места (у свободной клетки 0)
-    dr = home_r[:n-1, None] - cell_r[None, :]
-    dc = home_c[:n-1, None] - cell_c[None, :]
-    dist = np.zeros((n, n), np.int64)
-    dist[:n-1] = np.where(dr > 0, dr * c_down, -dr * c_up) + np.where(dc > 0, dc * c_right, -dc * c_left)
-    if far:
-        dist += np.rint(far * unit * (dist / unit) ** 2).astype(np.int64)
+
+    def dist(K, Q):
+        """Взвешенное расстояние фишек номер K (не свободной клетки) из клеток Q до мест"""
+        dr, dc = home_r[K] - cell_r[Q], home_c[K] - cell_c[Q]
+        d = np.where(dr > 0, dr * c_down, -dr * c_up) + np.where(dc > 0, dc * c_right, -dc * c_left)
+        if far:
+            d += np.rint(far * unit * (d / unit) ** 2).astype(np.int64)
+        return d
+
+    def zob(Q, T):
+        """Вклад «номер T в клетке Q» в хеш (умножения по модулю 2^64)"""
+        return ((Q.astype(np.uint64) * np.uint64(n) + T.astype(np.uint64)) * np.uint64(0x9E3779B97F4A7C15)
+                + np.uint64(0x632BE59BD9B4E019)) * np.uint64(0xBF58476D1CE4E5B9)
+
+    if n <= BEAM_TABLE_CELLS:   # по таблицам n x n быстрее, но на большом поле они огромны (60 x 60 - по 100 МБ)
+        dist_tab = np.zeros((n, n), np.int64)
+        dist_tab[:n-1] = dist(np.arange(n-1)[:, None], np.arange(n)[None, :])
+        zob_tab = zob(np.arange(n)[:, None], np.arange(n)[None, :])
+
+        def dist(K, Q):
+            return dist_tab[K, Q]
+
+        def zob(Q, T):
+            return zob_tab[Q, T]
     # ход свободной клетки z в соседнюю клетку z + offs[d] (фишка оттуда едет в z за step[d]);
     # закреплённые клетки не трогаются
     offs = np.array((-cols, cols, -1, 1), np.int64)
@@ -2424,10 +2464,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     for d in range(4):
         ok = valid[:, d]
         valid[ok, d] = ~locked[np.arange(n)[ok] + offs[d]]
-    # вклад «номер t в клетке q» в хеш (умножения по модулю 2^64)
-    zob = ((np.arange(n * n, dtype=np.uint64) * np.uint64(0x9E3779B97F4A7C15) + np.uint64(0x632BE59BD9B4E019))
-           * np.uint64(0xBF58476D1CE4E5B9)).reshape(n, n)
-    zob_blank = zob[:, blank].copy()
+    zob_blank = zob(np.arange(n), np.full(n, blank))
     # ключ своей координаты фишки в линии (_line_keys): row_key[r, k] - по столбцу места фишки k, если оно
     # в строке r, иначе ключ не своей фишки; у свободной клетки (k = blank) - тоже
     own_c = np.where(home_r[None, :] == np.arange(rows)[:, None], home_c[None, :], cols)
@@ -2442,8 +2479,10 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     # откуда пришла свободная клетка BACK, сколько фишек выйдут из каждой строки LR и каждого столбца LC
     LR = _out_of_line(row_key[np.arange(rows)[:, None], start[row_idx]].T, row_tab)[None, :].astype(np.int8)
     LC = _out_of_line(col_key[np.arange(cols)[:, None], start[col_idx]].T, col_tab)[None, :].astype(np.int8)
-    h0 = int(dist[start, np.arange(n)].sum()) + v_pen * int(LR.sum()) + h_pen * int(LC.sum())
     tiles = start != blank
+    d0 = np.zeros(n, np.int64)     # расстояния фишек до мест (у свободной клетки 0)
+    d0[tiles] = dist(start[tiles], np.arange(n)[tiles])
+    h0 = int(d0.sum()) + v_pen * int(LR.sum()) + h_pen * int(LC.sum())
     md = int((np.abs(home_r[start] - cell_r) + np.abs(home_c[start] - cell_c))[tiles].sum())   # без цен
     width = max(1, min(max_width, states // (2*md + 10)))
     # расположения уровня - в строках row таблицы S на ширину луча: первый выбранный потомок расположения
@@ -2459,15 +2498,14 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     G = np.array([0], np.int64)
     if pull:
         # сумма строк SY и столбцов SX клеток фишек не на местах, их число M
-        away = (dist > 0).astype(np.int64)
-        w0 = away[start, np.arange(n)]
+        w0 = (d0 > 0).astype(np.int64)
         SX, SY, M = (np.array([int((w0 * v).sum())], np.int64) for v in (cell_c, cell_r, np.ones(n, np.int64)))
-    C = np.array([np.bitwise_xor.reduce(zob[np.arange(n), start])], np.uint64)
+    zs = zob(np.arange(n), start)
+    C = np.array([np.bitwise_xor.reduce(zs)], np.uint64)
     # хеши линий: RK[., r] - по своим фишкам строки r (фишка k в клетке q даёт zob[q, k]), CK - столбцов.
     # Число выходящих из линии фишек зависит только от её своих фишек, и одни и те же линии встречаются снова
     # и снова (на 20 x 20 из 40 млн линий новых 0,65%): оно запоминается по хешу линии (memo)
     RK, CK = np.zeros((width, rows), np.uint64), np.zeros((width, cols), np.uint64)
-    zs = zob[np.arange(n), start]
     a = home_r[start] == cell_r
     np.bitwise_xor.at(RK[0], cell_r[a], zs[a])
     a = home_c[start] == cell_c
@@ -2509,10 +2547,11 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         Jd, Zd = J[P, D], Z[P]
         RP = row[P]
         K = S[RP, Jd].astype(np.int64)
-        zJ, zZ = zob[Jd, K], zob[Zd, K]     # фишка K в клетке J (до хода) и в клетке Z (после)
+        zJ, zZ = zob(Jd, K), zob(Zd, K)     # фишка K в клетке J (до хода) и в клетке Z (после)
         NC = C[P] ^ zJ ^ zZ ^ zob_blank[Zd] ^ zob_blank[Jd]
         NG = G[P] + step[D]
-        NH = H[P] - dist[K, Jd] + dist[K, Zd]
+        dJ, dZ = dist(K, Jd), dist(K, Zd)
+        NH = H[P] - dJ + dZ
         # порядок фишек меняется только в линии места фишки K, если K входит в неё или выходит
         zr, zc = cell_r[Zd], cell_c[Zd]
         vert = D < 2
@@ -2534,7 +2573,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
             NH[A] += h_pen * (conf[A] - LC[RP[A], ca])
         rank = NH + NG if even else NH
         if pull:
-            wb, wa = away[K, Jd], away[K, Zd]
+            wb, wa = (dJ > 0).astype(np.int64), (dZ > 0).astype(np.int64)
             NSX = SX[P] + wa * cell_c[Zd] - wb * cell_c[Jd]
             NSY = SY[P] + wa * cell_r[Zd] - wb * cell_r[Jd]
             NM = M[P] + wa - wb

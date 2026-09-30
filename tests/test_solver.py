@@ -459,6 +459,24 @@ class TestBeam(unittest.TestCase):
             seen.release()
             self.assertFalse(sv._CodeSet.spare.any())
 
+    def test_code_set_limit(self):
+        """Больше 2^MAX_BITS мест таблица множества не растёт: когда хеши не помещаются, она очищается
+        (прежних хешей в множестве нет, новые есть)"""
+        rng = np.random.default_rng(8)
+        codes = np.unique(rng.integers(1, 2**63, 200_000, dtype=np.int64).astype(np.uint64))
+        with mock.patch.object(sv._CodeSet, 'MAX_BITS', 17), mock.patch.object(sv._CodeSet, 'spare', None):
+            seen = sv._CodeSet(1000)
+            first, second = codes[:70_000], codes[70_000:120_000]
+            seen.add(first)
+            self.assertEqual(len(seen.table), 2**17)
+            self.assertTrue(seen.contains(first).all())
+            seen.add(second)    # 120 000 хешей не помещаются в 0,6 * 2^17
+            self.assertEqual((len(seen.table), seen.count), (2**17, len(second)))
+            self.assertFalse(seen.contains(first).any())
+            self.assertTrue(seen.contains(second).all())
+            seen.release()
+            self.assertFalse(sv._CodeSet.spare.any())
+
 
 class TestMiddle(unittest.TestCase):
     def test_middle(self):
@@ -570,10 +588,10 @@ class TestBigVariants(unittest.TestCase):
         лучевые поиски (широкий, очень широкий, «сначала дальние фишки» и они же очень широким лучом), иначе - только
         обычный и жадная установка в других порядках; на поле 30 x 30 первым начинается вариант поисков по очереди
         с лучом в 12 раз шире со всего поля; на полях 5 x 25 и 14 x 16 (длинная сторона от 16) поиски по очереди
-        со всего поля идут с лучом обычным, в 3 и 6 раз шире, а на 10 x 10, 4 x 15 и 3 x 40 - нет; на поле 50 x 50,
-        где полная сборка не окупилась, поиски по очереди ROUNDS_EDGE_RUNS идут, только если они могут обогнать
-        ответ (edge); поиски по очереди с разнообразием лучей (spread) - в конце плана перед жадными установками
-        (в процессах первыми начинаются жадные установки, за ними - они)"""
+        со всего поля идут с лучом обычным, в 3 и 6 раз шире и с разнообразием лучей, а на 10 x 10, 4 x 15
+        и 3 x 40 - нет; на поле 50 x 50, где полная сборка не окупилась, поиски по очереди ROUNDS_EDGE_RUNS идут,
+        только если они могут обогнать ответ (edge); поиски по очереди с разнообразием лучей (spread) - в конце
+        плана перед жадными установками (в процессах первыми начинаются жадные установки, за ними - они)"""
         rng = random.Random(8)
         small = next(f for f in (random_field(rng, 2, 9) for _ in range(20)) if ch.is_solvable(f))
         costs = np.array([1, 1, 1, 1])
@@ -601,7 +619,8 @@ class TestBigVariants(unittest.TestCase):
         self.assertEqual([kind for kind, _ in plans[1]].count('greedy'), sv.GREEDY_ORDERS)
         self.assertEqual(plans[2][-1], ('rounds', (12, 900, sv.ROUNDS_SWEEPS, True, 0)))
         rounds = [[p for kind, p in plan if kind == 'rounds'] for plan in plans[3:]]
-        mid = [[(k, cells, sv.ROUNDS_SWEEPS, False, 0) for k in sv.ROUNDS_MID_SCALES] for cells in (125, 224)]
+        mid = [[(k, cells, sv.ROUNDS_SWEEPS, False, 0) for k in sv.ROUNDS_MID_SCALES] +
+               [(k, cells, sv.ROUNDS_SWEEPS, True, s) for k, s in sv.ROUNDS_MID_SPREAD_RUNS] for cells in (125, 224)]
         edge = [(k, start, sv.ROUNDS_SWEEPS, True, 0) for k, start in sv.ROUNDS_EDGE_RUNS]
         spread = [(k, 2500, sv.ROUNDS_SWEEPS, True, s) for k, s in sv.ROUNDS_SPREAD_RUNS]
         self.assertEqual(rounds, mid + [[]] * 3 + [edge, [], spread])
