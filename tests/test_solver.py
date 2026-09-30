@@ -743,7 +743,9 @@ class TestBigVariants(unittest.TestCase):
             found = sv._run(field, costs, [('Задача', call, (1,))])
             self.assertEqual((found, calls, sv.interrupted), ([None], [], True))
             moves = sv.solve(field, costs)
-            self.assertEqual((moves, sv.answer_method), sv._solve_general(field, costs, named=True))
+            general, name, portfolio = sv._solve_general(field, costs, details=True)
+            self.assertEqual((moves, sv.answer_method), (general, name))
+            self.assertGreater(portfolio, 0)    # 11 вариантов сборки после первого
             sv.interrupted = False
             # задачи начинаются, пока до срока больше двух запасов (4 с): последняя идёт 2 с, и первая уже не начата
             sv.deadline, sv.reserve = time.monotonic() + 5, 2.0

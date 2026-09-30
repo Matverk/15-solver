@@ -358,9 +358,9 @@ MAX_WORKERS = 61
 # ответ - одна сборка или жадная установка. Процесс, всё же не успевший к пределу, останавливается (_run)
 deadline = None
 # запас на доделку, с: solve ставит его по тому, сколько шли сборка и жадная установка всего поля (_solve_general), -
-# RESERVE_BASE + RESERVE_FACTOR * это время. Доделка - сборка остатка и переоптимизация одного-трёх решений
-# в процессах, которые идут одновременно (на 50 x 50 сборка всего поля - 13 с, переоптимизация - 6 с,
-# _solve_general - 20 с)
+# RESERVE_BASE + RESERVE_FACTOR * это время (без вариантов сборки малого поля, кроме первого: доделка их не повторяет).
+# Доделка - сборка остатка и переоптимизация одного-трёх решений в процессах, которые идут одновременно (на 50 x 50
+# сборка всего поля - 13 с, переоптимизация - 6 с, _solve_general - 20 с)
 reserve = 0.0
 RESERVE_BASE = 1.0
 RESERVE_FACTOR = 3.0
@@ -1303,8 +1303,8 @@ def solve(field, costs, rounds=True):
     else:
         quick, quick_method = [], None
     begun = time.monotonic()
-    best, method = _solve_general(field, costs, named=True)
-    spent = time.monotonic() - begun
+    best, method, portfolio = _solve_general(field, costs, details=True)
+    spent = time.monotonic() - begun - portfolio     # для запаса на доделку
     if score(quick) > score(best):
         best, method = quick, quick_method
     full = ch.check_order(field, costs, best).placed >= most - 1     # полная сборка окупается
@@ -1563,11 +1563,12 @@ def _candidates(field, costs, kind, param):
     return done
 
 
-def _solve_general(field, costs, named=False):
+def _solve_general(field, costs, details=False):
     """Решение поля не меньше 2 x 2 и больше EXACT_MAX_CELLS клеток: варианты сборки и жадной установки.
     Им решается и всё поле (solve), и то, что осталось после распутывания и лучевых поисков (_begin, _far_beams):
     там field - расположение после их ходов, и F ответа (100 * P - стоимость) их ходов не учитывает.
-    named - вернуть ещё и название варианта, давшего решение (для answer_method)"""
+    details - вернуть ещё название варианта, давшего решение (для answer_method), и сколько секунд шли варианты
+    сборки, кроме первого (для запаса на доделку reserve)"""
     # варианты: полная сборка (лучший префикс), жадная установка выгодных фишек,
     # и жадная установка после лучшего префикса полной сборки. Жадная установка - либо сразу без учёта
     # подвода свободной клетки, либо сначала с учётом, потом без (дальние группы фишек - в конце).
@@ -1579,12 +1580,14 @@ def _solve_general(field, costs, named=False):
         count = 0
         _report(f'Полная сборка пропущена (стоит от {lower:_}, даёт {gain:_})'.replace('_', ' '), True)
     built = []  # (F, номер варианта, лучший префикс переоптимизированной сборки)
+    ready = []  # когда готов каждый вариант (time.monotonic())
     for away, col_first in CONSTRUCT_VARIANTS[:count]:
         _report('Сборка поля по линиям' + (f' (вариант {len(built)+1} из {count})' if count > 1 else ''), True)
         moves = construct(field, costs, True, away, col_first)
         _report('Переоптимизация ходов сборки', True)
         moves = best_prefix(field, costs, polish(field, costs, moves))
         built.append((ch.check_order(field, costs, moves).target, len(built), moves))
+        ready.append(time.monotonic())
     ranked = sorted(built, key=lambda v: (-v[0], v[1]))
     prefix = ranked[0][2] if ranked else []
     result = ch.check_order(field, costs, prefix)
@@ -1621,7 +1624,7 @@ def _solve_general(field, costs, named=False):
             _report('Глубокая переоптимизация ходов', True)
             finals.append(best_prefix(field, costs, deep_polish(field, costs, m, conflicts)))
     answer = max(finals, key=lambda m: ch.check_order(field, costs, m).target)
-    return (answer, name) if named else answer
+    return (answer, name, ready[-1] - ready[0] if ready else 0.0) if details else answer
 
 
 def solve_middle(field, costs, stop_cells):
