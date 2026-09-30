@@ -709,12 +709,16 @@ class TestBigVariants(unittest.TestCase):
             sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
 
     def test_worker_count(self):
-        """Процессов хотя бы один и не больше, чем ядер; если доступной памяти мало - по WORKER_MEMORY на процесс"""
-        cores = os.cpu_count() or 1
+        """Процессов хотя бы один и не больше, чем ядер (и MAX_WORKERS); если доступной памяти мало -
+        по WORKER_MEMORY на процесс"""
+        cores = min(os.cpu_count() or 1, sv.MAX_WORKERS)
         self.assertTrue(1 <= sv.worker_count() <= cores)
         for memory, want in ((3 * sv.WORKER_MEMORY + 1, min(3, cores)), (0, 1), (None, cores)):
             with mock.patch.object(sv, '_available_memory', return_value=memory):
                 self.assertEqual(sv.worker_count(), want)
+        with mock.patch.object(os, 'cpu_count', return_value=128), \
+                mock.patch.object(sv, '_available_memory', return_value=None):
+            self.assertEqual(sv.worker_count(), sv.MAX_WORKERS)
         self.assertGreater(sv._available_memory(), 0)
 
 

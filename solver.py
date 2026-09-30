@@ -345,6 +345,8 @@ ROUNDS_SPREAD_MAX_CELLS = 70 * 70
 # (при вызове решателя из других программ) - по очереди в этом процессе
 workers = 1
 PARALLEL_MIN_CELLS = 10
+# больше 61 процесса ProcessPoolExecutor в Windows не запускает (ValueError), а способов решения в плане меньше
+MAX_WORKERS = 61
 # предел времени решения - момент по time.monotonic(), к которому нужен ответ; None - без предела (по умолчанию:
 # тогда ответ не зависит от скорости компьютера). main.py ставит его по константе defines.TIME_LIMIT или ключу -t.
 # Сборку и жадную установку всего поля (_solve_general) solve делает всегда. Долгие поиски (лучевые, поиски
@@ -1759,9 +1761,9 @@ def _pool(n):
 
 
 def worker_count():
-    """Сколько процессов для способов решения: по числу ядер процессора, но не больше, чем помещается в доступную
-    память (WORKER_MEMORY на процесс); если память не узнать - по числу ядер"""
-    count = os.cpu_count() or 1
+    """Сколько процессов для способов решения: по числу ядер процессора (не больше MAX_WORKERS), но не больше,
+    чем помещается в доступную память (WORKER_MEMORY на процесс); если память не узнать - по числу ядер"""
+    count = min(os.cpu_count() or 1, MAX_WORKERS)
     memory = _available_memory()
     return count if memory is None else max(1, min(count, memory // WORKER_MEMORY))
 
