@@ -250,6 +250,8 @@ if __name__ == '__main__':
             if sv.progress is not None:
                 sv.progress.done()
             print(f'{ud.TIME_LOG_KW} Решение - за {time_solve_end-time_solve_start:f} с')
+            if sv.answer_method:
+                print(f'{ud.INFO_LOG_KW} Лучший ответ дал способ: {sv.answer_method}')
             if sv.interrupted:
                 print(f'{ud.WARN_LOG_KW} Предел времени: часть способов решения закончена раньше (остаток - сборкой) '
                       'или не начата, ответ - лучший из них')
