@@ -126,6 +126,19 @@ class TestPolish(unittest.TestCase):
                 saved += before.cost - after.cost
         self.assertGreater(saved, 0)
 
+    def test_score(self):
+        """Быстрый подсчёт F (_score) совпадает с проверкой ORDER: решения сборкой, их начала и пустой ORDER
+        на решаемых и нерешаемых полях, цены с нулями и разные по направлениям"""
+        rng = random.Random(12)
+        for _ in range(60):
+            rows, cols = rng.randint(2, 9), rng.randint(2, 9)
+            field = random_field(rng, rows, cols)
+            costs = np.array([rng.choice([0, 1, 2, 5, 30]) for _ in range(4)])
+            moves = sv.construct(field, costs)
+            for order in (moves, moves[:rng.randint(0, len(moves))], []):
+                with self.subTest(field=field.tolist(), costs=costs.tolist(), moves=len(order)):
+                    self.assertEqual(sv._score(field, costs, order), ch.check_order(field, costs, order).target)
+
     def test_deep_polish(self):
         """Глубокая переоптимизация тоже не меняет конечное поле и не повышает стоимость, а на 4 x 4 заметно
         укорачивает сборку"""

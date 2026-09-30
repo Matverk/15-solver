@@ -1229,6 +1229,31 @@ def best_prefix(field, costs, moves):
     return moves[:best_len]
 
 
+def _score(field, costs, moves):
+    """F = 100 * P - Σ Cd * Nd после ходов moves - как ch.check_order(...).target, но без проверки ходов и массивами
+    numpy: у ответов большого поля сотни тысяч ходов, и выбор лучшего из десятков ответов проверкой каждого
+    (58 x 58 - по 0,2 с) опаздывал к пределу времени на 10 с"""
+    rows, cols = field.shape
+    flat = field.flatten()
+    if len(moves):
+        m = np.asarray(moves, np.int64).reshape(-1, 2)
+        tiles, dirs = m[:, 0], m[:, 1]
+        offset = np.zeros(max(ud.intdir2costidx) + 1, np.int64)     # куда сдвигается фишка
+        offset[[ud.UP_IVAL, ud.DOWN_IVAL, ud.LEFT_IVAL, ud.RIGHT_IVAL]] = -cols, cols, -1, 1
+        cost_of = np.zeros(len(offset), np.int64)
+        for d, i in ud.intdir2costidx.items():
+            cost_of[d] = costs[i]
+        # свободная клетка перед каждым ходом и после последнего: фишка хода k встаёт в клетку blank[k]
+        blank = int(np.flatnonzero(flat == EMPTY)[0]) - np.concatenate(([0], np.cumsum(offset[dirs])))
+        cells, last = np.unique(blank[-2::-1], return_index=True)    # последний ход в каждую клетку
+        flat[cells] = tiles[len(m) - 1 - last]
+        flat[blank[-1]] = EMPTY
+        cost = int(cost_of[dirs].sum())
+    else:
+        cost = 0
+    return ud.TILE_REWARD * int(np.count_nonzero(flat[:-1] == np.arange(1, flat.size))) - cost
+
+
 def solve(field, costs, rounds=True):
     """Возвращает ORDER - список [фишка, направление] с как можно большей целевой функцией.
     rounds=False - без поисков по очереди со сборкой линий (solve_rounds)"""
@@ -1292,9 +1317,12 @@ def solve(field, costs, rounds=True):
         reserve = outer
         if pool is not None:
             pool.shutdown(cancel_futures=True)
+    top = _score(field, costs, best)
     for moves in found:     # из ответов лучший (при равной F - раньше найденный)
-        if moves is not None and score(moves) > score(best):
-            best = moves
+        if moves is not None:
+            value = _score(field, costs, moves)
+            if value > top:
+                best, top = moves, value
     return best
 
 
