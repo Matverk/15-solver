@@ -242,6 +242,7 @@ if __name__ == '__main__':
             if field.size > ud.PROGRESS_MIN_CELLS:
                 sv.progress = ConsoleProgress()
             sv.workers = sv.worker_count()      # способы решения - одновременно на всех ядрах, сколько хватит памяти
+            print(f'{ud.INFO_LOG_KW} Процессов для параллельного решения: {sv.workers}')
             if time_limit:
                 print(f'{ud.INFO_LOG_KW} Предел времени решения: {time_limit:g} с (ключ -t 0 - без предела)')
                 sv.deadline = time_start + time_limit - min(ud.TIME_LIMIT_MARGIN, time_limit / 20)
