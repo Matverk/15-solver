@@ -353,7 +353,9 @@ MAX_WORKERS = 61
 # по очереди, распутывание) кончаются, когда до предела остаётся запас на доделку reserve секунд (_late), и остаток
 # решения собирается линиями; переоптимизация кончается за долю POLISH_STOP_SHARE запаса до самого предела.
 # Так каждый начатый способ решения даёт ответ к сроку. Способ, не начатый, когда до предела меньше TASK_START_SHARE
-# запасов, не начинается (даёт None), а процесс, всё же не успевший к пределу, останавливается (_run)
+# запасов, не начинается (даёт None). Первые способы (по одному на процесс, без процессов - один) начинаются, пока
+# до предела больше FIRST_START_SHARE запасов: при коротком пределе поискам остаётся немного времени, но без них
+# ответ - одна сборка или жадная установка. Процесс, всё же не успевший к пределу, останавливается (_run)
 deadline = None
 # запас на доделку, с: solve ставит его по тому, сколько шли сборка и жадная установка всего поля (_solve_general), -
 # RESERVE_BASE + RESERVE_FACTOR * это время. Доделка - сборка остатка и переоптимизация одного-трёх решений
@@ -364,6 +366,7 @@ RESERVE_BASE = 1.0
 RESERVE_FACTOR = 3.0
 POLISH_STOP_SHARE = 0.1
 TASK_START_SHARE = 2.0
+FIRST_START_SHARE = 1.25
 # True - предел времени оборвал хотя бы один поиск или способ решения
 interrupted = False
 # какой способ решения дал ответ solve (его выводит main.py): вариант сборки или жадной установки (_solve_general),
@@ -1860,25 +1863,26 @@ def _run(field, costs, tasks, pool=None):
     одновременно в процессах pool или, если pool нет, по очереди в этом процессе. Задачи в конце списка начинаются
     первыми: там самые долгие и выгодные (без предела времени в процессах в конце не ждать одной долгой,
     с пределом - к сроку готово самое выгодное). С пределом времени (deadline) задача, не начатая, когда до него
-    меньше TASK_START_SHARE запасов на доделку (reserve), даёт None, а начатые кончают поиски к сроку (_late)
-    и дают ответ; процессы, всё же не успевшие к пределу, останавливаются (_stop), и их задачи тоже дают None"""
+    меньше TASK_START_SHARE запасов на доделку (reserve), даёт None (первые задачи, по одной на процесс, -
+    когда меньше FIRST_START_SHARE запасов), а начатые кончают поиски к сроку (_late) и дают ответ; процессы,
+    всё же не успевшие к пределу, останавливаются (_stop), и их задачи тоже дают None"""
     global interrupted
     results = [None] * len(tasks)
     if pool is None:
         for k in range(len(tasks) - 1, -1, -1):
-            if _late(TASK_START_SHARE):
+            if _late(FIRST_START_SHARE if k == len(tasks) - 1 else TASK_START_SHARE):
                 break
             title, func, args = tasks[k]
             _report(title, True)
             results[k] = func(field, costs, *args)
         return results
-    if _late(TASK_START_SHARE):
+    if _late(FIRST_START_SHARE):
         return results
     # предел передаётся по часам time.time(): у процессов они общие, а отсчёт time.monotonic() может быть у каждого
-    # свой
+    # свой. Первые workers задач (по одной на процесс) начинаются сразу
     until = None if deadline is None else time.time() + _time_left()
-    futures = {pool.submit(_task, until, reserve, tasks[k][1], field, costs, *tasks[k][2]): k
-               for k in range(len(tasks) - 1, -1, -1)}
+    futures = {pool.submit(_task, until, reserve, FIRST_START_SHARE if len(tasks) - k <= workers else TASK_START_SHARE,
+                           tasks[k][1], field, costs, *tasks[k][2]): k for k in range(len(tasks) - 1, -1, -1)}
     _report(f'Способы решения одновременно ({len(futures)})', True)
     done = 0
     try:
@@ -1894,13 +1898,14 @@ def _run(field, costs, tasks, pool=None):
     return results
 
 
-def _task(until, share, func, field, costs, *args):
-    """Задача _run в процессе: предел времени until (по time.time(); None - без предела) и запас на доделку share.
-    Возвращает её результат и то, оборвал ли её предел времени (не начатая к сроку даёт None)"""
+def _task(until, share, start, func, field, costs, *args):
+    """Задача _run в процессе: предел времени until (по time.time(); None - без предела) и запас на доделку share;
+    задача не начинается, если до предела меньше start запасов. Возвращает её результат и то, оборвал ли её предел
+    времени (не начатая к сроку даёт None)"""
     global deadline, reserve, interrupted
     deadline = None if until is None else time.monotonic() + (until - time.time())
     reserve, interrupted = share, False
-    if _late(TASK_START_SHARE):
+    if _late(start):
         return None, True
     return func(field, costs, *args), interrupted
 

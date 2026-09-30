@@ -716,8 +716,8 @@ class TestBigVariants(unittest.TestCase):
             self.assertEqual(len(found), 1 + len(sv.ROUNDS_WINDOWS))
             self.assertIsNotNone(found[0])
             self.assertTrue(sv.interrupted)
-            self.assertEqual(sv._task(time.time() - 1, 0.0, pause, field, costs, 5), (None, True))
-            self.assertEqual(sv._task(None, 0.0, pause, field, costs, 0), (0, False))
+            self.assertEqual(sv._task(time.time() - 1, 0.0, sv.TASK_START_SHARE, pause, field, costs, 5), (None, True))
+            self.assertEqual(sv._task(None, 0.0, sv.TASK_START_SHARE, pause, field, costs, 0), (0, False))
         finally:
             sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
         self.assertLess(spent, 20)
@@ -726,9 +726,9 @@ class TestBigVariants(unittest.TestCase):
                 self.assertEqual(ch.check_order(field, costs, moves).placed, most)
 
     def test_deadline(self):
-        """Предел времени: по очереди задачи после срока не начинаются (первой идёт последняя задача списка),
-        а в процессах не законченные к сроку прерываются (готовая задача есть в ответе, долгая - None, процессы
-        остановлены); solve после срока даёт ответ _solve_general"""
+        """Предел времени: по очереди задачи после срока не начинаются (первой идёт последняя задача списка,
+        она начинается и ближе к сроку), а в процессах не законченные к сроку прерываются (готовая задача есть
+        в ответе, долгая - None, процессы остановлены); solve после срока даёт ответ _solve_general"""
         rng = random.Random(5)
         field, costs = random_field(rng, 5, 5), np.array([1, 1, 1, 1])
         calls = []
@@ -749,6 +749,16 @@ class TestBigVariants(unittest.TestCase):
             sv.deadline, sv.reserve = time.monotonic() + 5, 2.0
             found = sv._run(field, costs, [('Первая', call, (0,)), ('Последняя', call, (2,))])
             self.assertEqual((found, calls, sv.interrupted), ([None, 2], [2], True))
+            # самая первая задача начинается и при 1,25 запаса до срока (3 с), следующие - нет
+            calls.clear()
+            sv.deadline = time.monotonic() + 3
+            found = sv._run(field, costs, [('Вторая', call, (0,)), ('Первая', call, (0,))])
+            self.assertEqual((found, calls), ([None, 0], [0]))
+            # в процессах так же: первые задачи - по одной на процесс (здесь один), следующие к сроку не начинаются
+            sv.deadline, sv.reserve = time.monotonic() + 19, 10.0
+            with sv._pool(1) as pool:
+                found = sv._run(field, costs, [('Вторая', pause, (0,)), ('Первая', pause, (0,))], pool)
+            self.assertEqual(found, [None, 0])
             sv.interrupted, sv.reserve = False, 0.0
             sv.deadline = time.monotonic() + 10
             start = time.monotonic()
