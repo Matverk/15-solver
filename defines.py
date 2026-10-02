@@ -3,6 +3,9 @@ from colorama import Fore
 
 DEFAULT_OUT_FNAME_SUFFIX = '_SOLVED.txt'
 
+TIME_LIM_ARG = ('-t', '--time')         # имя аргумента для задания времени решения
+PROC_NUM_ARG = ('-mp', '--processes')   # имя аргумента для задания числа процессов
+
 # ключеные слова/знаки в исходном файле
 BLOCK_END = '/'  # конец блока
 COMMENT = '--'  # комментарий
@@ -79,7 +82,7 @@ class parser_state(Enum):   # состояния конечного автома
 
 EMPTY_CELL_VALUE = -1   # значение пустой клетки в массиве поля
 
-PROGRESS_MIN_CELLS = 50   # на полях больше стольких клеток в консоль выводится ход решения
+PROGRESS_MIN_CELLS = 15   # на полях больше стольких клеток в консоль выводится ход решения
 PROGRESS_TTY_PERIOD = 2   # период вывода хода решения в терминал
 PROGRESS_FILE_PERIOD = 10  # период вывода в файл
 

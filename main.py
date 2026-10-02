@@ -188,7 +188,7 @@ def pop_time_limit(args):
     или --time=СЕКУНДЫ) и возвращает его в секундах: 0 - без предела; None - предел не задан (тогда он
     defines.TIME_LIMIT)"""
     for k, arg in enumerate(args):
-        if arg in ('-t', '--time') or arg.startswith('--time='):
+        if arg in ud.TIME_LIM_ARG or arg.startswith(f'{ud.TIME_LIM_ARG[-1]}='):
             if '=' in arg:
                 value, count = arg.partition('=')[2], 1
             else:
@@ -204,11 +204,35 @@ def pop_time_limit(args):
     return None
 
 
+def pop_workers_num(args):
+    """Убирает из списка аргументов командной строки args число процессов и возвращает его: 0 - автоматически; None - не задано"""
+    for k, arg in enumerate(args):
+        if arg in ud.PROC_NUM_ARG or arg.startswith(f'{ud.PROC_NUM_ARG[-1]}='):
+            if '=' in arg:
+                value, count = arg.partition('=')[2], 1
+            else:
+                value, count = (args[k+1] if k + 1 < len(args) else ''), 2
+            del args[k:k+count]
+            try:
+                workers = int(value)
+            except ValueError:
+                workers = -1
+            if not (workers >= 0 and math.isfinite(workers)):
+                raise ValueError(f'Число процессов задано неправильно: \'{value}\'')
+            if workers > 0:
+                return workers
+    return None
+
+
 # ======================== Программа начинается тут ========================
 if __name__ == '__main__':
     time_start = time.monotonic()
     args = sys.argv[1:]
-    time_limit = pop_time_limit(args)   # предел времени решения, с (0 - без предела)
+    time_limit = pop_time_limit(args)   # предел времени решения, с
+    sv.workers = pop_workers_num(args)  # принудительный максимум параллельных процессов
+    for i in args:
+        if i.startswith('-'):
+            raise ValueError(f'Неизвестный аргумент: \'{i}\'')
     if time_limit is None:
         time_limit = ud.TIME_LIMIT
     input_fpath, output_fpath = None, None
@@ -241,8 +265,10 @@ if __name__ == '__main__':
         else:           # ORDER не задан - режим решения
             if field.size > ud.PROGRESS_MIN_CELLS:
                 sv.progress = ConsoleProgress()
-            sv.workers = sv.worker_count()      # способы решения - одновременно на всех ядрах, сколько хватит памяти
-            print(f'{ud.INFO_LOG_KW} Процессов для параллельного решения: {sv.workers}')
+            if sv.workers is None or sv.workers > sv.MAX_WORKERS:
+                print(f'{ud.INFO_LOG_KW} Автоматический выбор числа процессов')
+                sv.workers = sv.worker_count()  # способы решения - одновременно на всех ядрах, сколько хватит памяти
+            print(f'{ud.INFO_LOG_KW} Процессов для решения всеми способами: {sv.workers}')
             if time_limit:
                 print(f'{ud.INFO_LOG_KW} Предел времени решения: {time_limit:g} с (ключ -t 0 - без предела)')
                 sv.deadline = time_start + time_limit - min(ud.TIME_LIMIT_MARGIN, time_limit / 20)
@@ -273,6 +299,7 @@ if __name__ == '__main__':
         print(f'{ud.INFO_LOG_KW} Фишек на своих местах: {result.placed} из {field.size-1}')
         print(f'{ud.INFO_LOG_KW} Целевая функция F = {ud.TILE_REWARD} * {result.placed} - {result.cost} = {result.target}')
     else:
-        raise ValueError("\nИспользование:\n<python exec> <файл .py> <входной файл> [<выходной файл>] [-t <секунды>]\n"
-                         f"-t - предел времени решения (по умолчанию {ud.TIME_LIMIT:g} с, 0 - без предела): "
-                         "ответ - лучший из способов решения к сроку")
+        raise ValueError(f"\nИспользование:\n<входной файл> [<выходной файл>] [{' | '.join(ud.TIME_LIM_ARG)} <секунды>] [{' | '.join(ud.PROC_NUM_ARG)} <число>]\n"
+                         f"\t{' | '.join(ud.TIME_LIM_ARG)} - предел времени решения (по умолчанию {ud.TIME_LIMIT:g} с, 0 - без предела): "
+                         "ответ - лучший из способов решения к сроку\n"
+                         f"\t{' | '.join(ud.PROC_NUM_ARG)} - принудительное задание числа параллельных процессов при проверке всех способов")
