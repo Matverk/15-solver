@@ -1,0 +1,358 @@
+
+------------------------------------------------------------------------------
+                         vvv Решение t01.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t01.txt
+[ ВРЕМЯ] Чтение входного файла и валидация - за 0.001298 с
+[ИНФОРМ] Процессов для решения всеми способами: 4
+[ИНФОРМ] Предел времени решения: 3540 с (ключ -t 0 - без предела)
+[ ВРЕМЯ] Решение - за 0.000659 с
+[ИНФОРМ] Лучший ответ дал способ "Перебор всех расположений (оптимум)"
+[ ВРЕМЯ] Проверка решения - за 0.000120 с
+[ИНФОРМ] ORDER построен
+[ ВРЕМЯ] Выгрузка решения в C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t01.txt_SOLVED.txt - за 0.000677 с
+
+[ИНФОРМ] Перемещений: 1 (U: 0, D: 0, L: 1, R: 0), стоимость: 1
+[ИНФОРМ] Фишек на своих местах: 3 из 3
+[ИНФОРМ] Целевая функция F = 100 * 3 - 1 = 299
+------------------------------------------------------------------------------
+                         vvv Решение t02.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t02.txt
+[ ВРЕМЯ] Чтение входного файла и валидация - за 0.001461 с
+[ИНФОРМ] Процессов для решения всеми способами: 4
+[ИНФОРМ] Предел времени решения: 3540 с (ключ -t 0 - без предела)
+[ ВРЕМЯ] Решение - за 0.760047 с
+[ИНФОРМ] Лучший ответ дал способ "Быстрое решение малого поля (точный поиск доказал: это оптимум)"
+[ ВРЕМЯ] Проверка решения - за 0.000118 с
+[ИНФОРМ] ORDER построен
+[ ВРЕМЯ] Выгрузка решения в C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t02.txt_SOLVED.txt - за 0.001005 с
+
+[ИНФОРМ] Перемещений: 0 (U: 0, D: 0, L: 0, R: 0), стоимость: 0
+[ИНФОРМ] Фишек на своих местах: 11 из 11
+[ИНФОРМ] Целевая функция F = 100 * 11 - 0 = 1100
+------------------------------------------------------------------------------
+                         vvv Решение t03.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t03.txt
+[ ВРЕМЯ] Чтение входного файла и валидация - за 0.002246 с
+[ ВРЕМЯ] Проверка решения - за 0.000148 с
+[ИНФОРМ] ORDER корректен
+
+[ИНФОРМ] Перемещений: 2 (U: 1, D: 0, L: 1, R: 0), стоимость: 2
+[ИНФОРМ] Фишек на своих местах: 11 из 11
+[ИНФОРМ] Целевая функция F = 100 * 11 - 2 = 1098
+------------------------------------------------------------------------------
+                         vvv Решение t04.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t04.txt
+[ ВРЕМЯ] Чтение входного файла и валидация - за 0.001526 с
+[ ВРЕМЯ] Проверка решения - за 0.000063 с
+[ИНФОРМ] ORDER корректен
+
+[ИНФОРМ] Перемещений: 1 (U: 0, D: 0, L: 1, R: 0), стоимость: 1
+[ИНФОРМ] Фишек на своих местах: 5 из 5
+[ИНФОРМ] Целевая функция F = 100 * 5 - 1 = 499
+------------------------------------------------------------------------------
+                         vvv Решение t05.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t05.txt
+[ ВРЕМЯ] Чтение входного файла и валидация - за 0.001432 с
+[ ВРЕМЯ] Проверка решения - за 0.000058 с
+[ИНФОРМ] ORDER корректен
+
+[ИНФОРМ] Перемещений: 1 (U: 0, D: 0, L: 1, R: 0), стоимость: 1
+[ИНФОРМ] Фишек на своих местах: 5 из 5
+[ИНФОРМ] Целевая функция F = 100 * 5 - 1 = 499
+------------------------------------------------------------------------------
+                         vvv Решение t06.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t06.txt
+[ ВРЕМЯ] Чтение входного файла и валидация - за 0.002034 с
+[ ВРЕМЯ] Проверка решения - за 0.000129 с
+[ИНФОРМ] ORDER корректен
+
+[ИНФОРМ] Перемещений: 1 (U: 0, D: 0, L: 1, R: 0), стоимость: 1
+[ИНФОРМ] Фишек на своих местах: 4 из 4
+[ИНФОРМ] Целевая функция F = 100 * 4 - 1 = 399
+------------------------------------------------------------------------------
+                         vvv Решение t07.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t07.txt
+[ ВРЕМЯ] Чтение входного файла и валидация - за 0.001425 с
+[ ВРЕМЯ] Проверка решения - за 0.000054 с
+[ИНФОРМ] ORDER корректен
+
+[ИНФОРМ] Перемещений: 1 (U: 1, D: 0, L: 0, R: 0), стоимость: 1
+[ИНФОРМ] Фишек на своих местах: 3 из 3
+[ИНФОРМ] Целевая функция F = 100 * 3 - 1 = 299
+------------------------------------------------------------------------------
+                         vvv Решение t08.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t08.txt
+[ ВРЕМЯ] Чтение входного файла и валидация - за 0.001468 с
+[ ВРЕМЯ] Проверка решения - за 0.000070 с
+[ИНФОРМ] ORDER корректен
+
+[ИНФОРМ] Перемещений: 1 (U: 0, D: 0, L: 1, R: 0), стоимость: 0
+[ИНФОРМ] Фишек на своих местах: 5 из 5
+[ИНФОРМ] Целевая функция F = 100 * 5 - 0 = 500
+------------------------------------------------------------------------------
+                         vvv Решение t09.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t09.txt
+[ ВРЕМЯ] Чтение входного файла и валидация - за 0.001264 с
+[ ВРЕМЯ] Проверка решения - за 0.000056 с
+[ИНФОРМ] ORDER корректен
+
+[ИНФОРМ] Перемещений: 1 (U: 0, D: 0, L: 1, R: 0), стоимость: 1
+[ИНФОРМ] Фишек на своих местах: 5 из 5
+[ИНФОРМ] Целевая функция F = 100 * 5 - 1 = 499
+------------------------------------------------------------------------------
+                         vvv Решение t10.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t10.txt
+[ ВРЕМЯ] Чтение входного файла и валидация - за 0.001218 с
+[ ВРЕМЯ] Проверка решения - за 0.000057 с
+[ИНФОРМ] ORDER корректен
+
+[ИНФОРМ] Перемещений: 1 (U: 0, D: 0, L: 0, R: 1), стоимость: 1
+[ИНФОРМ] Фишек на своих местах: 6 из 8
+[ИНФОРМ] Целевая функция F = 100 * 6 - 1 = 599
+------------------------------------------------------------------------------
+                         vvv Решение t11.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t11.txt
+Traceback (most recent call last):
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 251, in <module>
+    ch.validate_field(field)
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\checker.py", line 23, in validate_field
+    raise ValueError(f'На поле {field.shape[0]} x {field.shape[1]} должны быть фишки от 1 до {field.size-1} и одна свободная клетка')
+ValueError: На поле 0 x 0 должны быть фишки от 1 до -1 и одна свободная клетка
+------------------------------------------------------------------------------
+                         vvv Решение t12.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t12.txt
+[ ВРЕМЯ] Чтение входного файла и валидация - за 0.002414 с
+[ИНФОРМ] Процессов для решения всеми способами: 4
+[ИНФОРМ] Предел времени решения: 3540 с (ключ -t 0 - без предела)
+[ ВРЕМЯ] Решение - за 0.000976 с
+[ИНФОРМ] Лучший ответ дал способ "Перебор всех расположений (оптимум)"
+[ ВРЕМЯ] Проверка решения - за 0.000142 с
+[ИНФОРМ] ORDER построен
+[ ВРЕМЯ] Выгрузка решения в C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t12.txt_SOLVED.txt - за 0.000577 с
+
+[ИНФОРМ] Перемещений: 1 (U: 0, D: 0, L: 1, R: 0), стоимость: 1
+[ИНФОРМ] Фишек на своих местах: 3 из 3
+[ИНФОРМ] Целевая функция F = 100 * 3 - 1 = 299
+------------------------------------------------------------------------------
+                         vvv Решение t13.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t13.txt
+Traceback (most recent call last):
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 250, in <module>
+    field, costs, order = process_input_data(input_fpath)
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 153, in process_input_data
+    raise ValueError(f'Неправильный размер поля. Считано {len(init_field)}, задано {rows*cols}')
+ValueError: Неправильный размер поля. Считано 6, задано 9
+------------------------------------------------------------------------------
+                         vvv Решение t14.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t14.txt
+Traceback (most recent call last):
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 250, in <module>
+    field, costs, order = process_input_data(input_fpath)
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 124, in process_input_data
+    raise_invalid_input(line)   # слишком много чисел в строке
+    ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 78, in raise_invalid_input
+    raise ValueError(f'Неверный формат входа в строке: \'{' '.join(l)}\'')
+ValueError: Неверный формат входа в строке: '1 2 3 4'
+------------------------------------------------------------------------------
+                         vvv Решение t15.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t15.txt
+Traceback (most recent call last):
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 250, in <module>
+    field, costs, order = process_input_data(input_fpath)
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 157, in process_input_data
+    raise ValueError('Фишки на поле повторяются или есть несколько пустых мест')
+ValueError: Фишки на поле повторяются или есть несколько пустых мест
+------------------------------------------------------------------------------
+                         vvv Решение t16.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t16.txt
+Traceback (most recent call last):
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 250, in <module>
+    field, costs, order = process_input_data(input_fpath)
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 157, in process_input_data
+    raise ValueError('Фишки на поле повторяются или есть несколько пустых мест')
+ValueError: Фишки на поле повторяются или есть несколько пустых мест
+------------------------------------------------------------------------------
+                         vvv Решение t17.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t17.txt
+Traceback (most recent call last):
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 250, in <module>
+    field, costs, order = process_input_data(input_fpath)
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 157, in process_input_data
+    raise ValueError('Фишки на поле повторяются или есть несколько пустых мест')
+ValueError: Фишки на поле повторяются или есть несколько пустых мест
+------------------------------------------------------------------------------
+                         vvv Решение t18.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t18.txt
+Traceback (most recent call last):
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 251, in <module>
+    ch.validate_field(field)
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\checker.py", line 23, in validate_field
+    raise ValueError(f'На поле {field.shape[0]} x {field.shape[1]} должны быть фишки от 1 до {field.size-1} и одна свободная клетка')
+ValueError: На поле 2 x 3 должны быть фишки от 1 до 5 и одна свободная клетка
+------------------------------------------------------------------------------
+                         vvv Решение t19.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t19.txt
+Traceback (most recent call last):
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 251, in <module>
+    ch.validate_field(field)
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\checker.py", line 23, in validate_field
+    raise ValueError(f'На поле {field.shape[0]} x {field.shape[1]} должны быть фишки от 1 до {field.size-1} и одна свободная клетка')
+ValueError: На поле 2 x 3 должны быть фишки от 1 до 5 и одна свободная клетка
+------------------------------------------------------------------------------
+                         vvv Решение t20.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t20.txt
+Traceback (most recent call last):
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 250, in <module>
+    field, costs, order = process_input_data(input_fpath)
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 100, in process_input_data
+    raise_invalid_input(line)
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 78, in raise_invalid_input
+    raise ValueError(f'Неверный формат входа в строке: \'{' '.join(l)}\'')
+ValueError: Неверный формат входа в строке: '1 2 3'
+------------------------------------------------------------------------------
+                         vvv Решение t21.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t21.txt
+Traceback (most recent call last):
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 250, in <module>
+    field, costs, order = process_input_data(input_fpath)
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 124, in process_input_data
+    raise_invalid_input(line)   # слишком много чисел в строке
+    ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 78, in raise_invalid_input
+    raise ValueError(f'Неверный формат входа в строке: \'{' '.join(l)}\'')
+ValueError: Неверный формат входа в строке: 'SIZE 2 3 4'
+------------------------------------------------------------------------------
+                         vvv Решение t22.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t22.txt
+Traceback (most recent call last):
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 250, in <module>
+    field, costs, order = process_input_data(input_fpath)
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 132, in process_input_data
+    raise_invalid_input(line)
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 78, in raise_invalid_input
+    raise ValueError(f'Неверный формат входа в строке: \'{' '.join(l)}\'')
+ValueError: Неверный формат входа в строке: '1 1 1 /'
+------------------------------------------------------------------------------
+                         vvv Решение t23.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t23.txt
+Traceback (most recent call last):
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 250, in <module>
+    field, costs, order = process_input_data(input_fpath)
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 132, in process_input_data
+    raise_invalid_input(line)
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 78, in raise_invalid_input
+    raise ValueError(f'Неверный формат входа в строке: \'{' '.join(l)}\'')
+ValueError: Неверный формат входа в строке: '1 -2 1 1 /'
+------------------------------------------------------------------------------
+                         vvv Решение t24.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t24.txt
+Traceback (most recent call last):
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 250, in <module>
+    field, costs, order = process_input_data(input_fpath)
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 96, in process_input_data
+    raise_invalid_input(line)
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 78, in raise_invalid_input
+    raise ValueError(f'Неверный формат входа в строке: \'{' '.join(l)}\'')
+ValueError: Неверный формат входа в строке: 'ROUTE'
+------------------------------------------------------------------------------
+                         vvv Решение t25.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t25.txt
+Traceback (most recent call last):
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 250, in <module>
+    field, costs, order = process_input_data(input_fpath)
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 142, in process_input_data
+    raise_invalid_input(line)
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 78, in raise_invalid_input
+    raise ValueError(f'Неверный формат входа в строке: \'{' '.join(l)}\'')
+ValueError: Неверный формат входа в строке: '5 X'
+------------------------------------------------------------------------------
+                         vvv Решение t26.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t26.txt
+[ ВРЕМЯ] Чтение входного файла и валидация - за 0.001336 с
+[ОШИБКА] ORDER некорректен. Перемещение №1: у фишки 5 не задано направление
+------------------------------------------------------------------------------
+                         vvv Решение t27.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t27.txt
+Traceback (most recent call last):
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 250, in <module>
+    field, costs, order = process_input_data(input_fpath)
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 107, in process_input_data
+    rows = int(word)
+           ^^^^^^^^^
+ValueError: invalid literal for int() with base 10: 'ДВА'
+------------------------------------------------------------------------------
+                         vvv Решение t28.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t28.txt
+Traceback (most recent call last):
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 250, in <module>
+    field, costs, order = process_input_data(input_fpath)
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 120, in process_input_data
+    raise_invalid_input(line)
+  File "C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\main.py", line 78, in raise_invalid_input
+    raise ValueError(f'Неверный формат входа в строке: \'{' '.join(l)}\'')
+ValueError: Неверный формат входа в строке: '4'
+------------------------------------------------------------------------------
+                         vvv Решение t29.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t29.txt
+[ ВРЕМЯ] Чтение входного файла и валидация - за 0.001999 с
+[ОШИБКА] ORDER некорректен. Перемещение №1 (1 D): фишка 1 не может сдвинуться вниз, там нет свободной клетки
+------------------------------------------------------------------------------
+                         vvv Решение t30.txt vvv
+
+[ИНФОРМ] Исходный файл: C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t30.txt
+[ ВРЕМЯ] Чтение входного файла и валидация - за 0.001205 с
+[ПРЕДУП] Из этого расположения нельзя собрать поле полностью
+[ИНФОРМ] Процессов для решения всеми способами: 4
+[ИНФОРМ] Предел времени решения: 3540 с (ключ -t 0 - без предела)
+[ ВРЕМЯ] Решение - за 1.143960 с
+[ИНФОРМ] Лучший ответ дал способ "Перебор всех расположений (оптимум)"
+[ ВРЕМЯ] Проверка решения - за 0.000335 с
+[ИНФОРМ] ORDER построен
+[ ВРЕМЯ] Выгрузка решения в C:\Users\user\Desktop\Materials\Методы оптимизации\15-solver\TeacherTests\t30.txt_SOLVED.txt - за 0.000940 с
+
+[ИНФОРМ] Перемещений: 12 (U: 2, D: 4, L: 2, R: 4), стоимость: 12
+[ИНФОРМ] Фишек на своих местах: 7 из 8
+[ИНФОРМ] Целевая функция F = 100 * 7 - 12 = 688

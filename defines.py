@@ -21,7 +21,7 @@ UP_KW = 'U'
 DOWN_KW = 'D'
 DIRS_ORDER_KWS = (UP_KW, DOWN_KW, LEFT_KW, RIGHT_KW)    # порядок следования направлений в файле (блок стоимостей)
 
-EMPTY_CELL_KW = '='
+EMPTY_CELL_KW = ('==', '=') # обозначения пустой клетки
 
 # целые числа для задания направлений
 LEFT_IVAL = 1

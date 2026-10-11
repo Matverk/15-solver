@@ -97,7 +97,7 @@ def process_input_data(in_fpath):
 
                 elif state == ud.parser_state.DATA:  # обработка поля (размер и расположение фишек)
                     if word != ud.SIZE_LINE_KW:
-                        raise_invalid_input(word)
+                        raise_invalid_input(line)
                     else:
                         state = ud.parser_state.SIZE
 
@@ -115,14 +115,14 @@ def process_input_data(in_fpath):
                 elif state == ud.parser_state.FIELD:    # читаем фишки
                     if not word_idx:
                         # кол-во целых неотриц. чисел или пустых
-                        numbers_cnt = [i for i in map(lambda s: s.isdigit() or s == ud.EMPTY_CELL_KW, line)].count(1)
+                        numbers_cnt = [i for i in map(lambda s: s.isdigit() or s in ud.EMPTY_CELL_KW, line)].count(1)
                         if (len(line) < cols or abs(numbers_cnt-len(line)) > 1) and word != ud.BLOCK_END:  # слишком мало чисел в строке
                             raise_invalid_input(line)
                     if word.isdigit():
                         init_field.append(int(word))    # записываем число в конец списка
                         if word_idx >= cols:
                             raise_invalid_input(line)   # слишком много чисел в строке
-                    elif word == ud.EMPTY_CELL_KW:  # пустая клетка
+                    elif word in ud.EMPTY_CELL_KW:  # пустая клетка
                         init_field.append(ud.EMPTY_CELL_VALUE)
 
                 elif state == ud.parser_state.COST:  # чтение стоимостей
@@ -174,7 +174,8 @@ def writeout_result(out_fpath, target_val, field_data, costs, res_order):
         rows, cols = field_data.shape
         fout.write(f'{ud.DATA_BLOCK_KW}\n{ud.SIZE_LINE_KW} {rows} {cols}\n')    # запись размера в блоке data
         for field_row in field_data:        # выгрузка строк поля
-            fout.write(' '.join(list(map(lambda i: ud.EMPTY_CELL_KW if i == ud.EMPTY_CELL_VALUE else str(i), field_row)))+'\n')  # все числа, кроме пустой клетки
+            # все числа, кроме пустой клетки
+            fout.write(' '.join(list(map(lambda i: ud.EMPTY_CELL_KW[-1] if i == ud.EMPTY_CELL_VALUE else str(i), field_row)))+'\n')
         fout.write(f'{ud.BLOCK_END}\n{ud.COST_BLOCK_KW}\n')  # запись начала блока стоимости
         fout.write(f'{' '.join(map(str, costs))}\n{ud.BLOCK_END}\n')    # строка стоимостей
         fout.write(f'{ud.ORDER_BLOCK_KW}\n')    # начало блока порядка перемещений
