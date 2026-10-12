@@ -73,15 +73,15 @@ def process_input_data(in_fpath):
     init_order = []
     state = ud.parser_state.BLOCK_AWAIT  # состояние конечного автомата парсера
 
-    def raise_invalid_input(l):
+    def raise_invalid_input(idx, l):
         """Вызывает исключение о неправильной строке"""
-        raise ValueError(f'Неверный формат входа в строке: \'{' '.join(l)}\'')
+        raise ValueError(f'Неверный формат входа в строке {idx+1}: \'{' '.join(l)}\'')
 
     processed_blocks = []   # список уже обработанных блоков
     # utf-8-sig: файл из Блокнота может начинаться с метки BOM; errors='replace': русские комментарии
     # в кодировке Windows-1251 не ломают чтение (комментарии всё равно отбрасываются)
     with open(in_fpath, 'rt', encoding='utf-8-sig', errors='replace') as fin:
-        for line in fin:
+        for l_idx, line in enumerate(fin):
             line = line.upper().partition(ud.COMMENT)[0].strip().split()    # приводим строку к списку "слов"
             # print(f'{state} {line}')
             for word_idx, word in enumerate(line):  # смотрим на каждое слово в отдельности
@@ -92,12 +92,12 @@ def process_input_data(in_fpath):
                         state = ud.parser_state.COST
                     elif word == ud.ORDER_BLOCK_KW:
                         state = ud.parser_state.ORDER
-                    else:   # встретили фигню
-                        raise_invalid_input(line)
+                    else:   # не встретили правильного ключевого слова
+                        raise_invalid_input(l_idx, line)
 
                 elif state == ud.parser_state.DATA:  # обработка поля (размер и расположение фишек)
                     if word != ud.SIZE_LINE_KW:
-                        raise_invalid_input(line)
+                        raise_invalid_input(l_idx, line)
                     else:
                         state = ud.parser_state.SIZE
 
@@ -108,7 +108,7 @@ def process_input_data(in_fpath):
                     elif int_val_cnt == 1:
                         cols = int(word)
                     else:
-                        raise_invalid_input(line)
+                        raise_invalid_input(l_idx, line)
                     if int_val_cnt >= 1:
                         state = ud.parser_state.FIELD
 
@@ -117,11 +117,11 @@ def process_input_data(in_fpath):
                         # кол-во целых неотриц. чисел или пустых
                         numbers_cnt = [i for i in map(lambda s: s.isdigit() or s in ud.EMPTY_CELL_KW, line)].count(1)
                         if (len(line) < cols or abs(numbers_cnt-len(line)) > 1) and word != ud.BLOCK_END:  # слишком мало чисел в строке
-                            raise_invalid_input(line)
+                            raise_invalid_input(l_idx, line)
                     if word.isdigit():
                         init_field.append(int(word))    # записываем число в конец списка
                         if word_idx >= cols:
-                            raise_invalid_input(line)   # слишком много чисел в строке
+                            raise_invalid_input(l_idx, line)   # слишком много чисел в строке
                     elif word in ud.EMPTY_CELL_KW:  # пустая клетка
                         init_field.append(ud.EMPTY_CELL_VALUE)
 
@@ -129,7 +129,7 @@ def process_input_data(in_fpath):
                     if not word_idx:
                         numbers_cnt = [i for i in map(lambda s: s.isdigit(), line)].count(1)    # кол-во неотриц. чисел в строке
                         if numbers_cnt != 4 and word != ud.BLOCK_END:   # неправильное кол-во чисел
-                            raise_invalid_input(line)
+                            raise_invalid_input(l_idx, line)
                     if word.isdigit():
                         init_costs.append(int(word))
 
@@ -139,18 +139,18 @@ def process_input_data(in_fpath):
                     elif word_idx == 1 and word in ud.DIRS_ORDER_KWS:   # потом ключевое слово направления
                         init_order[-1][1] = ud.strdir2int[word]
                     elif word != ud.BLOCK_END:  # если идёт третье слово (не конец), то это ошибка
-                        raise_invalid_input(line)
+                        raise_invalid_input(l_idx, line)
 
                 if word.find(ud.BLOCK_END) != -1:   # любой блок здесь завершается, если встречен символ конца
                     if state not in processed_blocks:
                         processed_blocks.append(state)  # добавляем в обработанные, чтобы каждый блок был только 1 раз в файле
                     else:
-                        raise_invalid_input(line)       # блок встречен не 1 раз - ошибка
+                        raise_invalid_input(l_idx, line)       # блок встречен не 1 раз - ошибка
                     state = ud.parser_state.BLOCK_AWAIT  # всё ок, ожидаем след. блок
 
         # проверки на правильность исходных данных
         if rows*cols != len(init_field):
-            raise ValueError(f'Неправильный размер поля. Считано {len(init_field)}, задано {rows*cols}')
+            raise ValueError(f'Неправильный размер поля или формат клеток. Считано {len(init_field)}, задано {rows*cols}')
         else:
             init_field = np.array(init_field, dtype=int).reshape(rows, cols)    # приводим 1-мерный список к 2-мерному массиву
         if init_field.size != np.unique(init_field).size:
@@ -227,80 +227,84 @@ def pop_workers_num(args):
 
 # ======================== Программа начинается тут ========================
 if __name__ == '__main__':
-    time_start = time.monotonic()
-    args = sys.argv[1:]
-    time_limit = pop_time_limit(args)   # предел времени решения, с
-    sv.workers = pop_workers_num(args)  # принудительный максимум параллельных процессов
-    for i in args:
-        if i.startswith('-'):
-            raise ValueError(f'Неизвестный аргумент: \'{i}\'')
-    if time_limit is None:
-        time_limit = ud.TIME_LIMIT
-    input_fpath, output_fpath = None, None
-    if len(args) > 1:
-        input_fpath, output_fpath = args[0], args[1]
-    elif args:
-        input_fpath = args[0]
-        output_fpath = input_fpath + ud.DEFAULT_OUT_FNAME_SUFFIX
-    init(autoreset=1)
+    try:
+        time_start = time.monotonic()
+        args = sys.argv[1:]
+        time_limit = pop_time_limit(args)   # предел времени решения, с
+        sv.workers = pop_workers_num(args)  # принудительный максимум параллельных процессов
+        for i in args:
+            if i.startswith('-'):
+                raise ValueError(f'Неизвестный аргумент: \'{i}\'')
+        if time_limit is None:
+            time_limit = ud.TIME_LIMIT
+        input_fpath, output_fpath = None, None
+        if len(args) > 1:
+            input_fpath, output_fpath = args[0], args[1]
+        elif args:
+            input_fpath = args[0]
+            output_fpath = input_fpath + ud.DEFAULT_OUT_FNAME_SUFFIX
+        init(autoreset=1)
 
-    if input_fpath is not None:
-        print(f'{ud.INFO_LOG_KW} Исходный файл: {input_fpath}')
-        time_input_read_start = time.perf_counter()
-        field, costs, order = process_input_data(input_fpath)
-        ch.validate_field(field)
-        time_validate_end = time.perf_counter()
-        print(f'{ud.TIME_LOG_KW} Чтение входного файла и валидация - за {time_validate_end-time_input_read_start:f} с')
-        if not ch.is_solvable(field):
-            print(f'{ud.WARN_LOG_KW} Из этого расположения нельзя собрать поле полностью')
-        if len(order):  # задан ORDER - режим проверки
-            try:
+        if input_fpath is not None:
+            print(f'{ud.INFO_LOG_KW} Исходный файл: {input_fpath}')
+            time_input_read_start = time.perf_counter()
+            field, costs, order = process_input_data(input_fpath)
+            ch.validate_field(field)
+            time_validate_end = time.perf_counter()
+            print(f'{ud.TIME_LOG_KW} Чтение входного файла и валидация - за {time_validate_end-time_input_read_start:f} с')
+            if not ch.is_solvable(field):
+                print(f'{ud.WARN_LOG_KW} Из этого расположения нельзя собрать поле полностью')
+            if len(order):  # задан ORDER - режим проверки
+                try:
+                    time_solve_end = time.perf_counter()
+                    result = ch.check_order(field, costs, order)
+                    time_chk_end = time.perf_counter()
+                    print(f'{ud.TIME_LOG_KW} Проверка решения - за {time_chk_end-time_solve_end:f} с')
+                except ch.OrderError as e:
+                    print(f'{ud.ERROR_LOG_KW} ORDER некорректен. {e}')
+                    sys.exit(1)
+                print(f'{ud.INFO_LOG_KW} ORDER корректен')
+            else:           # ORDER не задан - режим решения
+                if field.size > ud.PROGRESS_MIN_CELLS:
+                    sv.progress = ConsoleProgress()
+                if sv.workers is None or sv.workers > sv.MAX_WORKERS:
+                    print(f'{ud.INFO_LOG_KW} Автоматический выбор числа процессов')
+                    sv.workers = sv.worker_count()  # способы решения - одновременно на всех ядрах, сколько хватит памяти
+                print(f'{ud.INFO_LOG_KW} Процессов для решения всеми способами: {sv.workers}')
+                if time_limit:
+                    print(f'{ud.INFO_LOG_KW} Предел времени решения: {time_limit:g} с (ключ -t 0 - без предела)')
+                    sv.deadline = time_start + time_limit - min(ud.TIME_LIMIT_MARGIN, time_limit / 20)
+                else:
+                    print(f'{ud.INFO_LOG_KW} Без предела времени решения')
+                time_solve_start = time.perf_counter()
+                order = np.array(sv.solve(field, costs), dtype=int).reshape(-1, 2)
                 time_solve_end = time.perf_counter()
-                result = ch.check_order(field, costs, order)
+                if sv.progress is not None:
+                    sv.progress.done()
+                print(f'{ud.TIME_LOG_KW} Решение - за {time_solve_end-time_solve_start:f} с')
+                if sv.answer_method:
+                    print(f'{ud.INFO_LOG_KW} Лучший ответ дал способ "{sv.answer_method}"')
+                if sv.interrupted:
+                    print(f'{ud.WARN_LOG_KW} Предел времени: часть способов решения закончена раньше (остаток - сборкой) '
+                          'или не начата, ответ - лучший из них')
+                result = ch.check_order(field, costs, order)    # решение проверяется независимо
                 time_chk_end = time.perf_counter()
                 print(f'{ud.TIME_LOG_KW} Проверка решения - за {time_chk_end-time_solve_end:f} с')
-            except ch.OrderError as e:
-                print(f'{ud.ERROR_LOG_KW} ORDER некорректен. {e}')
-                sys.exit(1)
-            print(f'{ud.INFO_LOG_KW} ORDER корректен')
-        else:           # ORDER не задан - режим решения
-            if field.size > ud.PROGRESS_MIN_CELLS:
-                sv.progress = ConsoleProgress()
-            if sv.workers is None or sv.workers > sv.MAX_WORKERS:
-                print(f'{ud.INFO_LOG_KW} Автоматический выбор числа процессов')
-                sv.workers = sv.worker_count()  # способы решения - одновременно на всех ядрах, сколько хватит памяти
-            print(f'{ud.INFO_LOG_KW} Процессов для решения всеми способами: {sv.workers}')
-            if time_limit:
-                print(f'{ud.INFO_LOG_KW} Предел времени решения: {time_limit:g} с (ключ -t 0 - без предела)')
-                sv.deadline = time_start + time_limit - min(ud.TIME_LIMIT_MARGIN, time_limit / 20)
-            else:
-                print(f'{ud.INFO_LOG_KW} Без предела времени решения')
-            time_solve_start = time.perf_counter()
-            order = np.array(sv.solve(field, costs), dtype=int).reshape(-1, 2)
-            time_solve_end = time.perf_counter()
-            if sv.progress is not None:
-                sv.progress.done()
-            print(f'{ud.TIME_LOG_KW} Решение - за {time_solve_end-time_solve_start:f} с')
-            if sv.answer_method:
-                print(f'{ud.INFO_LOG_KW} Лучший ответ дал способ "{sv.answer_method}"')
-            if sv.interrupted:
-                print(f'{ud.WARN_LOG_KW} Предел времени: часть способов решения закончена раньше (остаток - сборкой) '
-                      'или не начата, ответ - лучший из них')
-            result = ch.check_order(field, costs, order)    # решение проверяется независимо
-            time_chk_end = time.perf_counter()
-            print(f'{ud.TIME_LOG_KW} Проверка решения - за {time_chk_end-time_solve_end:f} с')
-            print(f'{ud.INFO_LOG_KW} ORDER построен')
-            time_write_start = time.perf_counter()
-            writeout_result(output_fpath, result.target, field, costs, order)
-            time_write_end = time.perf_counter()
-            print(f'{ud.TIME_LOG_KW} Выгрузка решения в {output_fpath} - за {time_write_end-time_write_start:f} с')
+                print(f'{ud.INFO_LOG_KW} ORDER построен')
+                time_write_start = time.perf_counter()
+                writeout_result(output_fpath, result.target, field, costs, order)
+                time_write_end = time.perf_counter()
+                print(f'{ud.TIME_LOG_KW} Выгрузка решения в {output_fpath} - за {time_write_end-time_write_start:f} с')
 
-        moves_str = ', '.join(f'{kw}: {n}' for kw, n in zip(ud.DIRS_ORDER_KWS, result.moves_count))
-        print(f'\n{ud.INFO_LOG_KW} Перемещений: {result.moves_count.sum()} ({moves_str}), стоимость: {result.cost}')
-        print(f'{ud.INFO_LOG_KW} Фишек на своих местах: {result.placed} из {field.size-1}')
-        print(f'{ud.INFO_LOG_KW} Целевая функция F = {ud.TILE_REWARD} * {result.placed} - {result.cost} = {result.target}')
-    else:
-        raise ValueError(f"\nИспользование:\n<входной файл> [<выходной файл>] [{' | '.join(ud.TIME_LIM_ARG)} <секунды>] [{' | '.join(ud.PROC_NUM_ARG)} <число>]\n"
-                         f"\t{' | '.join(ud.TIME_LIM_ARG)} - предел времени решения (по умолчанию {ud.TIME_LIMIT:g} с, 0 - без предела): "
-                         "ответ - лучший из способов решения к сроку\n"
-                         f"\t{' | '.join(ud.PROC_NUM_ARG)} - принудительное задание числа параллельных процессов при проверке всех способов")
+            moves_str = ', '.join(f'{kw}: {n}' for kw, n in zip(ud.DIRS_ORDER_KWS, result.moves_count))
+            print(f'\n{ud.INFO_LOG_KW} Перемещений: {result.moves_count.sum()} ({moves_str}), стоимость: {result.cost}')
+            print(f'{ud.INFO_LOG_KW} Фишек на своих местах: {result.placed} из {field.size-1}')
+            print(f'{ud.INFO_LOG_KW} Целевая функция F = {ud.TILE_REWARD} * {result.placed} - {result.cost} = {result.target}')
+        else:
+            raise ValueError(f"\nИспользование:\n<входной файл> [<выходной файл>] [{' | '.join(ud.TIME_LIM_ARG)} <секунды>] [{' | '.join(ud.PROC_NUM_ARG)} <число>]\n"
+                             f"\t{' | '.join(ud.TIME_LIM_ARG)} - предел времени решения (по умолчанию {ud.TIME_LIMIT:g} с, 0 - без предела): "
+                             "ответ - лучший из способов решения к сроку\n"
+                             f"\t{' | '.join(ud.PROC_NUM_ARG)} - принудительное задание числа параллельных процессов при проверке всех способов")
+    except Exception as e:
+        print(f'{ud.ERROR_LOG_KW} {e}')
+        raise
