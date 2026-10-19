@@ -2830,6 +2830,8 @@ def _fast_levels(seen, parents, best, S, LR, LC, RK, CK, Z, H, G, C, sums, offs,
     cu, cd, cl, cr = (int(c) for c in costs)
     rows, cols = LR.shape[1], LC.shape[1]
     memo_keys, memo_vals = np.zeros(1 << fastbeam.MEMO_BITS, np.uint64), np.zeros(1 << fastbeam.MEMO_BITS, np.int8)
+    # номер родителя * 4 + ход: при ширине до 2^14 - два байта (на долгом поиске родители занимают сотни МБ)
+    kind = np.uint16 if width <= 1 << 14 else np.uint32
     batch = 1
     while not _late():
         need = int(info[fastbeam.COUNT]) + batch * width
@@ -2852,7 +2854,7 @@ def _fast_levels(seen, parents, best, S, LR, LC, RK, CK, Z, H, G, C, sums, offs,
             float(far), float(far * unit), int(unit), float(pull * unit), bool(even), float(pull), int(cap), BEAM_STALL,
             float(clear_at))
         t = time.perf_counter() - t
-        parents.extend(par[i, :plen[i]] for i in range(int(info[fastbeam.STEPS])))
+        parents.extend(par[i, :plen[i]].astype(kind) for i in range(int(info[fastbeam.STEPS])))
         if info[fastbeam.DONE]:
             break
         if t < 0.005:
