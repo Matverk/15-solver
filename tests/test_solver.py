@@ -595,6 +595,26 @@ class TestRounds(unittest.TestCase):
                 self.assertEqual(sv.solve_rounds(field, costs, field.size, 1, 0),
                                  sv.solve_rounds(field, costs, field.size, 1))
 
+    def test_first(self):
+        """Луч первого поиска в first раз шире обычного (и число расположений, и наибольшая ширина), у остальных -
+        как обычно (scale); решение корректно, на местах все фишки, какие можно"""
+        rng = random.Random(44)
+        field, costs = random_field(rng, 12, 12), np.array([1, 1, 1, 1])
+        calls = []
+        beam = sv.beam
+
+        def logged(board, **kwargs):
+            calls.append((kwargs['states'] / (sv.BEAM_STATES_PER_CELL * board.size),
+                          kwargs['max_width'] / sv.ROUNDS_MAX_WIDTH))
+            beam(board, **kwargs)
+
+        with mock.patch.object(sv, 'beam', side_effect=logged):
+            moves = sv.solve_rounds(field, costs, field.size, 2, sv.ROUNDS_SWEEPS, center=True, first=5)
+        self.assertEqual(ch.check_order(field, costs, moves).placed, field.size - (1 if ch.is_solvable(field) else 2))
+        self.assertGreater(len(calls), 3)
+        self.assertEqual(calls[0], (5, 5))
+        self.assertEqual(set(calls[1:]), {(2, 2)})
+
     def test_sweep_target(self):
         """Куда возвращается свободная клетка: первая клетка с фишкой не на месте или ближайшая к центру таких клеток"""
         field = np.array([[1, 2, 3, 4], [5, 7, 6, 8], [9, 10, 12, 11], [13, 14, 15, E]])
@@ -665,8 +685,9 @@ class TestBigVariants(unittest.TestCase):
         с лучом в 12 раз шире со всего поля; на полях 5 x 25 и 14 x 16 (длинная сторона от 16) поиски по очереди
         со всего поля идут с лучом обычным, в 3 и 6 раз шире и с разнообразием лучей, а на 10 x 10, 4 x 15
         и 3 x 40 - нет; на поле 50 x 50, где полная сборка не окупилась, поиски по очереди ROUNDS_EDGE_RUNS идут,
-        только если они могут обогнать ответ (edge); поиски по очереди с разнообразием лучей (spread) - в конце
-        плана перед жадными установками (в процессах первыми начинаются жадные установки, за ними - они)"""
+        только если они могут обогнать ответ (edge); поиски по очереди с разнообразием лучей (spread) и с широким
+        первым поиском (first) - в конце плана перед жадными установками (в процессах первыми начинаются жадные
+        установки, за ними - они)"""
         rng = random.Random(8)
         small = next(f for f in (random_field(rng, 2, 9) for _ in range(20)) if ch.is_solvable(f))
         costs = np.array([1, 1, 1, 1])
@@ -687,6 +708,7 @@ class TestBigVariants(unittest.TestCase):
             for edge in (True, False):
                 sv._solve_candidates(field, costs, False, True, None, edge)
             sv._solve_candidates(field, costs, False, True, None, False, True)
+            sv._solve_candidates(field, costs, False, True, None, False, True, True)
         beams = [[p for kind, p in plan if kind == 'begin' and p[0] == 'beam'] for plan in plans]
         far = [[kind for kind, _ in plan].count('far') for plan in plans]
         self.assertEqual((len(beams[0]), far[0]), (3 + len(sv.BEAM_FAR_VARIANTS + sv.BEAM_FAR_HUGE_EXTRA), 1))
@@ -698,9 +720,11 @@ class TestBigVariants(unittest.TestCase):
                [(k, cells, sv.ROUNDS_SWEEPS, True, s) for k, s in sv.ROUNDS_MID_SPREAD_RUNS] for cells in (125, 224)]
         edge = [(k, start, sv.ROUNDS_SWEEPS, True, 0) for k, start in sv.ROUNDS_EDGE_RUNS]
         spread = [(k, 2500, sv.ROUNDS_SWEEPS, True, s) for k, s in sv.ROUNDS_SPREAD_RUNS]
-        self.assertEqual(rounds, mid + [[]] * 3 + [edge, [], spread])
+        first = [(k, 2500, sv.ROUNDS_SWEEPS, True, s, f) for k, s, f in sv.ROUNDS_FIRST_RUNS]
+        self.assertEqual(rounds, mid + [[]] * 3 + [edge, [], spread, spread + first])
         greedy = [('greedy', seed) for seed in range(1, sv.GREEDY_ORDERS + 1)]
-        self.assertEqual(plans[-1], [('rounds', p) for p in spread] + greedy)
+        self.assertEqual(plans[-2], [('rounds', p) for p in spread] + greedy)
+        self.assertEqual(plans[-1], [('rounds', p) for p in spread + first] + greedy)
 
     def test_method_name(self):
         """Названия способов для вывода (answer_method): у поисков по очереди - ширина луча, разнообразие или
@@ -715,6 +739,8 @@ class TestBigVariants(unittest.TestCase):
                 ((rounds, 'rounds', (3, 625, 8, False, 0)), 1, f'{rounds} (луч в 3 раза шире, с области до 625 клеток, '
                  f'возврат клетки к первой фишке не на месте, окна до {sv.ROUNDS_WINDOWS[0][0]} линий)'),
                 ((spread, 'rounds', (6, 2500, 8, True, 64)), 0, f'{spread} (луч в 6 раз шире, разнообразие 64)'),
+                ((spread, 'rounds', (1, 2500, 8, True, 64, 24)), 2, f'{spread} (обычный луч, первый поиск в 24 раза '
+                 f'шире, разнообразие 64, окна до {sv.ROUNDS_WINDOWS[1][0]} линий)'),
                 (('Жадная установка фишек в другом порядке', 'greedy', 5), 0,
                  'Жадная установка фишек в другом порядке (порядок 5)'),
                 (('Лучевой поиск', 'begin', ('beam', {})), 0, 'Лучевой поиск')):
@@ -743,9 +769,10 @@ class TestBigVariants(unittest.TestCase):
         most = field.size - (1 if ch.is_solvable(field) else 2)
         bound = ud.TILE_REWARD * most - sv.ROUNDS_SPREAD_RATIO * sv.full_solve_bounds(field, costs)[0]
         self.assertGreater(bound, 50000)
-        self.assertTrue(sv._spread_rounds_pay(field, costs, bound - 1))
-        self.assertFalse(sv._spread_rounds_pay(field, costs, bound))
-        self.assertFalse(sv._spread_rounds_pay(random_field(rng, 100, 100), costs, 0))
+        self.assertTrue(sv._spread_rounds_pay(field, costs, bound - 1, sv.ROUNDS_SPREAD_RATIO))
+        self.assertFalse(sv._spread_rounds_pay(field, costs, bound, sv.ROUNDS_SPREAD_RATIO))
+        for ratio in (sv.ROUNDS_SPREAD_RATIO, sv.ROUNDS_FIRST_RATIO):
+            self.assertFalse(sv._spread_rounds_pay(random_field(rng, 100, 100), costs, 0, ratio))
 
     def test_anytime(self):
         """С пределом времени долгие поиски кончаются к сроку: вариант поисков по очереди с разнообразием лучей

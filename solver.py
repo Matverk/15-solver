@@ -346,6 +346,21 @@ ROUNDS_WINDOWS = ((ROUNDS_WINDOW_LINES, 0), (ROUNDS_WIDE_WINDOW_LINES, 2))
 ROUNDS_SPREAD_RUNS = ((6, 64), (1, 64), (3, 64))
 ROUNDS_SPREAD_RATIO = 2.0
 ROUNDS_SPREAD_MAX_CELLS = 70 * 70
+# первый поиск со свежей области делает почти все ходы варианта (30 x 30: 94%) за малую долю его времени (9%),
+# остальное время уходит на позднюю стадию. На полях от 55 x 55 при spread 64 он застревает: у луча расположения
+# со свободной клеткой в 64-80 зонах из 400-576, и когда поле вокруг них собрано, дальше луч не идёт (70 x 70:
+# сумма расстояний фишек до мест меньше на 26%, 2,05 хода на единицу). Со spread 128 и лучом первого поиска
+# в 4 раза шире (по 5 расположений в 128 зонах) - меньше на 98%, 1,61 хода на единицу. Варианты ROUNDS_FIRST_RUNS
+# (во сколько раз шире луч, spread, во сколько раз шире луч первого поиска) одни дают 58 x 58 F 122 119,
+# 59 x 59 125 552, 60 x 60 121 058, 70 x 70 102 530 (с ROUNDS_SPREAD_RUNS в пределе 30 минут было 111 155,
+# 95 110, 112 668, 30 420), за 9-15 минут; на 30 x 30 - 50 x 50 - меньше, чем с ROUNDS_SPREAD_RUNS, а spread 64 и 100
+# на 58 x 58 - 60 x 60 хуже 128. Они идут на поле от ROUNDS_FIRST_MIN_CELLS клеток, если полная сборка окупается
+# или 100 * P - ROUNDS_FIRST_RATIO * (сумма расстояний фишек до мест с ценами ходов) больше ответа, с области
+# до ROUNDS_FIRST_MAX_CELLS клеток
+ROUNDS_FIRST_RUNS = ((1, 128, 4),)
+ROUNDS_FIRST_MIN_CELLS = 55 * 55
+ROUNDS_FIRST_RATIO = 1.8
+ROUNDS_FIRST_MAX_CELLS = 75 * 75
 # способы решения (распутывание, лучевые поиски, варианты большого поля) друг от друга не зависят: если
 # workers > 1, на поле от PARALLEL_MIN_CELLS клеток они решаются одновременно в отдельных процессах
 # (не больше workers), ответ тот же, что по очереди. main.py ставит worker_count(): по числу ядер процессора,
@@ -1319,20 +1334,23 @@ def solve(field, costs, rounds=True):
     full = ch.check_order(field, costs, best).placed >= most - 1     # полная сборка окупается
     # сборка не окупилась, но с поисками по очереди может окупиться (ROUNDS_EDGE_RUNS)
     edge = rounds and not full and field.size >= ROUNDS_EDGE_MIN_CELLS and _edge_rounds_pay(field, costs, score(best))
-    spread = rounds and field.size >= ROUNDS_MIN_CELLS and (full or _spread_rounds_pay(field, costs, score(best)))
+    spread = rounds and field.size >= ROUNDS_MIN_CELLS and (
+        full or _spread_rounds_pay(field, costs, score(best), ROUNDS_SPREAD_RATIO))
+    first = rounds and field.size >= ROUNDS_FIRST_MIN_CELLS and (
+        spread or _spread_rounds_pay(field, costs, score(best), ROUNDS_FIRST_RATIO))
     # запас на доделку - по этому полю, если решение не идёт внутри способа решения большего поля (solve_middle)
     outer = reserve
     reserve = max(reserve, RESERVE_BASE + RESERVE_FACTOR * spent)
     pool = _pool(workers) if workers > 1 and field.size >= PARALLEL_MIN_CELLS else None
     try:
         try:
-            found = _solve_candidates(field, costs, full, rounds, pool, edge, spread)
+            found = _solve_candidates(field, costs, full, rounds, pool, edge, spread, first)
         except Exception:
             if pool is None:
                 raise
             # процессы не запустились или прервались (например, программа, вызвавшая решатель, запускает свой код
             # без проверки __name__ == '__main__') - по очереди в этом процессе
-            found = _solve_candidates(field, costs, full, rounds, None, edge, spread)
+            found = _solve_candidates(field, costs, full, rounds, None, edge, spread, first)
     finally:
         reserve = outer
         if pool is not None:
@@ -1347,12 +1365,13 @@ def solve(field, costs, rounds=True):
     return best
 
 
-def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False):
+def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False, first=False):
     """Решения поля способами, кроме сборки и жадной установки (их даёт _solve_general), каждое доведено
     глубокой переоптимизацией (_candidates), по порядку: распутывание, лучевые поиски (у нерешаемого поля - ещё
     и к фишке в углу), поиски «сначала дальние фишки», варианты большого поля (full - полная сборка окупается,
     rounds - с поисками по очереди; edge - полная сборка не окупилась, но поиски по очереди ROUNDS_EDGE_RUNS могут
-    обогнать ответ; spread - поиски по очереди с разнообразием лучей ROUNDS_SPREAD_RUNS), жадная установка
+    обогнать ответ; spread - поиски по очереди с разнообразием лучей ROUNDS_SPREAD_RUNS, first - ещё и такие поиски
+    с широким первым поиском ROUNDS_FIRST_RUNS), жадная установка
     в других порядках фишек (если полная сборка не окупается). Способы начинаются с конца (_run): сначала
     быстрые жадные установки, потом самые выгодные долгие поиски.
     pool - процессы, где способы решаются одновременно (ответы те же: каждый решается сам по себе);
@@ -1419,6 +1438,10 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         start = min(field.size, ROUNDS_SPREAD_MAX_CELLS)
         plan += [('Поиски по очереди с разнообразием лучей', 'rounds', (k, start, ROUNDS_SWEEPS, True, s))
                  for k, s in ROUNDS_SPREAD_RUNS]
+    if first:
+        start = min(field.size, ROUNDS_FIRST_MAX_CELLS)
+        plan += [('Поиски по очереди с разнообразием лучей', 'rounds', (k, start, ROUNDS_SWEEPS, True, s, f))
+                 for k, s, f in ROUNDS_FIRST_RUNS]
     if not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
     found = _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool)
@@ -1431,8 +1454,14 @@ def _method_name(title, kind, param, index=0):
     разнообразие или область, с которой начинаются поиски, возврат свободной клетки и окна на поздней стадии
     (index - номер решения варианта, _big_variant), у жадной установки - номер порядка"""
     if kind == 'rounds':
-        k, start, sweeps, center, spread = param
-        parts = ['обычный луч' if k == 1 else f'луч в {k} {"раза" if k in (2, 3, 4) else "раз"} шире']
+        k, start, sweeps, center, spread, *first = param
+
+        def times(k):
+            return f'в {k} {"раза" if k % 10 in (2, 3, 4) and k % 100 not in (12, 13, 14) else "раз"} шире'
+
+        parts = ['обычный луч' if k == 1 else f'луч {times(k)}']
+        if first:
+            parts.append(f'первый поиск {times(first[0])}')
         if spread:
             parts.append(f'разнообразие {spread}')
         else:
@@ -1460,13 +1489,14 @@ def _edge_rounds_pay(field, costs, best):
     return ch.check_order(field, costs, construct(field, costs)).target + bonus > best
 
 
-def _spread_rounds_pay(field, costs, best):
+def _spread_rounds_pay(field, costs, best, ratio):
     """Могут ли поиски по очереди с разнообразием лучей (ROUNDS_SPREAD_RUNS) обогнать ответ с F best на поле, где
-    полная сборка не окупилась: 100 * P (все фишки, какие можно, на местах) - ROUNDS_SPREAD_RATIO * (сумма
-    расстояний фишек до мест с ценами ходов) больше best. У случайного поля с ценами 1 - до 65 x 65 - 68 x 68"""
+    полная сборка не окупилась: 100 * P (все фишки, какие можно, на местах) - ratio * (сумма расстояний фишек
+    до мест с ценами ходов) больше best. У случайного поля с ценами 1 при ROUNDS_SPREAD_RATIO - до 65 x 65 - 68 x 68,
+    при ROUNDS_FIRST_RATIO (поиски ROUNDS_FIRST_RUNS) - до 75 x 75"""
     lower = full_solve_bounds(field, costs)[0]
     most = field.size - (1 if ch.is_solvable(field) else 2)
-    return ud.TILE_REWARD * most - ROUNDS_SPREAD_RATIO * lower > best
+    return ud.TILE_REWARD * most - ratio * lower > best
 
 
 def _begin(field, costs, method, kwargs):
@@ -1646,7 +1676,8 @@ def solve_middle(field, costs, stop_cells):
     return board.moves + [[tiles[t], d] for t, d in solve(sub, costs, rounds=False)]
 
 
-def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, windows=(), center=False, spread=0):
+def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, windows=(), center=False, spread=0,
+                 first=0):
     """Края поля - сборкой по линиям, пока не собранная область не станет не больше start_cells клеток,
     дальше по очереди: лучевые поиски по области (ROUNDS_VARIANTS, как по отдельному полю), где они застряли -
     одна линия сборкой, и снова поиски в оставшейся области. Поиски на большой области застревают быстро:
@@ -1660,9 +1691,12 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
     На поздней стадии беспорядок у края области, где будет следующая линия, решается отдельным полем
     (_edge_window) с первой области, где это получается, и до конца. Если windows не пусто, возвращается список:
     ходы и решение с окнами (или None) для каждой пары из windows.
-    spread - разнообразие лучей (beam) всех поисков, и в окнах: с ним поиски идут и на свежей большой области"""
+    spread - разнообразие лучей (beam) всех поисков, и в окнах: с ним поиски идут и на свежей большой области.
+    first - во сколько раз шире обычного луч самого первого поиска (по свежей области, где начинаются поиски);
+    0 - как у остальных (scale)"""
     most = field.size - (1 if ch.is_solvable(field) else 2)
     fails = 0   # области подряд, где возврат свободной клетки не окупился
+    wide = [first]  # луч первого поиска (0 - первый поиск уже был)
     alts = [None] * len(windows)    # решения с окнами (ходы), когда они посчитаны
     now = None                      # сейчас идёт решение с окнами: (линий, level); None - обычное
 
@@ -1677,8 +1711,10 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
 
         def beams():
             for far, pull in ROUNDS_VARIANTS:
-                beam(region, states=scale * BEAM_STATES_PER_CELL * region.size, far=far, pull=pull, even=True,
-                     max_width=scale * ROUNDS_MAX_WIDTH, spread=spread)
+                k = wide[0] or scale
+                wide[0] = 0
+                beam(region, states=k * BEAM_STATES_PER_CELL * region.size, far=far, pull=pull, even=True,
+                     max_width=k * ROUNDS_MAX_WIDTH, spread=spread)
 
         beams()
         if sweeps and fails < ROUNDS_SWEEP_GIVE_UP:
@@ -1818,8 +1854,8 @@ def _big_variant(kind, field, costs, param):
     if kind == 'middle':
         found = [solve_middle(field, costs, param)]
     else:
-        scale, start, sweeps, center, spread = param
-        found = solve_rounds(field, costs, start, scale, sweeps, ROUNDS_WINDOWS, center, spread)
+        scale, start, sweeps, center, spread, *first = param
+        found = solve_rounds(field, costs, start, scale, sweeps, ROUNDS_WINDOWS, center, spread, *first)
     return [None if moves is None else polish(field, costs, moves) for moves in found]
 
 
