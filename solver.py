@@ -359,17 +359,23 @@ ROUNDS_SPREAD_MAX_CELLS = 70 * 70
 # остальное время уходит на позднюю стадию. На полях от 55 x 55 при spread 64 он застревает: у луча расположения
 # со свободной клеткой в 64-80 зонах из 400-576, и когда поле вокруг них собрано, дальше луч не идёт (70 x 70:
 # сумма расстояний фишек до мест меньше на 26%, 2,05 хода на единицу). Со spread 128 и лучом первого поиска
-# в 4 раза шире (по 5 расположений в 128 зонах) - меньше на 98%, 1,61 хода на единицу. Варианты ROUNDS_FIRST_RUNS
-# (во сколько раз шире луч, spread, во сколько раз шире луч первого поиска) одни дают 58 x 58 F 122 119,
-# 59 x 59 125 552, 60 x 60 121 058, 70 x 70 102 530 (с ROUNDS_SPREAD_RUNS в пределе 30 минут было 111 155,
-# 95 110, 112 668, 30 420), за 9-15 минут; на 30 x 30 - 50 x 50 - меньше, чем с ROUNDS_SPREAD_RUNS, а spread 64 и 100
-# на 58 x 58 - 60 x 60 хуже 128. Они идут на поле от ROUNDS_FIRST_MIN_CELLS клеток, если полная сборка окупается
-# или 100 * P - ROUNDS_FIRST_RATIO * (сумма расстояний фишек до мест с ценами ходов) больше ответа, с области
-# до ROUNDS_FIRST_MAX_CELLS клеток
-ROUNDS_FIRST_RUNS = ((1, 128, 4),)
+# в 4 раза шире (по 5 расположений в 128 зонах) - меньше на 98%, 1,61 хода на единицу. Чем больше область, тем шире
+# нужен этот луч: у вариантов ROUNDS_FIRST_RUNS (во сколько раз шире луч, клеток области на единицу ширины) луч
+# первого поиска в first раз шире обычного, first - клеток области / клеток на единицу (округлённо), spread -
+# ROUNDS_FIRST_ZONES * first (так же по 5 расположений в зоне). Лучшие first: на 58 x 58 - 60 x 60 - 5-6, на 70 x 70 - 7
+# (F 120 106; с first 4 - 102 530, 5 - 108 116, 6 - 110 668, 8 - 118 090). Без предела времени эти варианты дают
+# 58 x 58 F 127 555, 59 x 59 127 608, 60 x 60 126 218, 70 x 70 120 106, 75 x 75 105 567 (first 8), 80 x 80 87 069
+# (first 9, со всего поля; с области 75 x 75, где края - сборкой, - 34 419), по 1,61-1,62 хода на единицу суммы
+# расстояний фишек до мест, за 8-16 минут, на 75 x 75 - 20, на 80 x 80 - 27. С first 4 и spread 128 было 122 119,
+# 125 552, 121 058, 102 530, 58 083, 24 357, с ROUNDS_SPREAD_RUNS в пределе 30 минут - 111 155, 95 110, 112 668, 30 420;
+# на 30 x 30 - 50 x 50 эти варианты дают меньше, чем ROUNDS_SPREAD_RUNS. Они идут на поле от ROUNDS_FIRST_MIN_CELLS
+# клеток, если полная сборка окупается или 100 * P - ROUNDS_FIRST_RATIO * (сумма расстояний фишек до мест с ценами
+# ходов) больше ответа, с области до ROUNDS_FIRST_MAX_CELLS клеток
+ROUNDS_FIRST_RUNS = ((1, 700), (1, 600))
+ROUNDS_FIRST_ZONES = 32
 ROUNDS_FIRST_MIN_CELLS = 55 * 55
-ROUNDS_FIRST_RATIO = 1.8
-ROUNDS_FIRST_MAX_CELLS = 75 * 75
+ROUNDS_FIRST_RATIO = 1.7
+ROUNDS_FIRST_MAX_CELLS = 80 * 80
 # способы решения (распутывание, лучевые поиски, варианты большого поля) друг от друга не зависят: если
 # workers > 1, на поле от PARALLEL_MIN_CELLS клеток они решаются одновременно в отдельных процессах
 # (не больше workers), ответ тот же, что по очереди. main.py ставит worker_count(): по числу ядер процессора,
@@ -1450,7 +1456,7 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     if first:
         start = min(field.size, ROUNDS_FIRST_MAX_CELLS)
         plan += [('Поиски по очереди с разнообразием лучей', 'rounds', (k, start, ROUNDS_SWEEPS, True, s, f))
-                 for k, s, f in ROUNDS_FIRST_RUNS]
+                 for k, s, f in _first_runs(start)]
     if not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
     found = _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool)
@@ -1498,11 +1504,21 @@ def _edge_rounds_pay(field, costs, best):
     return ch.check_order(field, costs, construct(field, costs)).target + bonus > best
 
 
+def _first_runs(cells):
+    """Варианты поисков по очереди с широким первым поиском (ROUNDS_FIRST_RUNS, без повторов) на области из cells
+    клеток: (во сколько раз шире луч, spread, во сколько раз шире луч первого поиска)"""
+    runs = []
+    for k, per in ROUNDS_FIRST_RUNS:
+        first = max(1, round(cells / per))
+        runs.append((k, ROUNDS_FIRST_ZONES * first, first))
+    return list(dict.fromkeys(runs))
+
+
 def _spread_rounds_pay(field, costs, best, ratio):
     """Могут ли поиски по очереди с разнообразием лучей (ROUNDS_SPREAD_RUNS) обогнать ответ с F best на поле, где
     полная сборка не окупилась: 100 * P (все фишки, какие можно, на местах) - ratio * (сумма расстояний фишек
     до мест с ценами ходов) больше best. У случайного поля с ценами 1 при ROUNDS_SPREAD_RATIO - до 65 x 65 - 68 x 68,
-    при ROUNDS_FIRST_RATIO (поиски ROUNDS_FIRST_RUNS) - до 75 x 75"""
+    при ROUNDS_FIRST_RATIO (поиски ROUNDS_FIRST_RUNS) - до 83 x 83 - 84 x 84"""
     lower = full_solve_bounds(field, costs)[0]
     most = field.size - (1 if ch.is_solvable(field) else 2)
     return ud.TILE_REWARD * most - ratio * lower > best

@@ -760,11 +760,20 @@ class TestBigVariants(unittest.TestCase):
                [(k, cells, sv.ROUNDS_SWEEPS, True, s) for k, s in sv.ROUNDS_MID_SPREAD_RUNS] for cells in (125, 224)]
         edge = [(k, start, sv.ROUNDS_SWEEPS, True, 0) for k, start in sv.ROUNDS_EDGE_RUNS]
         spread = [(k, 2500, sv.ROUNDS_SWEEPS, True, s) for k, s in sv.ROUNDS_SPREAD_RUNS]
-        first = [(k, 2500, sv.ROUNDS_SWEEPS, True, s, f) for k, s, f in sv.ROUNDS_FIRST_RUNS]
+        first = [(k, 2500, sv.ROUNDS_SWEEPS, True, s, f) for k, s, f in sv._first_runs(2500)]
         self.assertEqual(rounds, mid + [[]] * 3 + [edge, [], spread, spread + first])
         greedy = [('greedy', seed) for seed in range(1, sv.GREEDY_ORDERS + 1)]
         self.assertEqual(plans[-2], [('rounds', p) for p in spread] + greedy)
         self.assertEqual(plans[-1], [('rounds', p) for p in spread + first] + greedy)
+
+    def test_first_runs(self):
+        """Ширина первого поиска - по размеру области (ROUNDS_FIRST_RUNS): на 58 x 58 луч первого поиска в 5 и 6 раз
+        шире обычного, на 70 x 70 - в 7 и 8 раз, spread - ROUNDS_FIRST_ZONES на единицу ширины; одинаковые варианты
+        не повторяются (на 50 x 50 оба - в 4 раза), луч не уже обычного"""
+        zones = sv.ROUNDS_FIRST_ZONES
+        for cells, firsts in ((58 * 58, (5, 6)), (70 * 70, (7, 8)), (50 * 50, (4,)), (10, (1,))):
+            with self.subTest(cells=cells):
+                self.assertEqual(sv._first_runs(cells), [(1, zones * f, f) for f in firsts])
 
     def test_method_name(self):
         """Названия способов для вывода (answer_method): у поисков по очереди - ширина луча, разнообразие или
