@@ -431,6 +431,52 @@ class TestBeam(unittest.TestCase):
                 if costs.max() == 1:
                     self.assertEqual(runs[1][1], runs[2][1])
 
+    @unittest.skipIf(sv.fastbeam is None, 'нет numba')
+    def test_fast_beam(self):
+        """Лучевой поиск в машинном коде (fastbeam) делает те же ходы, что на numpy: разные цены, far, pull, even,
+        нерешаемое поле, закреплённые клетки, разнообразие лучей, строки длиннее 62 клеток, очистка множества
+        бывших расположений (таблица с самого начала мала)"""
+        rng = random.Random(1)
+
+        def field_of(rows, cols, solvable=True, solved_rows=0):
+            while True:
+                rest = list(range(solved_rows * cols + 1, rows * cols)) + [E]
+                rng.shuffle(rest)
+                field = np.array(list(range(1, solved_rows * cols + 1)) + rest).reshape(rows, cols)
+                if ch.is_solvable(field) == solvable:
+                    return field
+
+        unsolvable = field_of(6, 7, solvable=False)
+        spread = dict(spread=64, far=0.1, pull=1.0, even=True, max_width=2500)
+        cases = [(field_of(5, 5), [1, 1, 1, 1], 0, {}),
+                 (field_of(10, 10), [2, 1, 1, 1], 0, dict(far=0.2, pull=0.5, even=True)),
+                 (field_of(10, 10), [0, 1, 2, 5], 0, dict(far=0.1, pull=0.25)),
+                 (unsolvable, [1, 1, 1, 1], 0, dict(defect=sv.defect_cells(unsolvable, np.array([1, 1, 1, 1]))[0])),
+                 (field_of(9, 9, solved_rows=2), [1, 1, 1, 1], 2, {}),
+                 (field_of(17, 17), [1, 1, 1, 1], 0, spread),
+                 (field_of(4, 70), [1, 1, 1, 1], 0, {}),
+                 (field_of(10, 10), [1, 1, 1, 1], 0, dict(seen_bits=16)),
+                 (field_of(16, 16), [1, 1, 1, 1], 0, dict(spread, seen_bits=16))]
+        for field, costs, locked, kw in cases:
+            costs = np.array(costs)
+            shown = {k: v for k, v in kw.items() if k != 'defect'}
+            with self.subTest(shape=field.shape, costs=costs.tolist(), **shown):
+                kw = dict(kw)
+                bits = kw.pop('seen_bits', sv._CodeSet.MAX_BITS)
+                runs = []
+                for fast in (False, True):
+                    board = sv.Board(field, costs)
+                    for x in range(locked * field.shape[1]):
+                        board.locked[x] = 1
+                    small = bits < sv._CodeSet.MAX_BITS
+                    with mock.patch.object(sv, 'FAST_BEAM', fast), mock.patch.object(sv._CodeSet, 'MAX_BITS', bits), \
+                            mock.patch.object(sv._CodeSet, 'spare', None if small else sv._CodeSet.spare), \
+                            mock.patch.object(sv, 'BEAM_SEEN_LEVELS', 10 if small else sv.BEAM_SEEN_LEVELS):
+                        sv.beam(board, **kw)
+                    runs.append(board.moves)
+                self.assertGreater(len(runs[0]), 0)
+                self.assertEqual(runs[1], runs[0])
+
     def test_out_of_line(self):
         """Сколько своих фишек выйдут из линии (все, кроме самой длинной возрастающей цепочки) - как простым
         перебором: в линиях до 16 клеток (по таблице переходов), 17-62 (битами) и длиннее"""

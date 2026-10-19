@@ -42,7 +42,8 @@
    может дойти до конца, а сборка оставляет лишнюю фишку только в последнем блоке. На полях до 16 клеток
    пробуются все такие клетки (на 4 x 4 - точный оптимум на 22 полях из 24), на больших - три, а от 25 клеток
    к лучшей из них ищет ещё и очень широкий луч.
-   В ответ идёт вариант с наибольшей F.
+   В ответ идёт вариант с наибольшей F. Если установлена numba, шаги лучевого поиска идут в машинном коде
+   (fastbeam.py): ходы те же, а поиск в 2,5-13 раз быстрее (на больших полях - больше всего).
 8. Поля от 10 до 16 клеток (4 x 4, 3 x 5, 3 x 4, 2 x 5 - 2 x 7) решаются точно (exact_search): A* по расположениям
    с оценкой по аддитивным базам шаблонов (группы до 5 фишек, максимум по двум разбиениям фишек на группы),
    к собранному полю, у нерешаемого - к лучшему из расположений с P = N*M - 2. Границу поиску даёт быстрое
@@ -85,6 +86,10 @@ from itertools import combinations
 import numpy as np
 import defines as ud
 import checker as ch
+try:
+    import fastbeam     # шаги лучевого поиска в машинном коде, если установлена numba (pip install numba)
+except ImportError:
+    fastbeam = None
 
 EMPTY = ud.EMPTY_CELL_VALUE
 
@@ -194,6 +199,10 @@ BEAM_SEEN_LEVELS = 5000
 # на поле до BEAM_TABLE_CELLS клеток расстояния фишек до мест и вклады в хеш берутся из таблиц n x n, на большем -
 # считаются (таблицы заняли бы на 60 x 60 по 100 МБ)
 BEAM_TABLE_CELLS = 1024
+# шаги лучевого поиска - в машинном коде (fastbeam, нужна numba): ходы те же, что на numpy, а на больших полях,
+# где луч узкий, поиск в несколько раз быстрее (на numpy каждый ход стоит ещё около 0,5 мс на вызовы numpy)
+FAST_BEAM = True
+FAST_BEAM_BATCH = 256   # ходов в одном вызове fastbeam.levels (не больше): между вызовами проверяется предел времени
 # разнообразие луча (beam(..., spread)): в одной зоне BEAM_ZONE x BEAM_ZONE клеток свободная клетка - не больше
 # чем у ширины луча / spread расположений уровня
 BEAM_ZONE = 3
@@ -2487,6 +2496,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     rows, cols, n = board.rows, board.cols, board.size
     if n > 1 << 16:     # номер в расположении - не больше двух байт
         return
+    fast = FAST_BEAM and fastbeam is not None
     if states is None:
         states = BEAM_STATES_PER_CELL * n
     blank = n - 1   # в расположении фишка t - это номер t-1 (клетка её места), свободная клетка - n-1
@@ -2518,7 +2528,8 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         return ((Q.astype(np.uint64) * np.uint64(n) + T.astype(np.uint64)) * np.uint64(0x9E3779B97F4A7C15)
                 + np.uint64(0x632BE59BD9B4E019)) * np.uint64(0xBF58476D1CE4E5B9)
 
-    if n <= BEAM_TABLE_CELLS:   # по таблицам n x n быстрее, но на большом поле они огромны (60 x 60 - по 100 МБ)
+    # по таблицам n x n быстрее, но на большом поле они огромны (60 x 60 - по 100 МБ); fastbeam считает без них
+    if n <= BEAM_TABLE_CELLS and not fast:
         dist_tab = np.zeros((n, n), np.int64)
         dist_tab[:n-1] = dist(np.arange(n-1)[:, None], np.arange(n)[None, :])
         zob_tab = zob(np.arange(n)[:, None], np.arange(n)[None, :])
@@ -2559,7 +2570,8 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     width = max(1, min(max_width, states // (2*md + 10)))
     # расположения уровня - в строках row таблицы S на ширину луча: первый выбранный потомок расположения
     # берёт его строку, остальные - копии в свободных строках (копировать весь уровень дорого на больших полях)
-    S = np.empty((width, n), np.uint8 if n <= 256 else np.uint16)
+    # (в fastbeam - всегда по два байта на номер: один вид таблицы - одна компиляция)
+    S = np.empty((width, n), np.uint8 if n <= 256 and not fast else np.uint16)
     S[0] = start
     row = np.zeros(1, np.int64)
     LR0, LC0 = LR, LC
@@ -2611,7 +2623,11 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
             out[new] = counted[back]
         return out
 
-    while best[0] > 0 and len(parents) - best[2] <= BEAM_STALL and not _late():
+    if fast:    # те же ходы в машинном коде
+        best = _fast_levels(seen, parents, best, S, LR, LC, RK, CK, Z, H, G, C, (SX, SY, M) if pull else None,
+                            offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of if spread else None,
+                            cap if spread else 0, (c_up, c_down, c_left, c_right), far, unit, pull, even)
+    while not fast and best[0] > 0 and len(parents) - best[2] <= BEAM_STALL and not _late():
         J = Z[:, None] + offs[None, :]
         P, D = np.nonzero(valid[Z] & (J != BACK[:, None]))    # по родителям, у каждого - по направлениям
         if not len(P):
@@ -2749,6 +2765,69 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     for d in reversed(path):
         z += int(offs[d])
         board.step_blank(z)
+
+
+def _fast_levels(seen, parents, best, S, LR, LC, RK, CK, Z, H, G, C, sums, offs, valid, step, home_r, home_c,
+                 cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even):
+    """Ходы beam в машинном коде (fastbeam.levels) пачками, между пачками - проверка предела времени (_late); пачка
+    растёт, пока идёт меньше 5 мс. Родители и направления ходов добавляются в parents, расположения - в множество
+    seen (таблица растёт здесь, до пачки, а очищается, как в _CodeSet.add, в fastbeam). Возвращает лучшее
+    (оценка, стоимость, номер хода, номер в уровне)"""
+    width = len(S)
+
+    def full(a, dtype=np.int64):
+        b = np.zeros(width, dtype)
+        b[:len(a)] = a
+        return b
+
+    Z, H, G, C = full(Z), full(H), full(G), full(C, np.uint64)
+    BACK, row = np.full(width, -1, np.int64), np.zeros(width, np.int64)
+    SX, SY, M = (full(a) for a in sums) if sums is not None else (np.zeros(0, np.int64),) * 3
+    zone_of = np.zeros(1, np.int64) if zone_of is None else zone_of
+    info = np.zeros(fastbeam.INFO, np.int64)
+    info[fastbeam.SIZE] = 1
+    info[fastbeam.BEST_H:fastbeam.BEST_I + 1] = best
+    info[fastbeam.COUNT] = seen.count
+    info[fastbeam.SHIFT] = 64 - seen.bits
+    log = np.empty(len(seen.table) // _CodeSet.CLEAR_ALL + 1, np.int64)
+    clear_at = max(len(seen.table), 1 << _CodeSet.MAX_BITS) * _CodeSet.LOAD
+    cu, cd, cl, cr = (int(c) for c in costs)
+    rows, cols = LR.shape[1], LC.shape[1]
+    memo_keys, memo_vals = np.zeros(1 << fastbeam.MEMO_BITS, np.uint64), np.zeros(1 << fastbeam.MEMO_BITS, np.int8)
+    batch = 1
+    while not _late():
+        need = int(info[fastbeam.COUNT]) + batch * width
+        if need > len(seen.table) * _CodeSet.LOAD and seen.bits < _CodeSet.MAX_BITS:
+            bits = seen.bits
+            while (1 << bits) * _CodeSet.LOAD < need and bits < _CodeSet.MAX_BITS:
+                bits += 1
+            old = seen.table[seen.table != 0]
+            seen.table = None
+            seen.table, seen.bits, seen.written = np.zeros(1 << bits, np.uint64), bits, []
+            log = np.empty(len(seen.table) // _CodeSet.CLEAR_ALL + 1, np.int64)
+            info[fastbeam.SHIFT], info[fastbeam.WRITTEN] = 64 - bits, 0
+            fastbeam.rehash(old, seen.table, np.uint64(64 - bits), log, info)
+            old = None
+        par, plen = np.empty((batch, width), np.uint32), np.zeros(batch, np.int64)
+        t = time.perf_counter()
+        fastbeam.levels(
+            S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, seen.table, log, memo_keys, memo_vals, info,
+            offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of, rows, cols, cu, cd, cl, cr,
+            float(far), float(far * unit), int(unit), float(pull * unit), bool(even), float(pull), int(cap), BEAM_STALL,
+            float(clear_at))
+        t = time.perf_counter() - t
+        parents.extend(par[i, :plen[i]] for i in range(int(info[fastbeam.STEPS])))
+        if info[fastbeam.DONE]:
+            break
+        if t < 0.005:
+            batch = min(2 * batch, FAST_BEAM_BATCH, max(1, (1 << 22) // width))
+        elif t > 0.02:
+            batch = max(1, batch // 2)
+    seen.count = int(info[fastbeam.COUNT])
+    if seen.written is not None:
+        w = int(info[fastbeam.WRITTEN])
+        seen.written = None if w < 0 else seen.written + [log[:w]]
+    return tuple(int(v) for v in info[fastbeam.BEST_H:fastbeam.BEST_I + 1])
 
 
 def _within_cap(zone, used, cap):
