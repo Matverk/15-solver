@@ -245,7 +245,8 @@ if __name__ == '__main__':
             else:
                 print(f'{ud.INFO_LOG_KW} Без предела времени решения')
             if sv.fastbeam is None:
-                print(f'{ud.INFO_LOG_KW} Лучевой поиск - на numpy; с numba (pip install numba) он в 2-13 раз быстрее')
+                print(f'{ud.INFO_LOG_KW} Лучевой поиск - на numpy, переоптимизация ходов - на Python; с numba '
+                      f'(pip install numba) они в 2-20 раз быстрее')
             time_solve_start = time.perf_counter()
             order = np.array(sv.solve(field, costs), dtype=int).reshape(-1, 2)
             time_solve_end = time.perf_counter()

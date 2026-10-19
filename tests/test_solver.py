@@ -158,6 +158,46 @@ class TestPolish(unittest.TestCase):
                 after_total += after.cost
         self.assertLess(after_total, 0.9 * before_total)
 
+    @unittest.skipIf(sv.fastpolish is None, 'нет numba')
+    def test_fast_polish(self):
+        """Переоптимизация в машинном коде (fastpolish) даёт те же ходы, что на Python: цены с нулями и разные по
+        направлениям, обычная и глубокая (окна до 16 клеток, участки до 24-40 шагов), с конфликтами в линиях и без них,
+        длинный путь (много пачек шагов), путь, который становится длиннее, чем помещается в массивы (тогда они
+        растут); глубокая переоптимизация целиком (на Python - с кэшем поисков)"""
+        rng = random.Random(3)
+        statuses = []
+        run = sv.fastpolish.run
+
+        def counted(*args):
+            statuses.append(run(*args))
+            return statuses[-1]
+
+        deep = (sv.DEEP_POLISH_SHAPES, 5000, 24)
+        cases = [((rng.randint(3, 8), rng.randint(3, 8)), costs, kind) for costs in ((0, 0, 30, 30), (30, 30, 0, 0))
+                 for _ in range(6) for kind in ((), deep)]
+        cases += [((10, 10), (1, 4, 1, 1), (sv.DEEP_POLISH_SHAPES, 20000, 30)), ((15, 15), (1, 1, 1, 1), ()),
+                  ((15, 15), (1, 1, 1, 1), deep), ((9, 6), (2, 0, 1, 5), ((((2, 2), (1, 6)), 50, None)))]
+        cases += [((rng.randint(3, 6), rng.randint(3, 6)), [rng.choice([0, 1, 1, 2, 30]) for _ in range(4)], kind)
+                  for _ in range(4) for kind in ((sv.DEEP_POLISH_SHAPES, 20000, 30, True),
+                                                 (sv.DEEP_POLISH_SHAPES, 50000, 40, True), 'deep_polish')]
+        changed = 0
+        for (rows, cols), costs, kind in cases:
+            field, costs = random_field(rng, rows, cols), np.array(costs)
+            moves = sv.construct(field, costs)
+            with self.subTest(field=field.tolist(), costs=costs.tolist(), kind=kind):
+                runs = []
+                for fast in (False, True):
+                    sv._window_results.clear()
+                    with mock.patch.object(sv, 'FAST_POLISH', fast), mock.patch.object(sv, 'FAST_POLISH_SPARE', 0.0), \
+                            mock.patch.object(sv.fastpolish, 'run', counted):
+                        runs.append(sv.deep_polish(field, costs, moves) if kind == 'deep_polish' else
+                                    sv.polish(field, costs, moves, *kind))
+                self.assertEqual(runs[1], runs[0])
+                changed += runs[0] != moves
+        self.assertGreater(changed, len(cases) - 3)
+        self.assertIn(sv.fastpolish.GROW, statuses)
+        self.assertGreater(statuses.count(sv.fastpolish.BATCH), 5)
+
     def test_box_path_conflicts(self):
         """Поиск в окне с конфликтами в линиях находит пути той же стоимости, что и без них (оценка
         не завышает стоимость), и найденный путь переводит расположение start в goal"""

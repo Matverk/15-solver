@@ -43,7 +43,8 @@
    пробуются все такие клетки (на 4 x 4 - точный оптимум на 22 полях из 24), на больших - три, а от 25 клеток
    к лучшей из них ищет ещё и очень широкий луч.
    В ответ идёт вариант с наибольшей F. Если установлена numba, шаги лучевого поиска идут в машинном коде
-   (fastbeam.py): ходы те же, а поиск в 2,5-13 раз быстрее (на больших полях - больше всего).
+   (fastbeam.py): ходы те же, а поиск в 2,5-13 раз быстрее (на больших полях - больше всего); переоптимизация
+   ходов тоже (fastpolish.py): тот же путь в 7-20 раз быстрее.
 8. Поля от 10 до 16 клеток (4 x 4, 3 x 5, 3 x 4, 2 x 5 - 2 x 7) решаются точно (exact_search): A* по расположениям
    с оценкой по аддитивным базам шаблонов (группы до 5 фишек, максимум по двум разбиениям фишек на группы),
    к собранному полю, у нерешаемого - к лучшему из расположений с P = N*M - 2. Границу поиску даёт быстрое
@@ -81,7 +82,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from functools import partial
+from functools import lru_cache, partial
 from itertools import combinations
 import numpy as np
 import defines as ud
@@ -90,6 +91,10 @@ try:
     import fastbeam     # шаги лучевого поиска в машинном коде, если установлена numba (pip install numba)
 except ImportError:
     fastbeam = None
+try:
+    import fastpolish   # переоптимизация ходов в машинном коде (тоже нужна numba)
+except ImportError:
+    fastpolish = None
 
 EMPTY = ud.EMPTY_CELL_VALUE
 
@@ -111,6 +116,10 @@ FINAL_BLOCK_MAX_CELLS = 6   # последний блок, который реш
 # свободной клетки заменяется самым дешёвым, и предел числа состояний в одном поиске
 POLISH_SHAPES = ((3, 3), (2, 4), (4, 2))
 POLISH_NODE_LIMIT = 300
+# переоптимизация - в машинном коде (fastpolish, нужна numba): тот же путь, что на Python (те же поиски в том же
+# порядке), а в 7-20 раз быстрее
+FAST_POLISH = True
+FAST_POLISH_SPARE = 1.0     # место в массивах пути - с запасом в такую долю его длины (путь бывает и длиннее)
 # дополнительная переоптимизация результата (deep_polish): формы прямоугольников; решения длиннее
 # LIGHT ходов получают один лёгкий проход, не длиннее HEAVY - ещё и проходы участками до 40 ходов
 # с оценкой по конфликтам в линиях (_box_path_lc) и отдельно без неё, берётся лучшее
@@ -3411,6 +3420,7 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
     когда путь выбирается ради попутного сдвига фишек к их местам (около 2,5% ходов полной сборки).
     conflicts=True - поиск с оценкой по конфликтам в линиях (_box_path_lc).
     cache - словарь для результатов поисков (_window_results), чтобы не повторять одинаковые.
+    С numba цикл идёт в машинном коде (_fast_polish): путь тот же, кэш не нужен.
     С пределом времени переоптимизация кончается за долю POLISH_STOP_SHARE запаса на доделку до него: дальше путь
     остаётся как был"""
     rows, cols = field.shape
@@ -3425,6 +3435,9 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
     for _, d in moves:
         path.append(path[-1] - offset[d])
     fits = {(h, w) for a, b in shapes for h in range(1, a+1) for w in range(1, b+1)}
+    if FAST_POLISH and fastpolish is not None:
+        return _fast_polish(state, path, cols, tuple(sorted(fits)), step_cost, tile_costs, node_limit, max_len,
+                            conflicts, dir_of_step)
     geometry = {}   # (h, w) -> соседи клеток прямоугольника с ценами шагов и таблица расстояний (_box_geometry)
     search = _box_path_lc if conflicts else _box_path
     start_state = state[:]
@@ -3521,6 +3534,85 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
         else:
             out.append([tile, d])
     return out
+
+
+@lru_cache(maxsize=16)
+def _polish_tables(fits, tile_costs):
+    """Для _fast_polish: какие размеры прямоугольника (строк, столбцов) подходят, соседи клеток прямоугольника
+    (сверху, снизу, слева, справа; -1 - нет) и расстояния [ширина, место фишки, клетка] - как в _box_geometry"""
+    side = max(max(f) for f in fits) + 2
+    fit = np.zeros((side, side), np.bool_)
+    adj = np.full((side, side, 4, 16), -1, np.int64)
+    for h, w in fits:
+        fit[h, w] = True
+        for q in range(h*w):
+            r, c = divmod(q, w)
+            adj[h, w, :, q] = (q-w if r > 0 else -1, q+w if r+1 < h else -1, q-1 if c > 0 else -1,
+                               q+1 if c+1 < w else -1)
+    c_down, c_up, c_right, c_left = tile_costs
+    dist = np.zeros((side, 16, 16), np.int64)
+    for w in range(1, side):
+        for g in range(16):
+            for q in range(16):
+                dr, dc = g // w - q // w, g % w - q % w
+                dist[w, g, q] = (dr*c_down if dr > 0 else -dr*c_up) + (dc*c_right if dc > 0 else -dc*c_left)
+    return fit, adj, dist
+
+
+def _fast_polish(state, path, cols, fits, step_cost, tile_costs, node_limit, max_len, conflicts, dir_of_step):
+    """Цикл polish в машинном коде (fastpolish.run) пачками шагов пути, между пачками - проверка предела времени
+    (_late) и сообщение о ходе; пачка растёт, пока идёт меньше 5 мс"""
+    fit, adj, dist = _polish_tables(fits, tile_costs)
+    c_down, c_up, c_right, c_left = tile_costs
+    cst = np.array([step_cost[-cols], step_cost[cols], step_cost[-1], step_cost[1]], np.int64)
+    bits = max(8, (8*node_limit + 8).bit_length())  # в поиске до 4 * node_limit + 1 расположений, мест - вдвое больше
+    tk, tp = np.empty(1 << bits, np.uint64), np.empty(1 << bits, np.uint64)
+    tg, tz, tgen = np.empty(1 << bits, np.int64), np.empty(1 << bits, np.int64), np.zeros(1 << bits, np.int64)
+    heap = 4*node_limit + 2
+    hf, hh, hz = (np.empty(heap, np.int64) for _ in range(3))
+    hc = np.empty(heap, np.uint64)
+    out = np.empty(node_limit + 2, np.int64)
+    n = len(path)
+    rest, done = (np.empty(n + int(n * FAST_POLISH_SPARE) + 1, np.int64) for _ in range(2))
+    rest[:n] = path[::-1]
+    cells = np.array(state, np.int64)
+    var = np.zeros(fastpolish.VARS, np.int64)
+    var[fastpolish.RESTART], var[fastpolish.FAILED], var[fastpolish.TOP] = 1, -1, n - 1
+    dq, dv = np.zeros((4, fastpolish.DQ), np.int64), np.zeros((4, fastpolish.DQ), np.int64)
+    dh, dn = np.zeros(4, np.int64), np.zeros(4, np.int64)
+    start, goal = np.zeros(16, np.int64), np.zeros(16, np.int64)
+    scratch = [np.zeros(16, np.int64) for _ in range(3)]   # для поиска с конфликтами в линиях
+    shift = np.uint64(64 - bits)
+    chunk = 1
+    while True:
+        s = int(var[fastpolish.S])
+        t = time.perf_counter()
+        status = fastpolish.run(var, rest, done, cells, cols, EMPTY, fit, -1 if max_len is None else max_len,
+                                node_limit, (s // 256 + chunk) * 256, cst, adj, dist, bool(conflicts), c_up + c_down,
+                                c_left + c_right, *scratch, dq, dv, dh, dn, tk, tg, tp, tz, tgen, shift, hf, hh, hz,
+                                hc, start, goal, out)
+        t = time.perf_counter() - t
+        if status == fastpolish.GROW:   # путь стал длиннее, чем помещается
+            rest, done = (np.concatenate((a, np.empty(len(a), np.int64))) for a in (rest, done))
+            continue
+        if status == fastpolish.FINISHED or _late(POLISH_STOP_SHARE):
+            break   # путь и так верный: дальше он не переоптимизирован
+        now = int(var[fastpolish.S])
+        if progress is not None and now // 4096 != s // 4096:
+            _report(f'пройдено {100*now // (now + int(var[fastpolish.TOP]) + 1)}% ходов')
+        if t < 0.005:
+            chunk = min(2*chunk, 1 << 12)
+        elif t > 0.02:
+            chunk = max(1, chunk // 2)
+    s, top = int(var[fastpolish.S]), int(var[fastpolish.TOP])
+    path = np.concatenate((done[:s], rest[top::-1]))
+    dirs = np.array([dir_of_step[-cols], dir_of_step[cols], dir_of_step[-1], dir_of_step[1]], np.int64)
+    opposite = np.zeros(max(OPPOSITE_DIR) + 1, np.int64)
+    for d, o in OPPOSITE_DIR.items():
+        opposite[d] = o
+    tiles, kinds = np.empty(len(path), np.int64), np.empty(len(path), np.int64)
+    k = fastpolish.to_moves(path, np.array(state, np.int64), cols, EMPTY, dirs, opposite, tiles, kinds)
+    return [[t, d] for t, d in zip(tiles[:k].tolist(), kinds[:k].tolist())]
 
 
 def _box_geometry(h, w, cost_up, cost_down, cost_left, cost_right, tile_costs):
