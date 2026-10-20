@@ -103,6 +103,10 @@ try:
     import fastpolish   # переоптимизация ходов в машинном коде (тоже нужна numba)
 except ImportError:
     fastpolish = None
+try:
+    import gpubeam      # шаги лучевого поиска на видеокарте (pip install numba-cuda[cu12] cupy-cuda12x)
+except Exception:       # нет пакетов или они не подходят к numpy
+    gpubeam = None
 
 EMPTY = ud.EMPTY_CELL_VALUE
 
@@ -233,6 +237,11 @@ FAST_BEAM_BATCH = 256   # ходов в одном вызове fastbeam.levels 
 # поиск, который должен кончиться к сроку (beam(..., until)): ширина луча пересчитывается через каждые столько секунд
 # по замеренной скорости
 BEAM_ADAPT_SECONDS = 0.5
+# шаги лучевого поиска - на видеокарте (gpubeam, нужны numba-cuda и cupy), если она есть и GPU_BEAM: ходы те же, что
+# у fastbeam. Пока это опыт (tools/gpubench.py), по умолчанию выключено
+GPU_BEAM = False
+GPU_BEAM_MIN_WIDTH = 4096   # луч уже - на процессоре: на видеокарте у каждого хода есть постоянная доля времени
+GPU_BEAM_BATCH = 64     # ходов за один вызов gpubeam.Beam.run (не больше): между вызовами проверяется предел времени
 # разнообразие луча (beam(..., spread)): в одной зоне BEAM_ZONE x BEAM_ZONE клеток свободная клетка - не больше
 # чем у ширины луча / spread расположений уровня
 BEAM_ZONE = 3
@@ -2804,7 +2813,8 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     rows, cols, n = board.rows, board.cols, board.size
     if n > 1 << 16:     # номер в расположении - не больше двух байт
         return 0
-    fast = FAST_BEAM and fastbeam is not None
+    gpu = GPU_BEAM and gpubeam is not None and max(rows, cols) <= gpubeam.MAXLINE and gpubeam.available()
+    fast = gpu or (FAST_BEAM and fastbeam is not None)    # gpu уточняется по ширине луча
     if states is None:
         states = BEAM_STATES_PER_CELL * n
     blank = n - 1   # в расположении фишка t - это номер t-1 (клетка её места), свободная клетка - n-1
@@ -2884,6 +2894,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
             adapt = (when, begin, low, max(1, int(ROUNDS_AUTO_MOVES * md)), spread)
         else:
             width = begin
+    gpu = gpu and width >= GPU_BEAM_MIN_WIDTH
     # расположения уровня - в строках row таблицы S на ширину луча: первый выбранный потомок расположения
     # берёт его строку, остальные - копии в свободных строках (копировать весь уровень дорого на больших полях)
     # (в fastbeam - всегда по два байта на номер: один вид таблицы - одна компиляция)
@@ -2912,8 +2923,9 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     np.bitwise_xor.at(CK[0], cell_c[a], zs[a])
     memo = _LineMemo()
     BACK = np.array([-1], np.int64)
-    seen = _CodeSet(width)
-    seen.add(C)
+    seen = _CodeSet(width) if not gpu else None     # на видеокарте - свои таблицы
+    if seen:
+        seen.add(C)
     parents = []    # по ходам: номер родителя в прошлом уровне * 4 + направление хода свободной клетки
     common = bytearray()    # направления первых ходов, общих для всех путей (их уровни в parents - None)
     commit_at = BEAM_COMMIT_LEVELS
@@ -2941,7 +2953,11 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
             out[new] = counted[back]
         return out
 
-    if fast:    # те же ходы в машинном коде
+    if gpu:     # те же ходы на видеокарте
+        best = _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, (SX, SY, M) if pull else None,
+                           offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of if spread else None,
+                           cap if spread else 0, (c_up, c_down, c_left, c_right), far, unit, pull, even, width)
+    elif fast:  # те же ходы в машинном коде
         best = _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, (SX, SY, M) if pull else None,
                             offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of if spread else None,
                             cap if spread else 0, (c_up, c_down, c_left, c_right), far, unit, pull, even, levels,
@@ -3078,7 +3094,8 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         if len(parents) >= commit_at:
             lag = len(parents) - _commit_parents(parents, common, best, len(sel))
             commit_at = len(parents) + max(BEAM_COMMIT_LEVELS, lag)
-    seen.release()
+    if seen:
+        seen.release()
     path, depth, i = [], best[2], best[3]
     while depth > len(common):
         v = int(parents[depth-1][i])
@@ -3194,6 +3211,36 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
             batch = max(1, batch // 2)
     seen.cur = int(info[fastbeam.CUR])
     return tuple(int(v) for v in info[fastbeam.BEST_H:fastbeam.BEST_I + 1])
+
+
+def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, sums, offs, valid, step, home_r, home_c,
+                cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even, width):
+    """Ходы beam на видеокарте (gpubeam.Beam) пачками, как _fast_levels: между пачками - проверка предела времени
+    (_late), пачка растёт, пока идёт меньше 20 мс. Возвращает лучшее (оценка, стоимость, номер хода, номер в уровне)"""
+    bits = 16
+    while (1 << bits) * _CodeSet.LOAD < (BEAM_SEEN_GENERATION + 1) * width:
+        bits += 1
+    run = gpubeam.Beam(start, LR[0], LC[0], RK[0], CK[0], int(Z[0]), int(H[0]), int(C[0]),
+                       [int(a[0]) for a in sums] if sums is not None else None, width, offs, valid, step, home_r,
+                       home_c, cell_r, cell_c, zob_blank, zone_of, cap, costs, float(far), int(unit), float(pull),
+                       bool(even), BEAM_STALL, BEAM_SEEN_GENERATION, best, bits, GPU_BEAM_BATCH)
+    kind = np.uint16 if width <= 1 << 14 else np.uint32
+    batch, commit_at = 1, BEAM_COMMIT_LEVELS
+    while not _late():
+        t = time.perf_counter()
+        steps, done, par, plen = run.run(batch)
+        t = time.perf_counter() - t
+        parents.extend(par[i, :plen[i]].astype(kind) for i in range(steps))
+        if done:
+            break
+        if len(parents) >= commit_at:
+            lag = len(parents) - _commit_parents(parents, common, run.best(), int(plen[-1]))
+            commit_at = len(parents) + max(BEAM_COMMIT_LEVELS, lag)
+        if t < 0.02:
+            batch = min(2 * batch, GPU_BEAM_BATCH)
+        elif t > 0.1:
+            batch = max(1, batch // 2)
+    return run.best()
 
 
 def _within_cap(zone, used, cap):

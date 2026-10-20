@@ -1,0 +1,642 @@
+"""Шаги лучевого поиска solver.beam на видеокарте (numba.cuda + CuPy): те же ходы, что у fastbeam.levels, а уровень
+луча обрабатывается тысячами потоков сразу, так что луч может быть в разы шире за то же время.
+
+Расположения уровня - в строках row таблицы S на видеокарте. Первый выбранный потомок расположения берёт его строку,
+остальные - копии в свободных строках (в fastbeam копия откладывается, пока у потомка не будет своих потомков,
+здесь копируется сразу: память видеокарты в разы быстрее). Порядок отбора тот же: по (оценка, стоимость, хеш, номер
+кандидата), из одинаковых расположений - первое, уже бывшие (в таблицах двух поколений, как в fastbeam) пропускаются,
+с разнообразием - не больше cap в зоне. Номер кандидата - родитель * 4 + направление, как порядок перебора в fastbeam.
+Массивы одного вида собраны в таблицы (кандидаты - CI, CU, CB, уровень - SI, SC): каждый массив в аргументах ядра
+стоит numba нескольких микросекунд на запуск.
+
+Видеокарта нужна с CUDA, пакеты: pip install numba-cuda[cu12] cupy-cuda12x. Без них available() - False, и solver
+ищет на процессоре. Для проверки без видеокарты: NUMBA_ENABLE_CUDASIM=1 - ядра идут в симуляторе numba на процессоре
+(медленно, только малые поля), вместо CuPy - numpy"""
+import math
+import numpy as np
+from numba import config, cuda
+
+SIM = bool(config.ENABLE_CUDASIM)
+if SIM:
+    xp = np
+else:
+    try:
+        import cupy as xp
+    except ImportError:
+        xp = None
+
+_M1, _A1, _M2 = np.uint64(0x9E3779B97F4A7C15), np.uint64(0x632BE59BD9B4E019), np.uint64(0xBF58476D1CE4E5B9)
+_X1, _X2, _S33 = np.uint64(0xFF51AFD7ED558CCD), np.uint64(0xC4CEB9FE1A85EC53), np.uint64(33)
+_LOW8 = np.uint64(0xFF)
+_HIGH56 = np.uint64(0xFFFFFFFFFFFFFF00)
+# поля info: размер уровня, сделано ходов, лучшие (оценка, стоимость, номер хода, номер в уровне), нынешнее поколение
+# множества бывших расположений, поиск кончился, ходов за вызов run, взято на уровне
+SIZE, LEVEL, BEST_H, BEST_G, BEST_LEVEL, BEST_I, CUR, DONE, STEPS, TAKEN = range(10)
+INFO = 10
+# числа prm: строк, столбцов, цены вверх, вниз, влево, вправо, самый дешёвый ход, even, сдвиг до места в таблице
+# бывших расположений, сдвиг до места в памяти линий, есть pull, свободная клетка, наибольшая доля зоны (cap),
+# смещения соседних клеток (4) и цены ходов свободной клетки по направлениям (4)
+(P_ROWS, P_COLS, P_CU, P_CD, P_CL, P_CR, P_UNIT, P_EVEN, P_SHIFT, P_MEMO_SHIFT, P_PULL, P_BLANK, P_CAP, P_OFFS,
+ P_STEP) = 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 17
+PRM = 21
+# строки geo: место фишки (строка, столбец; у свободной клетки -1), клетка (строка, столбец), зона клетки
+G_HOME_R, G_HOME_C, G_CELL_R, G_CELL_C, G_ZONE = range(5)
+# строки CI (кандидаты, int64): свободная клетка, куда она идёт, фишка, оценка, стоимость, порядок отбора, сколько
+# выходят из линии (-1 - не считалось), суммы для pull, годится (по порядку отбора), зона (по порядку), сумма годных,
+# порядок отбора, порядок по зонам
+(C_Z, C_J, C_K, C_H, C_G, C_R, C_CF, C_SX, C_SY, C_M, C_OK, C_ZK, C_CUM, C_ORD, C_BYZ) = range(15)
+NCI = 15
+U_C, U_MIX = range(2)       # строки CU (uint64): хеш расположения, перемешанный хеш
+B_FLAG, B_KEEP = range(2)   # строки CB (int8): 0 - хода нет, 1 - новое расположение, 2 - бывшее; первое из одинаковых
+# строки SI (уровень, int64): свободная клетка, откуда она пришла, оценка, стоимость, суммы для pull, строка S
+S_Z, S_BACK, S_H, S_G, S_SX, S_SY, S_M, S_ROW = range(8)
+NSI = 8
+# строки WI (по взятым потомкам и строкам S): взятый кандидат, первый потомок расположения, строка занята, нужна
+# копия строки, свободные строки, суммы свободных строк и копий, строка потомка
+W_SEL, W_FIRST, W_USED, W_COPY, W_FREE, W_FREE_CUM, W_COPY_CUM, W_NEW_ROW = range(8)
+NWI = 8
+MAXLINE = 128       # самая длинная линия (строка или столбец) поля
+MEMO_BITS = 20      # память числа выходящих из линии фишек: 2^20 мест (8 МБ, в кэше видеокарты)
+BIG = np.iinfo(np.int64).max
+TPB = 16 if SIM else 256    # потоков в блоке (симулятор заводит поток Python на каждый)
+BEST_TPB = 16 if SIM else 1024
+
+
+def available():
+    """Можно ли искать на видеокарте"""
+    if SIM:
+        return True
+    if xp is None:
+        return False
+    try:
+        return cuda.is_available()
+    except Exception:
+        return False
+
+
+@cuda.jit(device=True, inline=True)
+def _zob(q, t, nu):
+    return ((np.uint64(q) * nu + np.uint64(t)) * _M1 + _A1) * _M2
+
+
+@cuda.jit(device=True, inline=True)
+def _mix(c):
+    k = c ^ (c >> _S33)
+    k *= _X1
+    k ^= k >> _S33
+    k *= _X2
+    return k ^ (k >> _S33)
+
+
+@cuda.jit(device=True, inline=True)
+def _rint(v):
+    """np.rint: до ближайшего целого, половина - к чётному"""
+    r = math.floor(v)
+    f = v - r
+    if f > 0.5 or (f == 0.5 and r % 2 != 0):
+        r += 1.0
+    return np.int64(r)
+
+
+@cuda.jit(device=True, inline=True)
+def _dist(k, q, geo, cu, cd, cl, cr, far, fu, unit):
+    dr = geo[G_HOME_R, k] - geo[G_CELL_R, q]
+    dc = geo[G_HOME_C, k] - geo[G_CELL_C, q]
+    d = (dr * cd if dr > 0 else -dr * cu) + (dc * cr if dc > 0 else -dc * cl)
+    if far != 0.0:
+        x = d / unit
+        d += _rint(fu * (x * x))
+    return d
+
+
+@cuda.jit(device=True, inline=True)
+def _contains(tables, g, shift, key):
+    mask = tables.shape[1] - 1
+    i = np.int64(key >> shift)
+    while True:
+        t = tables[g, i]
+        if t == key:
+            return True
+        if t == 0:
+            return False
+        i = (i + 1) & mask
+
+
+@cuda.jit(device=True)
+def _out_of_line(S, rp, base, stride, length, line, pos, put, geo, g_line, g_pos, blank):
+    """Сколько своих фишек выйдут из линии (fastbeam._out_of_line): на позиции pos - put"""
+    tails = cuda.local.array(MAXLINE, np.int32)
+    own = 0
+    size = 0
+    for x in range(length):
+        if x == pos:
+            t = put
+        else:
+            t = np.int64(S[rp, base + x * stride])
+        if t != blank and geo[g_line, t] == line:
+            own += 1
+            v = geo[g_pos, t]
+            lo, hi = 0, size
+            while lo < hi:
+                mid = (lo + hi) >> 1
+                if tails[mid] < v:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            tails[lo] = v
+            if lo == size:
+                size += 1
+    return own - size
+
+
+@cuda.jit(cache=not SIM)
+def k_begin(info, stall, generation):
+    """Начало хода: поиск кончился (как в fastbeam.levels) или новое поколение бывших расположений"""
+    if cuda.grid(1) != 0 or info[DONE] != 0:
+        return
+    if info[BEST_H] <= 0 or info[LEVEL] - info[BEST_LEVEL] > stall:
+        info[DONE] = 1
+        return
+    if info[LEVEL] > 0 and info[LEVEL] % generation == 0:
+        info[CUR] = 1 - info[CUR]
+
+
+@cuda.jit(cache=not SIM)
+def k_expand(S, LR, LC, RK, CK, SI, SC, tables, memo, info, valid, geo, zob_blank, prm, fprm, CI, CU, CB):
+    """Кандидат t: расположение t // 4, ход свободной клетки t % 4"""
+    t = cuda.grid(1)
+    if t >= CI.shape[1]:
+        return
+    CI[C_R, t] = BIG
+    CI[C_G, t] = BIG
+    CU[U_C, t] = np.uint64(0)
+    CB[B_FLAG, t] = 0
+    p = t >> 2
+    d = t & 3
+    if info[DONE] != 0 or p >= info[SIZE]:
+        return
+    z = SI[S_Z, p]
+    if valid[z, d] == 0:
+        return
+    j = z + prm[P_OFFS + d]
+    if j == SI[S_BACK, p]:
+        return
+    rows, cols = prm[P_ROWS], prm[P_COLS]
+    cu, cd, cl, cr, unit = prm[P_CU], prm[P_CD], prm[P_CL], prm[P_CR], prm[P_UNIT]
+    blank = prm[P_BLANK]
+    far, fu, pu = fprm[0], fprm[1], fprm[2]
+    nu = np.uint64(S.shape[1])
+    rp = SI[S_ROW, p]
+    k = np.int64(S[rp, j])
+    CI[C_Z, t], CI[C_J, t], CI[C_K, t] = z, j, k
+    zJ = _zob(j, k, nu)
+    zZ = _zob(z, k, nu)
+    nc = SC[p] ^ zJ ^ zZ ^ zob_blank[z] ^ zob_blank[j]
+    CU[U_C, t] = nc
+    g = SI[S_G, p] + prm[P_STEP + d]
+    CI[C_G, t] = g
+    dJ = _dist(k, j, geo, cu, cd, cl, cr, far, fu, unit)
+    dZ = _dist(k, z, geo, cu, cd, cl, cr, far, fu, unit)
+    h = SI[S_H, p] - dJ + dZ
+    hr, hc = geo[G_HOME_R, k], geo[G_HOME_C, k]
+    zr, zc = geo[G_CELL_R, z], geo[G_CELL_C, z]
+    jr, jc = geo[G_CELL_R, j], geo[G_CELL_C, j]
+    conf = -1
+    line = -1
+    code = np.uint64(0)
+    if d < 2:
+        if hr == zr or hr == jr:
+            line = hr
+            code = RK[rp, line] ^ (zZ if line == zr else zJ)
+    elif hc == zc or hc == jc:
+        line = hc
+        code = CK[rp, line] ^ (zZ if line == zc else zJ)
+    if line >= 0:
+        key = _mix(code)
+        if key == 0:
+            conf = 0
+        else:
+            at = np.int64(key >> np.uint64(prm[P_MEMO_SHIFT]))
+            e = memo[at]
+            if e != 0 and (e & _HIGH56) == (key & _HIGH56):
+                conf = np.int64(e & _LOW8)
+            else:
+                if d < 2:
+                    put = k if line == zr else blank
+                    conf = _out_of_line(S, rp, line * cols, 1, cols, line, zc, put, geo, G_HOME_R, G_HOME_C, blank)
+                else:
+                    put = k if line == zc else blank
+                    conf = _out_of_line(S, rp, line, cols, rows, line, zr, put, geo, G_HOME_C, G_HOME_R, blank)
+                memo[at] = (key & _HIGH56) | np.uint64(conf)
+        if d < 2:
+            h += (cu + cd) * (conf - LR[rp, line])
+        else:
+            h += (cl + cr) * (conf - LC[rp, line])
+    CI[C_H, t] = h
+    CI[C_CF, t] = conf
+    rank = h + g if prm[P_EVEN] != 0 else h
+    if prm[P_PULL] != 0:
+        wb = 1 if dJ > 0 else 0
+        wa = 1 if dZ > 0 else 0
+        sx = SI[S_SX, p] + wa * zc - wb * jc
+        sy = SI[S_SY, p] + wa * zr - wb * jr
+        mm = SI[S_M, p] + wa - wb
+        off = (abs(jc * mm - sx) + abs(jr * mm - sy)) / max(mm, 1)
+        rank += _rint(pu * off)
+        CI[C_SX, t], CI[C_SY, t], CI[C_M, t] = sx, sy, mm
+    CI[C_R, t] = rank
+    key = _mix(nc)
+    CU[U_MIX, t] = key
+    shift = np.uint64(prm[P_SHIFT])
+    cur = info[CUR]
+    CB[B_FLAG, t] = 2 if _contains(tables, cur, shift, key) or _contains(tables, 1 - cur, shift, key) else 1
+
+
+@cuda.jit(cache=not SIM)
+def k_group_first(CI, CU, CB):
+    """CI[C_ORD] - по (хеш, стоимость, номер): первый из одинаковых хешей - лучший из одинаковых расположений"""
+    i = cuda.grid(1)
+    if i < CI.shape[1]:
+        c = CI[C_ORD, i]
+        CB[B_KEEP, c] = 1 if i == 0 or CU[U_C, c] != CU[U_C, CI[C_ORD, i - 1]] else 0
+
+
+@cuda.jit(cache=not SIM)
+def k_ok(CI, CB, geo):
+    """CI[C_OK, i] - i-й по порядку отбора кандидат годится: ход есть, расположение не бывшее и первое
+    из одинаковых; CI[C_ZK, i] - зона годного кандидата (свободной клетки после хода)"""
+    i = cuda.grid(1)
+    if i < CI.shape[1]:
+        c = CI[C_ORD, i]
+        ok = CB[B_FLAG, c] == 1 and CB[B_KEEP, c] != 0
+        CI[C_OK, i] = 1 if ok else 0
+        CI[C_ZK, i] = geo[G_ZONE, CI[C_J, c]] if ok else BIG
+
+
+@cuda.jit(cache=not SIM)
+def k_zone_start(CI, zstart):
+    """CI[C_BYZ] - по зонам годных кандидатов (в зоне - по порядку отбора): начало каждой зоны"""
+    j = cuda.grid(1)
+    if j < CI.shape[1]:
+        z = CI[C_ZK, CI[C_BYZ, j]]
+        if z != BIG and (j == 0 or CI[C_ZK, CI[C_BYZ, j - 1]] != z):
+            zstart[z] = j
+
+
+@cuda.jit(cache=not SIM)
+def k_zone_cap(CI, zstart, cap):
+    """В каждой зоне - первые cap годных по порядку отбора"""
+    j = cuda.grid(1)
+    if j < CI.shape[1]:
+        i = CI[C_BYZ, j]
+        z = CI[C_ZK, i]
+        if z != BIG and j - zstart[z] >= cap:
+            CI[C_OK, i] = 0
+
+
+@cuda.jit(cache=not SIM)
+def k_select(CI, WI, info):
+    """Первые width годных по порядку - в WI[W_SEL]; сколько взято - info[TAKEN]; ничего - поиск кончился"""
+    i = cuda.grid(1)
+    n = CI.shape[1]
+    width = WI.shape[1]
+    if i >= n:
+        return
+    cum = CI[C_CUM, i]
+    if CI[C_OK, i] != 0 and cum <= width:
+        WI[W_SEL, cum - 1] = CI[C_ORD, i]
+    if i == n - 1:
+        taken = min(cum, width)
+        info[TAKEN] = taken
+        if taken == 0:
+            info[DONE] = 1
+
+
+@cuda.jit(cache=not SIM)
+def k_settle(WI, CU, tables, info, shift):
+    """Взятые расположения - в нынешнее поколение множества бывших"""
+    s = cuda.grid(1)
+    if s >= info[TAKEN]:
+        return
+    key = CU[U_MIX, WI[W_SEL, s]]
+    if key == 0:
+        return
+    cur = info[CUR]
+    mask = tables.shape[1] - 1
+    i = np.int64(key >> shift)
+    while True:
+        old = cuda.atomic.cas(tables[cur], i, np.uint64(0), key)
+        if old == 0 or old == key:
+            return
+        i = (i + 1) & mask
+
+
+@cuda.jit(cache=not SIM)
+def k_first_init(WI):
+    i = cuda.grid(1)
+    if i < WI.shape[1]:
+        WI[W_FIRST, i] = BIG
+        WI[W_USED, i] = 0
+
+
+@cuda.jit(cache=not SIM)
+def k_first(WI, info):
+    """WI[W_FIRST, p] - номер первого взятого потомка расположения p"""
+    s = cuda.grid(1)
+    if s < info[TAKEN]:
+        cuda.atomic.min(WI[W_FIRST], WI[W_SEL, s] >> 2, s)
+
+
+@cuda.jit(cache=not SIM)
+def k_used(WI, SI, info):
+    """Строки, которые берут первые потомки (W_USED), и потомки, которым нужна копия строки (W_COPY)"""
+    s = cuda.grid(1)
+    if s >= WI.shape[1]:
+        return
+    WI[W_COPY, s] = 0
+    if s < info[TAKEN]:
+        p = WI[W_SEL, s] >> 2
+        if WI[W_FIRST, p] == s:
+            WI[W_USED, SI[S_ROW, p]] = 1
+        else:
+            WI[W_COPY, s] = 1
+
+
+@cuda.jit(cache=not SIM)
+def k_free_rows(WI):
+    r = cuda.grid(1)
+    if r < WI.shape[1] and WI[W_USED, r] == 0:
+        WI[W_FREE, r - WI[W_FREE_CUM, r]] = r
+
+
+@cuda.jit(cache=not SIM)
+def k_new_rows(WI, SI, info):
+    s = cuda.grid(1)
+    if s < info[TAKEN]:
+        if WI[W_COPY, s] != 0:
+            WI[W_NEW_ROW, s] = WI[W_FREE, WI[W_COPY_CUM, s] - 1]
+        else:
+            WI[W_NEW_ROW, s] = SI[S_ROW, WI[W_SEL, s] >> 2]
+
+
+@cuda.jit(cache=not SIM)
+def k_copy_cells(WI, SI, S, info):
+    """Копии строк S родителей - потомкам, кроме первых (ось x - клетки, ось y - потомки)"""
+    q, s = cuda.grid(2)
+    if q >= S.shape[1]:
+        return
+    taken = info[TAKEN]
+    while s < taken:
+        if WI[W_COPY, s] != 0:
+            S[WI[W_NEW_ROW, s], q] = S[SI[S_ROW, WI[W_SEL, s] >> 2], q]
+        s += cuda.gridDim.y
+
+
+@cuda.jit(cache=not SIM)
+def k_copy_lines(WI, SI, LR, LC, RK, CK, info):
+    x, s = cuda.grid(2)
+    rows = LR.shape[1]
+    if x >= rows + LC.shape[1]:
+        return
+    taken = info[TAKEN]
+    while s < taken:
+        if WI[W_COPY, s] != 0:
+            src, dst = SI[S_ROW, WI[W_SEL, s] >> 2], WI[W_NEW_ROW, s]
+            if x < rows:
+                LR[dst, x] = LR[src, x]
+                RK[dst, x] = RK[src, x]
+            else:
+                LC[dst, x - rows] = LC[src, x - rows]
+                CK[dst, x - rows] = CK[src, x - rows]
+        s += cuda.gridDim.y
+
+
+@cuda.jit(cache=not SIM)
+def k_apply(WI, S, LR, LC, RK, CK, CI, CU, geo, prm, SI2, SC2, par, slot, info):
+    """Ход в строке потомка и следующий уровень (SI2, SC2); родитель * 4 + ход (номер кандидата) - в par[slot]"""
+    s = cuda.grid(1)
+    if s >= info[TAKEN]:
+        return
+    i = WI[W_SEL, s]
+    rw = WI[W_NEW_ROW, s]
+    k, z, j = CI[C_K, i], CI[C_Z, i], CI[C_J, i]
+    S[rw, z] = np.uint16(k)
+    S[rw, j] = np.uint16(prm[P_BLANK])
+    r, c = geo[G_HOME_R, k], geo[G_HOME_C, k]
+    cf = CI[C_CF, i]
+    if cf >= 0:
+        if (i & 3) < 2:
+            LR[rw, r] = np.int8(cf)
+        else:
+            LC[rw, c] = np.int8(cf)
+    nu = np.uint64(S.shape[1])
+    zJ = _zob(j, k, nu)
+    zZ = _zob(z, k, nu)
+    if geo[G_CELL_R, j] == r:
+        RK[rw, r] ^= zJ
+    if geo[G_CELL_R, z] == r:
+        RK[rw, r] ^= zZ
+    if geo[G_CELL_C, j] == c:
+        CK[rw, c] ^= zJ
+    if geo[G_CELL_C, z] == c:
+        CK[rw, c] ^= zZ
+    SI2[S_Z, s], SI2[S_BACK, s], SI2[S_H, s], SI2[S_G, s] = j, z, CI[C_H, i], CI[C_G, i]
+    SC2[s] = CU[U_C, i]
+    if prm[P_PULL] != 0:
+        SI2[S_SX, s], SI2[S_SY, s], SI2[S_M, s] = CI[C_SX, i], CI[C_SY, i], CI[C_M, i]
+    SI2[S_ROW, s] = rw
+    par[slot, s] = np.uint32(i)
+
+
+@cuda.jit(cache=not SIM)
+def k_best(SI, info, plen, slot, pull):
+    """Конец хода: размер уровня, лучшее расположение (с pull - наименьшее по (оценка, стоимость), иначе первое)"""
+    tid = cuda.threadIdx.x
+    bh = cuda.shared.array(1024, np.int64)
+    bg = cuda.shared.array(1024, np.int64)
+    bi = cuda.shared.array(1024, np.int64)
+    if info[DONE] != 0:
+        return
+    taken = info[TAKEN]
+    h, g, b = BIG, BIG, BIG
+    if pull != 0:
+        s = tid
+        while s < taken:
+            if SI[S_H, s] < h or (SI[S_H, s] == h and SI[S_G, s] < g):
+                h, g, b = SI[S_H, s], SI[S_G, s], s
+            s += cuda.blockDim.x
+    bh[tid], bg[tid], bi[tid] = h, g, b
+    cuda.syncthreads()
+    w = cuda.blockDim.x // 2
+    while w > 0:
+        if tid < w:
+            o = tid + w
+            if bh[o] < bh[tid] or (bh[o] == bh[tid] and (bg[o] < bg[tid] or (bg[o] == bg[tid] and bi[o] < bi[tid]))):
+                bh[tid], bg[tid], bi[tid] = bh[o], bg[o], bi[o]
+        cuda.syncthreads()
+        w >>= 1
+    if tid == 0:
+        b = bi[0] if pull != 0 else 0
+        info[SIZE] = taken
+        info[LEVEL] += 1
+        plen[slot] = taken
+        info[STEPS] += 1
+        if SI[S_H, b] < info[BEST_H] or (SI[S_H, b] == info[BEST_H] and SI[S_G, b] < info[BEST_G]):
+            info[BEST_H], info[BEST_G], info[BEST_LEVEL], info[BEST_I] = SI[S_H, b], SI[S_G, b], info[LEVEL], b
+
+
+def _grid(n):
+    return max(1, (n + TPB - 1) // TPB)
+
+
+def _dev(a):
+    """Вид массива для ядер numba"""
+    return a if SIM else cuda.as_cuda_array(a)
+
+
+def _argsort(a):
+    return np.argsort(a, kind='stable') if SIM else xp.argsort(a)
+
+
+def _host(a):
+    return np.array(a) if SIM else xp.asnumpy(a)
+
+
+def _mix_host(c):
+    with np.errstate(over='ignore'):
+        k = c ^ (c >> _S33)
+        k *= _X1
+        k ^= k >> _S33
+        k *= _X2
+        return k ^ (k >> _S33)
+
+
+def memory(width, n, rows, cols, table_bits, batch):
+    """Сколько байт видеокарты займёт Beam"""
+    return (width * (n * 2 + (rows + cols) * 9 + 2 * (NSI + 1) * 8 + NWI * 8 + batch * 4)
+            + 4 * width * (NCI * 8 + 2 * 8 + 2) + 2 * 8 * (1 << table_bits) + 8 * (1 << MEMO_BITS))
+
+
+class Beam:
+    """Лучевой поиск на видеокарте от одного расположения: run(batch) - до batch ходов, как fastbeam.levels"""
+
+    def __init__(self, start, LR0, LC0, RK0, CK0, z0, h0, c0, sums0, width, offs, valid, step, home_r, home_c,
+                 cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even, stall, generation, best,
+                 table_bits, batch_max):
+        n, rows, cols = len(start), len(LR0), len(LC0)
+        self.width, self.n, self.cap, self.stall, self.generation = width, n, cap, stall, generation
+        self.pull = 1 if pull else 0
+        W, L = width, 4 * width
+        a = xp.asarray
+        self.S = xp.empty((W, n), np.uint16)
+        self.S[0] = a(start.astype(np.uint16))
+        self.LR, self.LC = xp.zeros((W, rows), np.int8), xp.zeros((W, cols), np.int8)
+        self.RK, self.CK = xp.zeros((W, rows), np.uint64), xp.zeros((W, cols), np.uint64)
+        self.LR[0], self.LC[0], self.RK[0], self.CK[0] = a(LR0), a(LC0), a(RK0), a(CK0)
+        self.SI = [xp.zeros((NSI, W), np.int64), xp.zeros((NSI, W), np.int64)]
+        self.SC = [xp.zeros(W, np.uint64), xp.zeros(W, np.uint64)]
+        si = np.zeros(NSI, np.int64)
+        si[[S_Z, S_BACK, S_H, S_G, S_ROW]] = z0, -1, h0, 0, 0
+        if pull:
+            si[[S_SX, S_SY, S_M]] = sums0
+        self.SI[0][:, 0] = a(si)
+        self.SC[0][0] = np.uint64(c0)
+        self.tables = xp.zeros((2, 1 << table_bits), np.uint64)
+        self.shift = np.uint64(64 - table_bits)
+        key = int(_mix_host(np.uint64(c0)))
+        if key:
+            self.tables[0, key >> (64 - table_bits)] = np.uint64(key)
+        self.memo = xp.zeros(1 << MEMO_BITS, np.uint64)
+        self.info = xp.zeros(INFO, np.int64)
+        self.info[SIZE] = 1
+        self.info[BEST_H], self.info[BEST_G], self.info[BEST_LEVEL], self.info[BEST_I] = best
+        cu, cd, cl, cr = costs
+        prm = np.zeros(PRM, np.int64)
+        prm[[P_ROWS, P_COLS, P_CU, P_CD, P_CL, P_CR, P_UNIT, P_EVEN, P_SHIFT, P_MEMO_SHIFT, P_PULL, P_BLANK, P_CAP]] = (
+            rows, cols, cu, cd, cl, cr, unit, 1 if even else 0, 64 - table_bits, 64 - MEMO_BITS, self.pull, n - 1, cap)
+        prm[P_OFFS:P_OFFS + 4] = offs
+        prm[P_STEP:P_STEP + 4] = step
+        self.prm = a(prm)
+        self.fprm = a(np.array((far, far * unit, pull * unit), np.float64))
+        geo = np.zeros((5, n), np.int64)
+        geo[G_HOME_R], geo[G_HOME_C], geo[G_CELL_R], geo[G_CELL_C] = home_r, home_c, cell_r, cell_c
+        if zone_of is not None:
+            geo[G_ZONE] = zone_of
+        self.geo = a(geo)
+        self.valid = a(np.ascontiguousarray(valid).astype(np.int8))
+        self.zob_blank = a(np.ascontiguousarray(zob_blank))
+        self.zstart = xp.zeros(int(geo[G_ZONE].max()) + 1, np.int64)
+        self.CI = xp.zeros((NCI, L), np.int64)
+        self.CU = xp.zeros((2, L), np.uint64)
+        self.CB = xp.zeros((2, L), np.int8)
+        self.WI = xp.zeros((NWI, W), np.int64)
+        self.par = xp.zeros((batch_max, W), np.uint32)
+        self.plen = xp.zeros(batch_max, np.int64)
+        self.level_no = 0       # ходов запущено (как info[LEVEL], пока поиск не кончился)
+        self.cur = 0
+        self.d = {name: _dev(getattr(self, name)) for name in (
+            'S', 'LR', 'LC', 'RK', 'CK', 'tables', 'memo', 'info', 'prm', 'fprm', 'geo', 'valid', 'zob_blank',
+            'zstart', 'CI', 'CU', 'CB', 'WI', 'par', 'plen')}
+        self.dSI = [_dev(x) for x in self.SI]
+        self.dSC = [_dev(x) for x in self.SC]
+
+    def _level(self, slot):
+        W, L, d = self.width, 4 * self.width, self.d
+        A, B = self.level_no % 2, 1 - self.level_no % 2
+        SI, SI2, SC, SC2 = self.dSI[A], self.dSI[B], self.dSC[A], self.dSC[B]
+        info, CI, CU, CB, WI = d['info'], d['CI'], d['CU'], d['CB'], d['WI']
+        k_begin[1, 1](info, self.stall, self.generation)
+        if self.level_no > 0 and self.level_no % self.generation == 0:
+            # новое поколение (k_begin): то же, что info[CUR], пока поиск не кончился
+            self.cur = 1 - self.cur
+            self.tables[self.cur].fill(0)
+        k_expand[_grid(L), TPB](d['S'], d['LR'], d['LC'], d['RK'], d['CK'], SI, SC, d['tables'], d['memo'], info,
+                                d['valid'], d['geo'], d['zob_blank'], d['prm'], d['fprm'], CI, CU, CB)
+        # порядок отбора - по (оценка, стоимость, хеш, номер); до него - по (хеш, стоимость, номер): первые
+        # из одинаковых хешей
+        ci, cu = self.CI, self.CU
+        order = _argsort(ci[C_G])
+        order = order[_argsort(cu[U_C][order])]
+        ci[C_ORD] = order
+        k_group_first[_grid(L), TPB](CI, CU, CB)
+        order = order[_argsort(ci[C_G][order])]
+        ci[C_ORD] = order[_argsort(ci[C_R][order])]
+        k_ok[_grid(L), TPB](CI, CB, d['geo'])
+        if self.cap > 0:
+            ci[C_BYZ] = _argsort(ci[C_ZK])
+            k_zone_start[_grid(L), TPB](CI, d['zstart'])
+            k_zone_cap[_grid(L), TPB](CI, d['zstart'], self.cap)
+        xp.cumsum(ci[C_OK], out=ci[C_CUM])
+        k_select[_grid(L), TPB](CI, WI, info)
+        k_settle[_grid(W), TPB](WI, CU, d['tables'], info, self.shift)
+        # строки потомков: первый берёт строку родителя, остальные - копии в свободных строках
+        k_first_init[_grid(W), TPB](WI)
+        k_first[_grid(W), TPB](WI, info)
+        k_used[_grid(W), TPB](WI, SI, info)
+        wi = self.WI
+        xp.cumsum(wi[W_USED], out=wi[W_FREE_CUM])     # занятых строк до этой и с ней
+        xp.cumsum(wi[W_COPY], out=wi[W_COPY_CUM])
+        k_free_rows[_grid(W), TPB](WI)
+        k_new_rows[_grid(W), TPB](WI, SI, info)
+        ys = min(W, 4 if SIM else 65535)
+        k_copy_cells[(_grid(self.n), ys), (TPB, 1)](WI, SI, d['S'], info)
+        k_copy_lines[(_grid(self.LR.shape[1] + self.LC.shape[1]), ys), (TPB, 1)](
+            WI, SI, d['LR'], d['LC'], d['RK'], d['CK'], info)
+        k_apply[_grid(W), TPB](WI, d['S'], d['LR'], d['LC'], d['RK'], d['CK'], CI, CU, d['geo'], d['prm'], SI2, SC2,
+                               d['par'], slot, info)
+        k_best[1, BEST_TPB](SI2, info, d['plen'], slot, self.pull)
+        self.level_no += 1
+
+    def run(self, batch):
+        """До batch ходов (не больше batch_max). Возвращает (сделано ходов, поиск кончился, родители * 4 + ходы
+        по ходам - массив numpy [ходов, ширина], размеры уровней)"""
+        self.info[STEPS] = 0
+        for slot in range(batch):
+            self._level(slot)
+        info = _host(self.info)
+        steps = int(info[STEPS])
+        return steps, bool(info[DONE]), _host(self.par[:steps]), _host(self.plen[:steps])
+
+    def best(self):
+        info = _host(self.info)
+        return tuple(int(v) for v in info[BEST_H:BEST_I + 1])

@@ -515,6 +515,50 @@ class TestBeam(unittest.TestCase):
                 self.assertGreater(len(runs[0]), 0)
                 self.assertEqual(runs[1], runs[0])
 
+    @unittest.skipUnless(sv.gpubeam is not None and sv.gpubeam.available(), 'нет видеокарты (numba-cuda, cupy)')
+    def test_gpu_beam(self):
+        """Лучевой поиск на видеокарте (gpubeam) делает те же ходы, что в машинном коде: разные цены, far, pull,
+        even, нерешаемое поле, закреплённые клетки, разнообразие лучей, строки длиннее 62 клеток, частая смена
+        поколений множества бывших расположений. Луч узкий: так проверка идёт и в симуляторе
+        (NUMBA_ENABLE_CUDASIM=1), хоть и минуты"""
+        rng = random.Random(7)
+
+        def field_of(rows, cols, solvable=True, solved_rows=0):
+            while True:
+                rest = list(range(solved_rows * cols + 1, rows * cols)) + [E]
+                rng.shuffle(rest)
+                field = np.array(list(range(1, solved_rows * cols + 1)) + rest).reshape(rows, cols)
+                if ch.is_solvable(field) == solvable:
+                    return field
+
+        unsolvable = field_of(5, 6, solvable=False)
+        cases = [(field_of(5, 5), [1, 1, 1, 1], 0, dict(max_width=24)),
+                 (field_of(8, 8), [2, 1, 1, 1], 0, dict(far=0.2, pull=0.5, even=True, max_width=32)),
+                 (field_of(7, 7), [0, 1, 2, 5], 0, dict(far=0.1, pull=0.25, max_width=24)),
+                 (unsolvable, [1, 1, 1, 1], 0, dict(defect=sv.defect_cells(unsolvable, np.array([1, 1, 1, 1]))[0],
+                                                    max_width=24)),
+                 (field_of(7, 7, solved_rows=2), [1, 1, 1, 1], 2, dict(max_width=24)),
+                 (field_of(9, 9), [1, 1, 1, 1], 0, dict(spread=4, far=0.1, pull=1.0, even=True, max_width=32)),
+                 (field_of(3, 70), [1, 1, 1, 1], 0, dict(max_width=8)),
+                 (field_of(6, 6), [1, 1, 1, 1], 0, dict(generation=3, max_width=24))]
+        for field, costs, locked, kw in cases:
+            costs = np.array(costs)
+            shown = {k: v for k, v in kw.items() if k != 'defect'}
+            with self.subTest(shape=field.shape, costs=costs.tolist(), **shown):
+                kw = dict(kw, states=10**9)
+                generation = kw.pop('generation', sv.BEAM_SEEN_GENERATION)
+                runs = []
+                for gpu in (False, True):
+                    board = sv.Board(field, costs)
+                    for x in range(locked * field.shape[1]):
+                        board.locked[x] = 1
+                    with mock.patch.object(sv, 'GPU_BEAM', gpu), mock.patch.object(sv, 'GPU_BEAM_MIN_WIDTH', 0), \
+                            mock.patch.object(sv, 'BEAM_SEEN_GENERATION', generation):
+                        sv.beam(board, **kw)
+                    runs.append(board.moves)
+                self.assertGreater(len(runs[0]), 0)
+                self.assertEqual(runs[1], runs[0])
+
     def test_beam_commit(self):
         """Общее начало путей beam, записанное ходами (_commit_parents, здесь - после каждой пачки ходов), не меняет
         ходов: на numpy и в машинном коде, с разнообразием и с pull (лучшее - не на последнем уровне)"""
