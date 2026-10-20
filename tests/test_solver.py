@@ -517,6 +517,36 @@ class TestBeam(unittest.TestCase):
                 self.assertGreater(len(runs[0]), 0)
                 self.assertEqual(runs[1], runs[0])
 
+    def test_beam_commit(self):
+        """Общее начало путей beam, записанное ходами (_commit_parents, здесь - после каждой пачки ходов), не меняет
+        ходов: на numpy и в машинном коде, с разнообразием и с pull (лучшее - не на последнем уровне)"""
+        rng = random.Random(3)
+        cases = [((10, 10), dict(far=0.2, pull=0.5, even=True)),
+                 ((17, 17), dict(spread=64, far=0.1, pull=1.0, even=True, max_width=2500)),
+                 ((12, 12), {})]
+        commit = sv._commit_parents
+        for (rows, cols), kw in cases:
+            while True:
+                rest = list(range(1, rows * cols)) + [E]
+                rng.shuffle(rest)
+                field = np.array(rest).reshape(rows, cols)
+                if ch.is_solvable(field):
+                    break
+            for fast in (False, True):
+                with self.subTest(shape=field.shape, fast=fast, **kw):
+                    runs, committed = [], []
+                    for levels in (10 ** 9, 1):
+                        board = sv.Board(field, np.array([1, 1, 1, 1]))
+                        with mock.patch.object(sv, 'FAST_BEAM', fast), \
+                                mock.patch.object(sv, 'BEAM_COMMIT_LEVELS', levels), \
+                                mock.patch.object(sv, '_commit_parents',
+                                                  lambda *a: committed.append(commit(*a)) or committed[-1]):
+                            sv.beam(board, **kw)
+                        runs.append(board.moves)
+                    self.assertGreater(len(runs[0]), 100)
+                    self.assertGreater(max(committed), 0)
+                    self.assertEqual(runs[1], runs[0])
+
     def test_out_of_line(self):
         """Сколько своих фишек выйдут из линии (все, кроме самой длинной возрастающей цепочки) - как простым
         перебором: в линиях до 16 клеток (по таблице переходов), 17-62 (битами) и длиннее"""

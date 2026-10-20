@@ -205,6 +205,13 @@ BEAM_STALL = 40
 # застревают через сотни ходов, а таблица на удвоенную сумму расстояний (область 35 x 35 - 30 тыс. ходов)
 # занимала до 8 ГБ, и первая запись в каждую её страницу памяти стоила больше самого поиска
 BEAM_SEEN_LEVELS = 5000
+# путь лучевого поиска восстанавливается по родителям расположений (по номеру на расположение каждого уровня). У долгих
+# поисков они занимали больше всего памяти (первый поиск по очереди с лучом в 12 раз шире на области 75 x 75 - 1,6 ГБ,
+# и четыре процесса с такими поисками не поместились в 16 ГБ), а нужна из них малая часть: пути всех расположений
+# уровня сходятся к одному предку не дальше тысячи ходов назад (на 58 x 58 - 75 x 75 в среднем 220-280 ходов).
+# Через каждые BEAM_COMMIT_LEVELS ходов (и не чаще, чем пути сходятся) общее начало путей записывается ходами,
+# а родители его уровней забываются (_commit_parents): ходы те же, а память - на несколько тысяч уровней
+BEAM_COMMIT_LEVELS = 4096
 # на поле до BEAM_TABLE_CELLS клеток расстояния фишек до мест и вклады в хеш берутся из таблиц n x n, на большем -
 # считаются (таблицы заняли бы на 60 x 60 по 100 МБ)
 BEAM_TABLE_CELLS = 1024
@@ -2680,6 +2687,8 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     seen = _CodeSet(width * min(2*md + 10 + BEAM_STALL, BEAM_SEEN_LEVELS))
     seen.add(C)
     parents = []    # по ходам: номер родителя в прошлом уровне * 4 + направление хода свободной клетки
+    common = bytearray()    # направления первых ходов, общих для всех путей (их уровни в parents - None)
+    commit_at = BEAM_COMMIT_LEVELS
     best = (h0, 0, 0, 0)    # (оценка, стоимость, номер хода, номер в уровне)
     if spread:
         zone_of = cell_r // BEAM_ZONE * ((cols + BEAM_ZONE - 1) // BEAM_ZONE) + cell_c // BEAM_ZONE
@@ -2705,7 +2714,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         return out
 
     if fast:    # те же ходы в машинном коде
-        best = _fast_levels(seen, parents, best, S, LR, LC, RK, CK, Z, H, G, C, (SX, SY, M) if pull else None,
+        best = _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, (SX, SY, M) if pull else None,
                             offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of if spread else None,
                             cap if spread else 0, (c_up, c_down, c_left, c_right), far, unit, pull, even)
     while not fast and best[0] > 0 and len(parents) - best[2] <= BEAM_STALL and not _late():
@@ -2835,25 +2844,50 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
             i = int(np.lexsort((G, H))[0])     # лучшее по оценке без добавки
         if (int(H[i]), int(G[i])) < best[:2]:
             best = (int(H[i]), int(G[i]), len(parents), i)
+        if len(parents) >= commit_at:
+            lag = len(parents) - _commit_parents(parents, common, best, len(sel))
+            commit_at = len(parents) + max(BEAM_COMMIT_LEVELS, lag)
     seen.release()
     path, depth, i = [], best[2], best[3]
-    while depth > 0:
+    while depth > len(common):
         v = int(parents[depth-1][i])
         path.append(v & 3)
         i = v >> 2
         depth -= 1
     z = board.blank
-    for d in reversed(path):
+    for d in list(common) + path[::-1]:
         z += int(offs[d])
         board.step_blank(z)
 
 
-def _fast_levels(seen, parents, best, S, LR, LC, RK, CK, Z, H, G, C, sums, offs, valid, step, home_r, home_c,
+def _commit_parents(parents, common, best, size):
+    """Общее начало путей beam: от size расположений последнего уровня и лучшего расположения best (оценка, стоимость,
+    номер хода, номер в уровне) назад по родителям, пока не останется один предок; ходы до него дописываются в common
+    (там - ходы от начала поиска), а родители их уровней в parents забываются (None). Возвращает число ходов в common"""
+    depth, live = len(parents), np.arange(size)
+    while depth > len(common):
+        if depth == best[2]:
+            live = np.union1d(live, [best[3]])
+        if len(live) == 1 and depth <= best[2]:
+            break
+        live = np.unique(parents[depth-1][live] >> 2)
+        depth -= 1
+    steps, i = bytearray(), int(live[0])
+    for d in range(depth, len(common), -1):
+        v = int(parents[d-1][i])
+        steps.append(v & 3)
+        i = v >> 2
+        parents[d-1] = None
+    common += steps[::-1]
+    return len(common)
+
+
+def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sums, offs, valid, step, home_r, home_c,
                  cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even):
     """Ходы beam в машинном коде (fastbeam.levels) пачками, между пачками - проверка предела времени (_late); пачка
-    растёт, пока идёт меньше 5 мс. Родители и направления ходов добавляются в parents, расположения - в множество
-    seen (таблица растёт здесь, до пачки, а очищается, как в _CodeSet.add, в fastbeam). Возвращает лучшее
-    (оценка, стоимость, номер хода, номер в уровне)"""
+    растёт, пока идёт меньше 5 мс. Родители и направления ходов добавляются в parents (общее начало путей - в common,
+    _commit_parents), расположения - в множество seen (таблица растёт здесь, до пачки, а очищается, как
+    в _CodeSet.add, в fastbeam). Возвращает лучшее (оценка, стоимость, номер хода, номер в уровне)"""
     width = len(S)
 
     def full(a, dtype=np.int64):
@@ -2877,7 +2911,7 @@ def _fast_levels(seen, parents, best, S, LR, LC, RK, CK, Z, H, G, C, sums, offs,
     memo_keys, memo_vals = np.zeros(1 << fastbeam.MEMO_BITS, np.uint64), np.zeros(1 << fastbeam.MEMO_BITS, np.int8)
     # номер родителя * 4 + ход: при ширине до 2^14 - два байта (на долгом поиске родители занимают сотни МБ)
     kind = np.uint16 if width <= 1 << 14 else np.uint32
-    batch = 1
+    batch, commit_at = 1, BEAM_COMMIT_LEVELS
     while not _late():
         need = int(info[fastbeam.COUNT]) + batch * width
         if need > len(seen.table) * _CodeSet.LOAD and seen.bits < _CodeSet.MAX_BITS:
@@ -2902,6 +2936,10 @@ def _fast_levels(seen, parents, best, S, LR, LC, RK, CK, Z, H, G, C, sums, offs,
         parents.extend(par[i, :plen[i]].astype(kind) for i in range(int(info[fastbeam.STEPS])))
         if info[fastbeam.DONE]:
             break
+        if len(parents) >= commit_at:
+            best = tuple(int(v) for v in info[fastbeam.BEST_H:fastbeam.BEST_I + 1])
+            lag = len(parents) - _commit_parents(parents, common, best, int(info[fastbeam.SIZE]))
+            commit_at = len(parents) + max(BEAM_COMMIT_LEVELS, lag)
         if t < 0.005:
             batch = min(2 * batch, FAST_BEAM_BATCH, max(1, (1 << 22) // width))
         elif t > 0.02:
