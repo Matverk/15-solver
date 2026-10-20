@@ -798,7 +798,8 @@ class TestBigVariants(unittest.TestCase):
                [(k, cells, sv.ROUNDS_SWEEPS, True, s) for k, s in sv.ROUNDS_MID_SPREAD_RUNS] for cells in (125, 224)]
         edge = [(k, start, sv.ROUNDS_SWEEPS, True, 0) for k, start in sv.ROUNDS_EDGE_RUNS]
         spread = [(k, 2500, sv.ROUNDS_SWEEPS, True, s) for k, s in sv.ROUNDS_SPREAD_RUNS]
-        first = [(k, 2500, sv.ROUNDS_SWEEPS, True, s, f) for k, s, f in sv._first_runs(2500)]
+        first = [(k, 2500, sv.ROUNDS_SWEEPS, True, s, f)
+                 for k, s, f in sv._wide_first_runs(2500) + sv._first_runs(2500)]
         self.assertEqual(rounds, mid + [[]] * 3 + [edge, [], spread, spread + first])
         greedy = [('greedy', seed) for seed in range(1, sv.GREEDY_ORDERS + 1)]
         self.assertEqual(plans[-2], [('rounds', p) for p in spread] + greedy)
@@ -812,6 +813,16 @@ class TestBigVariants(unittest.TestCase):
         for cells, firsts in ((58 * 58, (5, 6)), (70 * 70, (7, 8)), (50 * 50, (4,)), (10, (1,))):
             with self.subTest(cells=cells):
                 self.assertEqual(sv._first_runs(cells), [(1, zones * f, f) for f in firsts])
+
+    def test_wide_first_runs(self):
+        """Первый поиск шире (ROUNDS_WIDE_FIRST_RUNS): first - наибольший, при котором first * клеток не больше
+        заданного, но не больше наибольшего (58 x 58 и 70 x 70 - в 14 и 12 раз шире обычного, 75 x 75 - в 12 и 10);
+        вариант идёт, только если его первый поиск шире, чем у ROUNDS_FIRST_RUNS (на 80 x 80 там в 11 раз - нет)"""
+        zones = sv.ROUNDS_WIDE_FIRST_ZONES
+        for cells, firsts in ((58 * 58, (14, 12)), (70 * 70, (14, 12)), (75 * 75, (12, 10)), (79 * 79, (11,)),
+                              (80 * 80, ())):
+            with self.subTest(cells=cells):
+                self.assertEqual(sv._wide_first_runs(cells), [(1, zones * f, f) for f in firsts])
 
     def test_method_name(self):
         """Названия способов для вывода (answer_method): у поисков по очереди - ширина луча, разнообразие или

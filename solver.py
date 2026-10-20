@@ -393,6 +393,16 @@ ROUNDS_FIRST_ZONES = 32
 ROUNDS_FIRST_MIN_CELLS = 55 * 55
 ROUNDS_FIRST_RATIO = 1.7
 ROUNDS_FIRST_MAX_CELLS = 80 * 80
+# варианты ROUNDS_FIRST_RUNS идут 9-15 минут из 30 (58 x 58 - 70 x 70, 4 процесса; первый поиск - 4-9 минут),
+# а на остальных ядрах шли поиски ROUNDS_SPREAD_RUNS, на этих полях заведомо слабые (58 x 58 - 100 163 против 129 461,
+# 70 x 70 - до 35 806 против 121 962). Поэтому есть ещё варианты ROUNDS_WIDE_FIRST_RUNS (во сколько раз шире луч,
+# наибольший first, наибольшее first * клеток области) с первым поиском шире: first - наибольший, при котором
+# first * клеток не больше заданного (вариант идёт около 0,02 * first * клеток секунд при 4 процессах), spread -
+# ROUNDS_WIDE_FIRST_ZONES * first. Такой вариант идёт, если его первый поиск шире, чем у ROUNDS_FIRST_RUNS (на полях
+# до 79 x 79), и начинается после них. Без предела времени: 58 x 58 first 12 - 132 887 (13 мин), first 10 - 130 865;
+# 70 x 70 first 14 - 129 436 (22 мин), first 12 - 126 500 (20 мин): первый поиск на 4,4% короче, чем с first 7
+ROUNDS_WIDE_FIRST_RUNS = ((1, 14, 70000), (1, 12, 58800))
+ROUNDS_WIDE_FIRST_ZONES = 16
 # способы решения (распутывание, лучевые поиски, варианты большого поля) друг от друга не зависят: если
 # workers > 1, на поле от PARALLEL_MIN_CELLS клеток они решаются одновременно в отдельных процессах
 # (не больше workers), ответ тот же, что по очереди. main.py ставит worker_count(): по числу ядер процессора,
@@ -1403,7 +1413,7 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     и к фишке в углу), поиски «сначала дальние фишки», варианты большого поля (full - полная сборка окупается,
     rounds - с поисками по очереди; edge - полная сборка не окупилась, но поиски по очереди ROUNDS_EDGE_RUNS могут
     обогнать ответ; spread - поиски по очереди с разнообразием лучей ROUNDS_SPREAD_RUNS, first - ещё и такие поиски
-    с широким первым поиском ROUNDS_FIRST_RUNS), жадная установка
+    с широким первым поиском ROUNDS_FIRST_RUNS и ROUNDS_WIDE_FIRST_RUNS), жадная установка
     в других порядках фишек (если полная сборка не окупается). Способы начинаются с конца (_run): сначала
     быстрые жадные установки, потом самые выгодные долгие поиски.
     pool - процессы, где способы решаются одновременно (ответы те же: каждый решается сам по себе);
@@ -1473,7 +1483,7 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     if first:
         start = min(field.size, ROUNDS_FIRST_MAX_CELLS)
         plan += [('Поиски по очереди с разнообразием лучей', 'rounds', (k, start, ROUNDS_SWEEPS, True, s, f))
-                 for k, s, f in _first_runs(start)]
+                 for k, s, f in _wide_first_runs(start) + _first_runs(start)]
     if not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
     found = _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool)
@@ -1528,6 +1538,18 @@ def _first_runs(cells):
     for k, per in ROUNDS_FIRST_RUNS:
         first = max(1, round(cells / per))
         runs.append((k, ROUNDS_FIRST_ZONES * first, first))
+    return list(dict.fromkeys(runs))
+
+
+def _wide_first_runs(cells):
+    """Варианты поисков по очереди с первым поиском шире (ROUNDS_WIDE_FIRST_RUNS, без повторов) на области из cells
+    клеток, как у _first_runs: только те, где первый поиск шире, чем у всех вариантов _first_runs"""
+    widest = max(first for _, _, first in _first_runs(cells))
+    runs = []
+    for k, most, work in ROUNDS_WIDE_FIRST_RUNS:
+        first = min(most, work // cells)
+        if first > widest:
+            runs.append((k, ROUNDS_WIDE_FIRST_ZONES * first, first))
     return list(dict.fromkeys(runs))
 
 
