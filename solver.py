@@ -2933,6 +2933,10 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
 
     Z, H, G, C = full(Z), full(H), full(G), full(C, np.uint64)
     BACK, row = np.full(width, -1, np.int64), np.zeros(width, np.int64)
+    # строка S потомка, кроме первого, - строка первого потомка PEND с тремя заменами, пока у него нет потомков
+    # (fastbeam.levels); -1 - своя строка
+    PEND = np.full(width, -1, np.int64)
+    PK, PF, PFK = (np.zeros(width, np.int64) for _ in range(3))
     SX, SY, M = (full(a) for a in sums) if sums is not None else (np.zeros(0, np.int64),) * 3
     zone_of = np.zeros(1, np.int64) if zone_of is None else zone_of
     info = np.zeros(fastbeam.INFO, np.int64)
@@ -2951,10 +2955,10 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
         par, plen = np.empty((batch, width), np.uint32), np.zeros(batch, np.int64)
         t = time.perf_counter()
         fastbeam.levels(
-            S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, seen.tables, sieve, memo_keys, memo_vals,
-            info, offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of, rows, cols, cu, cd, cl, cr,
-            float(far), float(far * unit), int(unit), float(pull * unit), bool(even), float(pull), int(cap), BEAM_STALL,
-            BEAM_SEEN_GENERATION)
+            S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PFK, par, plen, seen.tables, sieve,
+            memo_keys, memo_vals, info, offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of, rows,
+            cols, cu, cd, cl, cr, float(far), float(far * unit), int(unit), float(pull * unit), bool(even), float(pull),
+            int(cap), BEAM_STALL, BEAM_SEEN_GENERATION)
         t = time.perf_counter() - t
         parents.extend(par[i, :plen[i]].astype(kind) for i in range(int(info[fastbeam.STEPS])))
         if info[fastbeam.DONE]:

@@ -121,13 +121,24 @@ def _taken(keys, marks, mark, key):
 
 
 @njit(cache=True)
-def _out_of_line(S, rp, base, stride, length, line, pos, put, home_line, home_pos, tails, blank):
+def _out_of_line(S, rp, base, stride, length, line, pos, put, home_line, home_pos, tails, blank, swap):
     """Сколько своих фишек выйдут из линии (все, кроме самой длинной возрастающей цепочки их мест) в расположении
-    S[rp], где на позиции pos линии - put (_out_of_line в solver): клетки линии - base + x * stride"""
+    S[rp] с заменами swap (клетка, номер; клетка -1 - нет замены), где на позиции pos линии - put (_out_of_line
+    в solver): клетки линии - base + x * stride"""
     own = 0
     size = 0
     for x in range(length):
-        t = put if x == pos else np.int64(S[rp, base + x * stride])
+        q = base + x * stride
+        if x == pos:
+            t = put
+        elif q == swap[0]:
+            t = swap[1]
+        elif q == swap[2]:
+            t = swap[3]
+        elif q == swap[4]:
+            t = swap[5]
+        else:
+            t = np.int64(S[rp, q])
         if t != blank and home_line[t] == line:
             own += 1
             v = home_pos[t]
@@ -272,14 +283,17 @@ def _sorted_to(order, q, done, cnt, R, G, C, tmp):
 
 
 @njit(cache=True)
-def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, tables, sieve, memo_keys, memo_vals,
-           info, offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of,
+def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PFK, par, plen, tables, sieve,
+           memo_keys, memo_vals, info, offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of,
            rows, cols, cu, cd, cl, cr, far, fu, unit, pu, even, pull, cap, stall, generation):
     """До len(plen) ходов лучевого поиска solver.beam (уровень - в первых info[SIZE] строках Z, H, G, C, BACK, SX, SY,
-    M; расположения - в строках row таблиц S, LR, LC, RK, CK); родители и направления ходов - в par[ход], их число -
-    в plen. Бывшие расположения - в таблицах tables двух поколений (нынешнее - info[CUR]) и их решете sieve (_maybe),
-    новое поколение - каждые generation ходов, как в _CodeSet.level. Кончается, как solver.beam (кроме предела
-    времени - его проверяет solver между вызовами): info[DONE] = 1"""
+    M, PEND, PK, PF, PFK; расположения - в строках row таблиц S, LR, LC, RK, CK, но строка S потомка, кроме первого,
+    заполняется, только когда у него самого будут потомки, а до того его расположение - строка PEND первого потомка
+    с тремя заменами: в клетке BACK - его фишка PK, в его свободной клетке Z - свободная клетка, в свободной клетке
+    первого потомка PF - фишка того PFK); родители и направления ходов - в par[ход], их число - в plen. Бывшие
+    расположения - в таблицах tables двух поколений (нынешнее - info[CUR]) и их решете sieve (_maybe), новое
+    поколение - каждые generation ходов, как в _CodeSet.level. Кончается, как solver.beam (кроме предела времени -
+    его проверяет solver между вызовами): info[DONE] = 1"""
     n = S.shape[1]
     width = S.shape[0]
     nu = np.uint64(n)
@@ -310,6 +324,10 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
     merged = np.empty(big, np.int64)
     sel = np.empty(width, np.int64)
     new_row = np.empty(width, np.int64)
+    base = np.empty(width, np.int64)
+    fj = np.empty(width, np.int64)
+    fk = np.empty(width, np.int64)
+    swap = np.full(6, -1, np.int64)
     first = np.full(width, -1, np.int64)
     used = np.zeros(width, np.bool_)
     zone_cnt = np.zeros(zone_of.max() + 1 if cap > 0 else 0, np.int64)
@@ -353,7 +371,8 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
             z = Z[p]
             j = z + offs[d]
             rp = row[p]
-            k = np.int64(S[rp, j])
+            sp = rp if PEND[p] < 0 else PEND[p]     # соседи свободной клетки не среди замен (PEND)
+            k = np.int64(S[sp, j])
             NZ[i], NJ[i], NK[i] = z, j, k
             zJ, zZ = _zob(j, k, nu), _zob(z, k, nu)
             NC[i] = C[p] ^ zJ ^ zZ ^ zob_blank[z] ^ zob_blank[j]
@@ -383,12 +402,16 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
                     conf = np.int64(memo_vals[at])
                 else:
                     put = k if (line == cell_r[z] if d < 2 else line == cell_c[z]) else blank
-                    if d < 2:
-                        conf = _out_of_line(S, rp, line * cols, 1, cols, line, cell_c[z], put, home_r, home_c,
-                                            tails, blank)
+                    if PEND[p] >= 0:
+                        swap[0], swap[1], swap[2], swap[3], swap[4], swap[5] = BACK[p], PK[p], z, blank, PF[p], PFK[p]
                     else:
-                        conf = _out_of_line(S, rp, line, cols, rows, line, cell_r[z], put, home_c, home_r,
-                                            tails, blank)
+                        swap[0], swap[2], swap[4] = -1, -1, -1
+                    if d < 2:
+                        conf = _out_of_line(S, sp, line * cols, 1, cols, line, cell_c[z], put, home_r, home_c,
+                                            tails, blank, swap)
+                    else:
+                        conf = _out_of_line(S, sp, line, cols, rows, line, cell_r[z], put, home_c, home_r,
+                                            tails, blank, swap)
                     memo_keys[at] = key
                     memo_vals[at] = conf
                 if d < 2:
@@ -475,28 +498,38 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
         if taken == 0:
             info[DONE] = 1
             break
-        # первый потомок расположения берёт его строку, остальные - копии в свободных строках
+        # первый потомок расположения берёт его строку (строка S отложенного расположения - сначала заполняется),
+        # остальные - копии LR, LC, RK, CK в свободных строках, а S - отложенная (PEND): строка первого потомка
         for s in range(taken):
             p = NP[sel[s]]
             if first[p] < 0:
                 first[p] = s
                 new_row[s] = row[p]
                 used[row[p]] = True
+                if PEND[p] >= 0:
+                    S[row[p]] = S[PEND[p]]
+                    S[row[p], BACK[p]] = PK[p]
+                    S[row[p], Z[p]] = blank
+                    S[row[p], PF[p]] = PFK[p]
             else:
                 new_row[s] = -1
         free = 0
         for s in range(taken):
-            if new_row[s] < 0:
-                while used[free]:
-                    free += 1
-                src = row[NP[sel[s]]]
-                S[free] = S[src]
-                LR[free] = LR[src]
-                LC[free] = LC[src]
-                RK[free] = RK[src]
-                CK[free] = CK[src]
-                new_row[s] = free
+            f = first[NP[sel[s]]]
+            if f == s:
+                base[s] = -1
+                continue
+            while used[free]:
                 free += 1
+            src = row[NP[sel[s]]]
+            LR[free] = LR[src]
+            LC[free] = LC[src]
+            RK[free] = RK[src]
+            CK[free] = CK[src]
+            new_row[s] = free
+            free += 1
+            base[s] = new_row[f]
+            fj[s], fk[s] = NJ[sel[f]], NK[sel[f]]
         for p in range(m):
             first[p] = -1
         used[:] = False
@@ -504,8 +537,10 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
             i = sel[s]
             rw = new_row[s]
             k, z, j = NK[i], NZ[i], NJ[i]
-            S[rw, z] = k
-            S[rw, j] = blank
+            if base[s] < 0:
+                S[rw, z] = k
+                S[rw, j] = blank
+            PEND[s], PK[s], PF[s], PFK[s] = base[s], k, fj[s], fk[s]
             r, c = home_r[k], home_c[k]
             if CF[i] >= 0:
                 if ND[i] < 2:
