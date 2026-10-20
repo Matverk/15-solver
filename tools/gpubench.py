@@ -58,7 +58,7 @@ def speed(args):
     print(f'поле {field.shape[0]} x {field.shape[1]}, первый поиск: first {first}, spread {spread}', flush=True)
     import fastbeam
     import gpubeam
-    stat = {}
+    stat = dict(t=0.0, steps=0, width=0)
     orig_levels, orig_run = fastbeam.levels, gpubeam.Beam.run
 
     def levels(*a):
