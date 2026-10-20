@@ -474,8 +474,8 @@ class TestBeam(unittest.TestCase):
     @unittest.skipIf(sv.fastbeam is None, 'нет numba')
     def test_fast_beam(self):
         """Лучевой поиск в машинном коде (fastbeam) делает те же ходы, что на numpy: разные цены, far, pull, even,
-        нерешаемое поле, закреплённые клетки, разнообразие лучей, строки длиннее 62 клеток, очистка множества
-        бывших расположений (таблица с самого начала мала)"""
+        нерешаемое поле, закреплённые клетки, разнообразие лучей, строки длиннее 62 клеток, частая смена поколений
+        множества бывших расположений"""
         rng = random.Random(1)
 
         def field_of(rows, cols, solvable=True, solved_rows=0):
@@ -495,23 +495,21 @@ class TestBeam(unittest.TestCase):
                  (field_of(9, 9, solved_rows=2), [1, 1, 1, 1], 2, {}),
                  (field_of(17, 17), [1, 1, 1, 1], 0, spread),
                  (field_of(4, 70), [1, 1, 1, 1], 0, {}),
-                 (field_of(10, 10), [1, 1, 1, 1], 0, dict(seen_bits=16)),
-                 (field_of(16, 16), [1, 1, 1, 1], 0, dict(spread, seen_bits=16))]
+                 (field_of(10, 10), [1, 1, 1, 1], 0, dict(generation=3)),
+                 (field_of(16, 16), [1, 1, 1, 1], 0, dict(spread, generation=3))]
         for field, costs, locked, kw in cases:
             costs = np.array(costs)
             shown = {k: v for k, v in kw.items() if k != 'defect'}
             with self.subTest(shape=field.shape, costs=costs.tolist(), **shown):
                 kw = dict(kw)
-                bits = kw.pop('seen_bits', sv._CodeSet.MAX_BITS)
+                generation = kw.pop('generation', sv.BEAM_SEEN_GENERATION)
                 runs = []
                 for fast in (False, True):
                     board = sv.Board(field, costs)
                     for x in range(locked * field.shape[1]):
                         board.locked[x] = 1
-                    small = bits < sv._CodeSet.MAX_BITS
-                    with mock.patch.object(sv, 'FAST_BEAM', fast), mock.patch.object(sv._CodeSet, 'MAX_BITS', bits), \
-                            mock.patch.object(sv._CodeSet, 'spare', None if small else sv._CodeSet.spare), \
-                            mock.patch.object(sv, 'BEAM_SEEN_LEVELS', 10 if small else sv.BEAM_SEEN_LEVELS):
+                    with mock.patch.object(sv, 'FAST_BEAM', fast), \
+                            mock.patch.object(sv, 'BEAM_SEEN_GENERATION', generation):
                         sv.beam(board, **kw)
                     runs.append(board.moves)
                 self.assertGreater(len(runs[0]), 0)
@@ -586,39 +584,34 @@ class TestBeam(unittest.TestCase):
         self.assertFalse(known[len(codes) + 1:].any())
 
     def test_code_set(self):
-        """Множество хешей расположений: находятся все добавленные и после нескольких ростов таблицы (прежние
-        хеши переносятся в новую частями), других нет; после release таблица снова из нулей"""
+        """Множество хешей расположений: находятся все добавленные в нынешнем и прошлом поколении, других нет;
+        через BEAM_SEEN_GENERATION ходов (level) забывается позапрошлое поколение; после release таблицы снова
+        из нулей и переходят к следующему множеству того же размера"""
         rng = np.random.default_rng(7)
-        codes = np.unique(rng.integers(1, 2**63, 300_000, dtype=np.int64).astype(np.uint64))
-        other = rng.integers(1, 2**63, 1000, dtype=np.int64).astype(np.uint64)
-        with mock.patch.object(sv._CodeSet, 'REHASH_CHUNK', 5000), mock.patch.object(sv._CodeSet, 'spare', None):
-            seen = sv._CodeSet(1000)
-            for part in np.array_split(codes, 30):
-                self.assertFalse(seen.contains(part).any())
-                seen.add(part)
-            self.assertGreaterEqual(len(seen.table), 2**19)    # таблица росла: начиналась с 2^16 мест
-            self.assertTrue(seen.contains(codes).all())
-            self.assertFalse(seen.contains(np.setdiff1d(other, codes)).any())
+        codes = np.unique(rng.integers(1, 2**63, 40_000, dtype=np.int64).astype(np.uint64))
+        other = np.setdiff1d(rng.integers(1, 2**63, 1000, dtype=np.int64).astype(np.uint64), codes)
+        parts = np.array_split(codes, 4)
+        with mock.patch.object(sv, 'BEAM_SEEN_GENERATION', 4), mock.patch.object(sv._CodeSet, 'spare', None):
+            seen = sv._CodeSet(2000)
+            self.assertGreaterEqual(seen.tables.shape[1] * seen.LOAD, 5 * 2000)
+            for done in range(16):
+                seen.level(done)
+                if done % 4 == 0:
+                    self.assertFalse(seen.contains(parts[done // 4]).any())
+                    seen.add(parts[done // 4][:5000])
+                    seen.add(parts[done // 4][5000:])
+                generation = done // 4
+                self.assertTrue(seen.contains(parts[generation]).all())
+                if generation:
+                    self.assertTrue(seen.contains(parts[generation - 1]).all())
+                if generation > 1:
+                    self.assertFalse(seen.contains(parts[generation - 2]).any())
+                self.assertFalse(seen.contains(other).any())
+            tables = seen.tables
             seen.release()
-            self.assertFalse(sv._CodeSet.spare.any())
-
-    def test_code_set_limit(self):
-        """Больше 2^MAX_BITS мест таблица множества не растёт: когда хеши не помещаются, она очищается
-        (прежних хешей в множестве нет, новые есть)"""
-        rng = np.random.default_rng(8)
-        codes = np.unique(rng.integers(1, 2**63, 200_000, dtype=np.int64).astype(np.uint64))
-        with mock.patch.object(sv._CodeSet, 'MAX_BITS', 17), mock.patch.object(sv._CodeSet, 'spare', None):
-            seen = sv._CodeSet(1000)
-            first, second = codes[:70_000], codes[70_000:120_000]
-            seen.add(first)
-            self.assertEqual(len(seen.table), 2**17)
-            self.assertTrue(seen.contains(first).all())
-            seen.add(second)    # 120 000 хешей не помещаются в 0,6 * 2^17
-            self.assertEqual((len(seen.table), seen.count), (2**17, len(second)))
-            self.assertFalse(seen.contains(first).any())
-            self.assertTrue(seen.contains(second).all())
-            seen.release()
-            self.assertFalse(sv._CodeSet.spare.any())
+            self.assertIs(sv._CodeSet.spare, tables)
+            self.assertFalse(tables.any())
+            self.assertIs(sv._CodeSet(2000).tables, tables)
 
 
 class TestMiddle(unittest.TestCase):

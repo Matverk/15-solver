@@ -200,11 +200,11 @@ BEAM_MAX_CELLS = 15 * 15
 BEAM_STATES_PER_CELL = 15000
 BEAM_MAX_WIDTH = 20000
 BEAM_STALL = 40
-# таблица уже бывших расположений заводится на ширину луча * оценку числа ходов, но не больше чем на
-# BEAM_SEEN_LEVELS ходов (если поиск идёт дольше, она растёт сама): поиски по очереди на больших областях
-# застревают через сотни ходов, а таблица на удвоенную сумму расстояний (область 35 x 35 - 30 тыс. ходов)
-# занимала до 8 ГБ, и первая запись в каждую её страницу памяти стоила больше самого поиска
-BEAM_SEEN_LEVELS = 5000
+# уже бывшие расположения луча помнятся за последние BEAM_SEEN_GENERATION - 2 * BEAM_SEEN_GENERATION ходов (_CodeSet):
+# луч возвращается к бывшему расположению самое большее через 63 хода (первый поиск со всего поля 30 x 30 - 85 тыс.
+# возвратов, 98,4% - через 2-3 хода; 70 x 70 - через 2-7). Таблица на весь поиск занимала до 2 ГБ, обращения к ней шли
+# мимо кэша процессора, и на больших полях она стоила до трети времени поиска
+BEAM_SEEN_GENERATION = 128
 # путь лучевого поиска восстанавливается по родителям расположений (по номеру на расположение каждого уровня). У долгих
 # поисков они занимали больше всего памяти (первый поиск по очереди с лучом в 12 раз шире на области 75 x 75 - 1,6 ГБ,
 # и четыре процесса с такими поисками не поместились в 16 ГБ), а нужна из них малая часть: пути всех расположений
@@ -2323,37 +2323,33 @@ class _CodeSet:
     """Множество хешей расположений для лучевого поиска (64 бита, 0 не бывает): открытая адресация. Хеши
     расположений распределены неравномерно (и старшие, и младшие биты), поэтому в таблице хранится хеш
     с перемешанными битами (перемешивание обратимое, как в MurmurHash3), а место в таблице - его старшие
-    биты. Хеши ищутся и добавляются сразу пачками, массивами numpy. Размер таблицы - с запасом под expected
-    хешей (заполнено не больше 60%), чтобы не перестраивать её по ходу поиска.
-    Таблица (на больших полях - до 2 ГБ) переходит от поиска к поиску: после поиска (release) записанные места
-    снова нули, и таблицу берёт следующее множество, если она не меньше нужной. Новую память система отдаёт
-    по страницам (4 КБ) при первой записи в каждую, и это дорого: короткий поиск на поле 30 x 30 тратил на это
-    до 90% времени"""
+    биты. Хеши ищутся и добавляются сразу пачками, массивами numpy. Таблиц две - поколения: новые хеши идут
+    в нынешнее, а каждые BEAM_SEEN_GENERATION ходов (level) прошлое поколение забывается, и его таблица, снова
+    из нулей, становится нынешней. Размер таблиц - под width хешей на ход (заполнено не больше 60%). Таблицы
+    переходят от поиска к поиску того же размера (release)"""
     LOAD = 0.6
-    CLEAR_ALL = 16      # записей больше 1/16 таблицы - после поиска обнуляется вся таблица, иначе - только они
-    REHASH_CHUNK = 1 << 22
-    MAX_BITS = 28       # таблица не больше 2 ГБ (add)
-    spare = None        # обнулённая таблица прошлого поиска
+    spare = None        # обнулённые таблицы прошлого поиска
 
-    def __init__(self, expected):
-        self.bits = 16
-        while (1 << self.bits) * self.LOAD < expected:
-            self.bits += 1
-        table, _CodeSet.spare = _CodeSet.spare, None
-        if table is None or len(table) < 1 << self.bits:
-            table = None
-            table = np.zeros(1 << self.bits, np.uint64)
-        self.table, self.bits = table, len(table).bit_length() - 1
-        self.count = 0
-        self.written, self.marks = [], 0      # места записей, пока их не больше len(table) / CLEAR_ALL
+    def __init__(self, width):
+        bits = 16
+        while (1 << bits) * self.LOAD < (BEAM_SEEN_GENERATION + 1) * width:
+            bits += 1
+        tables, _CodeSet.spare = _CodeSet.spare, None
+        if tables is None or tables.shape[1] != 1 << bits:
+            tables = None
+            tables = np.zeros((2, 1 << bits), np.uint64)
+        self.tables, self.bits, self.cur = tables, bits, 0
 
     def release(self):
-        """Множество больше не нужно: таблица, снова из нулей, - следующему"""
-        if self.written is None:
-            self.table.fill(0)
-        elif self.written:
-            self.table[np.concatenate(self.written)] = 0
-        _CodeSet.spare, self.table = self.table, None
+        """Множество больше не нужно: таблицы, снова из нулей, - следующему"""
+        self.tables.fill(0)
+        _CodeSet.spare, self.tables = self.tables, None
+
+    def level(self, done):
+        """Начинается ход done + 1: через каждые BEAM_SEEN_GENERATION ходов - новое поколение"""
+        if done and done % BEAM_SEEN_GENERATION == 0:
+            self.cur = 1 - self.cur
+            self.tables[self.cur].fill(0)
 
     @staticmethod
     def _mix(codes):
@@ -2364,54 +2360,26 @@ class _CodeSet:
         return k ^ (k >> np.uint64(33))
 
     def contains(self, codes):
-        """Для каждого хеша из codes - есть ли он в множестве"""
+        """Для каждого хеша из codes - есть ли он в множестве (в одном из поколений)"""
         keys = self._mix(codes)
-        table = self.table
-        mask = len(table) - 1
-        idx = (keys >> np.uint64(64 - self.bits)).astype(np.int64)
         res = np.zeros(len(keys), bool)
-        act = np.arange(len(keys))
-        while len(act):
-            t = table[idx[act]]
-            hit = t == keys[act]
-            res[act[hit]] = True
-            act = act[~hit & (t != 0)]      # на месте другой хеш - дальше, до пустого места
-            idx[act] = (idx[act] + 1) & mask
+        for g in (self.cur, 1 - self.cur):
+            table = self.tables[g]
+            mask = len(table) - 1
+            act = np.nonzero(~res)[0]
+            idx = (keys[act] >> np.uint64(64 - self.bits)).astype(np.int64)
+            while len(act):
+                t = table[idx]
+                hit = t == keys[act]
+                res[act[hit]] = True
+                more = ~hit & (t != 0)      # на месте другой хеш - дальше, до пустого места
+                act, idx = act[more], (idx[more] + 1) & mask
         return res
 
     def add(self, codes):
-        """Добавление разных хешей, которых в множестве нет; если места мало - таблица вдвое больше.
-        Прежние хеши переносятся в неё частями по REHASH_CHUNK: у _put на каждый хеш - несколько временных
-        чисел, и перенос 80 млн хешей сразу занимал ещё 4-5 ГБ (поиск по очереди с лучом в 12 раз шире
-        на области 35 x 35 - до 7 ГБ на процесс). Больше 2^MAX_BITS мест таблица не растёт: она очищается,
-        и поиск забывает давние расположения (к ним он почти не возвращается - оценка у них хуже нынешних).
-        Так бывает только у долгих лучей с разнообразием на полях от 50 x 50 (160 млн расположений)"""
-        if self.count + len(codes) > len(self.table) * self.LOAD:
-            bits = self.bits
-            while (1 << bits) * self.LOAD < self.count + len(codes):
-                bits += 1
-            if bits > self.MAX_BITS:
-                if self.bits < self.MAX_BITS:
-                    self.table = None
-                    self.table = np.zeros(1 << self.MAX_BITS, np.uint64)
-                    self.bits = self.MAX_BITS
-                else:
-                    self.table.fill(0)
-                self.count, self.written, self.marks = 0, [], 0
-            else:
-                old = self.table[self.table != 0]
-                self.bits = bits
-                self.table = None
-                self.table = np.zeros(1 << self.bits, np.uint64)
-                self.written, self.marks = [], 0
-                for i in range(0, len(old), self.REHASH_CHUNK):
-                    self._put(old[i:i + self.REHASH_CHUNK])
-                old = None
-        self._put(self._mix(codes))
-        self.count += len(codes)
-
-    def _put(self, keys):
-        table = self.table
+        """Добавление в нынешнее поколение разных хешей, которых в множестве нет"""
+        keys = self._mix(codes)
+        table = self.tables[self.cur]
         mask = len(table) - 1
         idx = (keys >> np.uint64(64 - self.bits)).astype(np.int64)
         act = np.arange(len(keys))
@@ -2420,12 +2388,6 @@ class _CodeSet:
             f = act[free]
             pos = idx[f]
             table[pos] = keys[f]            # из нескольких хешей на одно место записывается один
-            if self.written is not None:
-                self.marks += len(pos)
-                if self.marks * self.CLEAR_ALL > len(table):
-                    self.written = None
-                else:
-                    self.written.append(pos)
             placed = np.zeros(len(act), bool)
             placed[free] = table[pos] == keys[f]
             act = act[~placed]
@@ -2706,7 +2668,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     np.bitwise_xor.at(CK[0], cell_c[a], zs[a])
     memo = _LineMemo()
     BACK = np.array([-1], np.int64)
-    seen = _CodeSet(width * min(2*md + 10 + BEAM_STALL, BEAM_SEEN_LEVELS))
+    seen = _CodeSet(width)
     seen.add(C)
     parents = []    # по ходам: номер родителя в прошлом уровне * 4 + направление хода свободной клетки
     common = bytearray()    # направления первых ходов, общих для всех путей (их уровни в parents - None)
@@ -2740,6 +2702,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
                             offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of if spread else None,
                             cap if spread else 0, (c_up, c_down, c_left, c_right), far, unit, pull, even)
     while not fast and best[0] > 0 and len(parents) - best[2] <= BEAM_STALL and not _late():
+        seen.level(len(parents))
         J = Z[:, None] + offs[None, :]
         P, D = np.nonzero(valid[Z] & (J != BACK[:, None]))    # по родителям, у каждого - по направлениям
         if not len(P):
@@ -2908,8 +2871,8 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
                  cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even):
     """Ходы beam в машинном коде (fastbeam.levels) пачками, между пачками - проверка предела времени (_late); пачка
     растёт, пока идёт меньше 5 мс. Родители и направления ходов добавляются в parents (общее начало путей - в common,
-    _commit_parents), расположения - в множество seen (таблица растёт здесь, до пачки, а очищается, как
-    в _CodeSet.add, в fastbeam). Возвращает лучшее (оценка, стоимость, номер хода, номер в уровне)"""
+    _commit_parents), расположения - в множество seen (поколения сменяются, как в _CodeSet.level, в fastbeam).
+    Возвращает лучшее (оценка, стоимость, номер хода, номер в уровне)"""
     width = len(S)
 
     def full(a, dtype=np.int64):
@@ -2924,10 +2887,7 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
     info = np.zeros(fastbeam.INFO, np.int64)
     info[fastbeam.SIZE] = 1
     info[fastbeam.BEST_H:fastbeam.BEST_I + 1] = best
-    info[fastbeam.COUNT] = seen.count
-    info[fastbeam.SHIFT] = 64 - seen.bits
-    log = np.empty(len(seen.table) // _CodeSet.CLEAR_ALL + 1, np.int64)
-    clear_at = max(len(seen.table), 1 << _CodeSet.MAX_BITS) * _CodeSet.LOAD
+    info[fastbeam.CUR], info[fastbeam.SHIFT] = seen.cur, 64 - seen.bits
     cu, cd, cl, cr = (int(c) for c in costs)
     rows, cols = LR.shape[1], LC.shape[1]
     memo_keys, memo_vals = np.zeros(1 << fastbeam.MEMO_BITS, np.uint64), np.zeros(1 << fastbeam.MEMO_BITS, np.int8)
@@ -2935,25 +2895,13 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
     kind = np.uint16 if width <= 1 << 14 else np.uint32
     batch, commit_at = 1, BEAM_COMMIT_LEVELS
     while not _late():
-        need = int(info[fastbeam.COUNT]) + batch * width
-        if need > len(seen.table) * _CodeSet.LOAD and seen.bits < _CodeSet.MAX_BITS:
-            bits = seen.bits
-            while (1 << bits) * _CodeSet.LOAD < need and bits < _CodeSet.MAX_BITS:
-                bits += 1
-            old = seen.table[seen.table != 0]
-            seen.table = None
-            seen.table, seen.bits, seen.written = np.zeros(1 << bits, np.uint64), bits, []
-            log = np.empty(len(seen.table) // _CodeSet.CLEAR_ALL + 1, np.int64)
-            info[fastbeam.SHIFT], info[fastbeam.WRITTEN] = 64 - bits, 0
-            fastbeam.rehash(old, seen.table, np.uint64(64 - bits), log, info)
-            old = None
         par, plen = np.empty((batch, width), np.uint32), np.zeros(batch, np.int64)
         t = time.perf_counter()
         fastbeam.levels(
-            S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, seen.table, log, memo_keys, memo_vals, info,
+            S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, seen.tables, memo_keys, memo_vals, info,
             offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of, rows, cols, cu, cd, cl, cr,
             float(far), float(far * unit), int(unit), float(pull * unit), bool(even), float(pull), int(cap), BEAM_STALL,
-            float(clear_at))
+            BEAM_SEEN_GENERATION)
         t = time.perf_counter() - t
         parents.extend(par[i, :plen[i]].astype(kind) for i in range(int(info[fastbeam.STEPS])))
         if info[fastbeam.DONE]:
@@ -2966,10 +2914,7 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
             batch = min(2 * batch, FAST_BEAM_BATCH, max(1, (1 << 22) // width))
         elif t > 0.02:
             batch = max(1, batch // 2)
-    seen.count = int(info[fastbeam.COUNT])
-    if seen.written is not None:
-        w = int(info[fastbeam.WRITTEN])
-        seen.written = None if w < 0 else seen.written + [log[:w]]
+    seen.cur = int(info[fastbeam.CUR])
     return tuple(int(v) for v in info[fastbeam.BEST_H:fastbeam.BEST_I + 1])
 
 

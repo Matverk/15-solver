@@ -7,11 +7,10 @@ from numba import njit
 # вклад «номер t в клетке q» в хеш расположения (как zob в solver.beam) и перемешивание битов хеша (как _CodeSet._mix)
 _M1, _A1, _M2 = np.uint64(0x9E3779B97F4A7C15), np.uint64(0x632BE59BD9B4E019), np.uint64(0xBF58476D1CE4E5B9)
 _X1, _X2, _S33 = np.uint64(0xFF51AFD7ED558CCD), np.uint64(0xC4CEB9FE1A85EC53), np.uint64(33)
-# поля info: размер уровня, сделано ходов, лучшие (оценка, стоимость, номер хода, номер в уровне), хешей в множестве,
-# записано мест таблицы (-1 - больше, чем помещается в журнал), сдвиг до места в таблице, поиск кончился,
-# ходов за вызов
-SIZE, LEVEL, BEST_H, BEST_G, BEST_LEVEL, BEST_I, COUNT, WRITTEN, SHIFT, DONE, STEPS = range(11)
-INFO = 11
+# поля info: размер уровня, сделано ходов, лучшие (оценка, стоимость, номер хода, номер в уровне), нынешнее поколение
+# множества бывших расположений (номер таблицы), сдвиг до места в таблице, поиск кончился, ходов за вызов
+SIZE, LEVEL, BEST_H, BEST_G, BEST_LEVEL, BEST_I, CUR, SHIFT, DONE, STEPS = range(10)
+INFO = 10
 MEMO_BITS = 16      # память на 2^16 линий (с ней всё нужное в кэше процессора)
 
 
@@ -42,11 +41,12 @@ def _dist(k, q, home_r, home_c, cell_r, cell_c, cu, cd, cl, cr, far, fu, unit):
 
 
 @njit(inline='always')
-def _contains(table, shift, key):
-    mask = len(table) - 1
+def _contains(tables, g, shift, key):
+    """Перемешанный хеш key - в таблице поколения g множества бывших расположений (как _CodeSet.contains)"""
+    mask = tables.shape[1] - 1
     i = np.int64(key >> shift)
     while True:
-        t = table[i]
+        t = tables[g, i]
         if t == key:
             return True
         if t == 0:
@@ -55,46 +55,23 @@ def _contains(table, shift, key):
 
 
 @njit(inline='always')
-def _put(table, shift, key, log, info):
+def _put(tables, g, shift, key):
     if key == 0:
         return
-    mask = len(table) - 1
+    mask = tables.shape[1] - 1
     i = np.int64(key >> shift)
-    while table[i] != 0:
-        if table[i] == key:
+    while tables[g, i] != 0:
+        if tables[g, i] == key:
             return
         i = (i + 1) & mask
-    table[i] = key
-    w = info[WRITTEN]
-    if w >= 0:
-        if w < len(log):
-            log[w] = i
-            info[WRITTEN] = w + 1
-        else:
-            info[WRITTEN] = -1
+    tables[g, i] = key
 
 
 @njit(cache=True)
-def rehash(keys, table, shift, log, info):
-    """Перемешанные хеши keys - в новую (пустую) таблицу"""
-    for key in keys:
-        _put(table, shift, key, log, info)
-
-
-@njit(cache=True)
-def _settle(table, shift, log, info, mixed, sel, k0, k1, clear_at):
-    """В множество - хеши потомков sel[k0:k1] (как один вызов _CodeSet.add): если с ними в нём больше, чем помещается
-    в самую большую таблицу, она сначала очищается. True - очищена"""
-    k = k1 - k0
-    cleared = info[COUNT] + k > clear_at
-    if cleared:
-        table[:] = 0
-        info[WRITTEN] = 0
-        info[COUNT] = 0
-    for s in range(k0, k1):
-        _put(table, shift, mixed[sel[s]], log, info)
-    info[COUNT] += k
-    return cleared
+def _settle(tables, g, shift, mixed, sel, taken):
+    """В множество (поколение g) - хеши взятых на уровне потомков sel[:taken], как _CodeSet.add"""
+    for s in range(taken):
+        _put(tables, g, shift, mixed[sel[s]])
 
 
 @njit(inline='always')
@@ -263,12 +240,14 @@ def _sorted_to(order, q, done, cnt, R, G, C, tmp):
 
 
 @njit(cache=True)
-def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table, log, memo_keys, memo_vals, info,
+def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, tables, memo_keys, memo_vals, info,
            offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of,
-           rows, cols, cu, cd, cl, cr, far, fu, unit, pu, even, pull, cap, stall, clear_at):
+           rows, cols, cu, cd, cl, cr, far, fu, unit, pu, even, pull, cap, stall, generation):
     """До len(plen) ходов лучевого поиска solver.beam (уровень - в первых info[SIZE] строках Z, H, G, C, BACK, SX, SY,
     M; расположения - в строках row таблиц S, LR, LC, RK, CK); родители и направления ходов - в par[ход], их число -
-    в plen. Кончается, как solver.beam (кроме предела времени - его проверяет solver между вызовами): info[DONE] = 1"""
+    в plen. Бывшие расположения - в таблицах tables двух поколений (нынешнее - info[CUR]), новое поколение - каждые
+    generation ходов, как в _CodeSet.level. Кончается, как solver.beam (кроме предела времени - его проверяет solver
+    между вызовами): info[DONE] = 1"""
     n = S.shape[1]
     width = S.shape[0]
     nu = np.uint64(n)
@@ -319,6 +298,10 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
         if info[BEST_H] <= 0 or info[LEVEL] - info[BEST_LEVEL] > stall:
             info[DONE] = 1
             break
+        if info[LEVEL] > 0 and info[LEVEL] % generation == 0:
+            info[CUR] = 1 - info[CUR]
+            tables[info[CUR], :] = 0
+        cur = info[CUR]
         cnt = 0
         for p in range(m):
             z = Z[p]
@@ -396,10 +379,10 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
         for i in range(cnt):
             mixed[i] = _mix(NC[i])
         for i in range(cnt):
-            seen[i] = _contains(table, shift, mixed[i])
+            seen[i] = _contains(tables, cur, shift, mixed[i]) or _contains(tables, 1 - cur, shift, mixed[i])
         # порядок по (NR, NG, NC, номер), как np.lexsort((NC, NG, NR)): по NR - сразу, одинаковые NR - по мере
         # надобности (до done). Отбор по порядку от лучших: ещё не бывшие и не взятые на этом уровне расположения,
-        # с разнообразием - не больше cap в зоне; без него хеши добавляются в множество частями, как в solver.beam
+        # с разнообразием - не больше cap в зоне
         order = _by_rank(NR, cnt, idx, tmp, keys, spare_keys, count)
         done = 0
         taken = 0
@@ -423,7 +406,6 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
                 taken += 1
             for s in range(taken):
                 zone_cnt[zone_of[NJ[sel[s]]]] = 0
-            _settle(table, shift, log, info, mixed, sel, 0, taken, clear_at)
         else:
             head = cnt
             spare = width + width // 16 + 16
@@ -440,28 +422,21 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
                     while head < cnt and NR[order[head]] == NR[a] and NG[order[head]] == NG[a]:
                         head += 1
             q = 0
-            fresh = True    # seen - по множеству до уровня (после его очистки - нет)
             while taken < width and q < cnt:
                 end = min(q + width - taken + 16, head if q < head else cnt)
-                k0 = taken
                 while q < end and taken < width:
                     if q >= done:
                         done = _sorted_to(order, q + 64, done, cnt, NR, NG, NC, merged)
                     i = order[q]
                     q += 1
-                    if (fresh and seen[i]) or mixed[i] == 0:
+                    if seen[i]:
                         continue
                     if _taken(level_keys, level_marks, mark, mixed[i]):
                         continue
                     sel[taken] = i
                     taken += 1
                 q = end
-                if _settle(table, shift, log, info, mixed, sel, k0, taken, clear_at):
-                    # во множестве остались только хеши этой части: взятые раньше на уровне снова не бывшие
-                    fresh = False
-                    mark += 1
-                    for s in range(k0, taken):
-                        _taken(level_keys, level_marks, mark, mixed[sel[s]])
+        _settle(tables, cur, shift, mixed, sel, taken)
         if taken == 0:
             info[DONE] = 1
             break
