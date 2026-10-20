@@ -666,7 +666,9 @@ class TestRounds(unittest.TestCase):
     def test_windows(self):
         """Поиски по очереди с окнами на поздней стадии (ROUNDS_WINDOWS): первое решение - то же, что без окон,
         решения с окнами корректны и ставят на места все фишки, какие можно. Окна до 5 линий, решённые глубже
-        (level 1, 2), обходятся не дороже: конечное расположение окна то же, дальше решение идёт так же"""
+        (level 1, 2), обходятся не дороже: конечное расположение окна то же, дальше решение идёт так же.
+        На поле 12 x 12 окон больше 10 линий не бывает, поэтому решение с окнами до 30 линий совпало бы с решением
+        с окнами до 15 и не считается"""
         rng = random.Random(43)
         fields = [random_field(rng, rows, rows) for rows in (12, 12, 10)]
         for field, costs in ((fields[0], [1, 1, 1, 1]), (fields[2], [1, 3, 1, 2])):
@@ -675,7 +677,13 @@ class TestRounds(unittest.TestCase):
                 plain, *alts = sv.solve_rounds(field, costs, field.size, 1, 0, sv.ROUNDS_WINDOWS)
                 self.assertEqual(plain, sv.solve_rounds(field, costs, field.size, 1, 0))
                 self.assertEqual(len(alts), len(sv.ROUNDS_WINDOWS))
-                for alt in alts:
+                (lines1, level1), (lines2, level2) = sv.ROUNDS_WINDOWS[1:]
+                self.assertTrue(lines2 > lines1 >= len(field) - 2 and level1 == level2)
+                self.assertIsNone(alts[2])
+                if costs[1] == 1:
+                    self.assertEqual(sv.solve_rounds(field, costs, field.size, 1, 0, (sv.ROUNDS_WINDOWS[2],))[1],
+                                     alts[1])
+                for alt in alts[:2]:
                     self.assertIsNotNone(alt)
                     self.assertEqual(ch.check_order(field, costs, alt).placed,
                                      field.size - (1 if ch.is_solvable(field) else 2))

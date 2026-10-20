@@ -342,7 +342,9 @@ ROUNDS_WIDE_WINDOW_LINES = 15
 # на 58 x 58 - за 9 264 вместо 11 118, на 70 x 70 - за 16 296 вместо 18 596 (окна до 20 и до 40 линий - тоже 16 296,
 # до 70 - 22 350: слишком большие окна хуже), на 30 x 30 так же. Бывает и хуже (50 x 50 -462 F, 35 x 35 -2), поэтому
 # оно идёт вдобавок к окнам до 15 линий. e2e с пределом 30 минут: 80 x 80 +4 054 F, 58 x 58 +1 906, 70 x 70 +1 856,
-# 75 x 75 +1 350, 60 x 60 +662, 59 x 59 +396, 40 x 40 +270, 50 x 50, 35 x 35 и поля до 30 x 30 - так же
+# 75 x 75 +1 350, 60 x 60 +662, 59 x 59 +396, 40 x 40 +270, 50 x 50, 35 x 35 и поля до 30 x 30 - так же.
+# Где окон больше 15 линий не бывает (область, с которой начато решение с окнами до 15 линий, - до 17 x 17), оно совпало
+# бы с ним и не считается (solve_rounds): поля 15 x 15 решаются на 12-13% быстрее
 ROUNDS_WIDER_WINDOW_LINES = 30
 # окно от стольких клеток решается ещё и поисками по очереди с лучом в ROUNDS_WINDOW_SCALE раз шире обычного
 # (с окнами до ROUNDS_WINDOW_LINES линий внутри)
@@ -1723,7 +1725,8 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
     windows - решения с окнами: пары (наибольшее число линий окна, как решать окно - level для _window_moves).
     На поздней стадии беспорядок у края области, где будет следующая линия, решается отдельным полем
     (_edge_window) с первой области, где это получается, и до конца. Если windows не пусто, возвращается список:
-    ходы и решение с окнами (или None) для каждой пары из windows.
+    ходы и решение с окнами для каждой пары из windows (None - окна не получились или решение совпало бы
+    с решением с окнами поменьше: в области, где оно начато, и дальше окна больше не бывают).
     spread - разнообразие лучей (beam) всех поисков, и в окнах: с ним поиски идут и на свежей большой области.
     first - во сколько раз шире обычного луч самого первого поиска (по свежей области, где начинаются поиски);
     0 - как у остальных (scale)"""
@@ -1731,6 +1734,7 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
     fails = 0   # области подряд, где возврат свободной клетки не окупился
     wide = [first]  # луч первого поиска (0 - первый поиск уже был)
     alts = [None] * len(windows)    # решения с окнами (ходы), когда они посчитаны
+    same = [False] * len(windows)   # решение с окнами совпало бы с другим и не считается (остаётся None)
     now = None                      # сейчас идёт решение с окнами: (линий, level); None - обычное
 
     def search(board, r0, c0):
@@ -1773,8 +1777,14 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
             beams()
         board.apply_moves([[tiles[t], d] for t, d in region.moves])
         done = ch.count_placed(np.array(board.cells).reshape(field.shape)) >= most
+        started = []    # решения с окнами, начатые в этой области
+        most_k = max(board.rows - r0, board.cols - c0) - 2     # больше линий окна здесь и дальше не бывает
         for i, mode in enumerate(windows):
-            if alts[i] is not None or now or done or _late():
+            if alts[i] is not None or same[i] or now or done or _late():
+                continue
+            if any(windows[j][1] == mode[1] and min(windows[j][0], most_k) == min(mode[0], most_k) for j in started):
+                # окна, которые здесь и дальше не больше, чем у начатого здесь же решения, дали бы то же решение
+                same[i] = True
                 continue
             # решение с окнами с этой области до конца; поле затем возвращается, и решение идёт как обычно
             snap, away, kept_fails = board._snapshot(), board.away[:], fails
@@ -1787,6 +1797,7 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
                 if ch.count_placed(np.array(board.cells).reshape(field.shape)) < most:
                     _construct_lines(board, r0, c0, between=search, between_cells=start_cells, skip_between=True)
                 alts[i] = board.moves[:]
+                started.append(i)
                 now = None
             board._restore(snap)
             board.away, fails = away, kept_fails
@@ -1883,7 +1894,8 @@ def _big_variant(kind, field, costs, param):
     по линиям, область до param клеток - отдельным полем (solve_middle); 'rounds' - поиски по очереди
     со сборкой линий, param = (во сколько раз луч шире обычного, с области скольких клеток начинать поиски,
     сколько раз возвращать свободную клетку, возвращать ли её к центру беспорядка, разнообразие лучей spread)
-    (solve_rounds), и решения с окнами на поздней стадии по одному на пару из ROUNDS_WINDOWS (None - не было)"""
+    (solve_rounds), и решения с окнами на поздней стадии по одному на пару из ROUNDS_WINDOWS (None - не было
+    или совпало бы с другим)"""
     if kind == 'middle':
         found = [solve_middle(field, costs, param)]
     else:
