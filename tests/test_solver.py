@@ -937,17 +937,36 @@ class TestBigVariants(unittest.TestCase):
             sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
 
     def test_worker_count(self):
-        """Процессов хотя бы один и не больше, чем ядер (и MAX_WORKERS); если доступной памяти мало -
-        по WORKER_MEMORY на процесс"""
-        cores = min(os.cpu_count() or 1, sv.MAX_WORKERS)
+        """Процессов хотя бы один и не больше, чем ядер (физических, если их число известно, и MAX_WORKERS); если
+        доступной памяти мало - по WORKER_MEMORY на процесс"""
+        cores = min(sv._physical_cores() or os.cpu_count() or 1, sv.MAX_WORKERS)
         self.assertTrue(1 <= sv.worker_count() <= cores)
         for memory, want in ((3 * sv.WORKER_MEMORY + 1, min(3, cores)), (0, 1), (None, cores)):
             with mock.patch.object(sv, '_available_memory', return_value=memory):
                 self.assertEqual(sv.worker_count(), want)
-        with mock.patch.object(os, 'cpu_count', return_value=128), \
-                mock.patch.object(sv, '_available_memory', return_value=None):
-            self.assertEqual(sv.worker_count(), sv.MAX_WORKERS)
+        for physical, want in ((None, sv.MAX_WORKERS), (4, 4)):     # 4 ядра - 128 логических процессоров не в счёт
+            with mock.patch.object(os, 'cpu_count', return_value=128), \
+                    mock.patch.object(sv, '_physical_cores', return_value=physical), \
+                    mock.patch.object(sv, '_available_memory', return_value=None):
+                self.assertEqual(sv.worker_count(), want)
         self.assertGreater(sv._available_memory(), 0)
+
+    def test_physical_cores(self):
+        """Физических ядер не больше логических процессоров; в Linux логические процессоры одного ядра (общий список
+        thread_siblings_list) считаются одним ядром"""
+        physical = sv._physical_cores()
+        self.assertTrue(physical is None or 1 <= physical <= (os.cpu_count() or 1))
+        siblings = {0: '0,2\n', 1: '1,3\n', 2: '0,2\n', 3: '1,3\n', 4: '4\n'}
+
+        def topology(path, *args, **kwargs):
+            return io.StringIO(siblings[int(path.split('/cpu/cpu')[1].split('/')[0])])
+
+        with mock.patch.object(sv.sys, 'platform', 'linux'), \
+                mock.patch.object(sv, 'open', topology, create=True), \
+                mock.patch.object(os, 'sched_getaffinity', create=True) as affinity:
+            for cpus, want in (({0, 1, 2, 3}, 2), ({0, 2}, 1), ({0, 1, 2, 3, 4}, 3)):
+                affinity.return_value = cpus
+                self.assertEqual(sv._physical_cores(), want)
 
 
 class TestExactSearch(unittest.TestCase):
