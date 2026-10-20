@@ -67,11 +67,43 @@ def _put(tables, g, shift, key):
     tables[g, i] = key
 
 
+@njit(inline='always')
+def _bit(sieve, key):
+    """Бит хеша key в решете (_maybe) - по младшим битам хеша (место в таблице - по старшим)"""
+    return np.int64(key & np.uint64(sieve.shape[1] * 64 - 1))
+
+
+@njit(inline='always')
+def _maybe(sieve, g, key):
+    """Хеш key может быть в таблице поколения g: поднят его бит в решете sieve[g]. Решето - по 8 битов на место
+    таблицы (в 8 раз меньше её) и чаще в кэше процессора, а у большинства новых расположений бит не поднят - в таблицу
+    и смотреть не нужно"""
+    b = _bit(sieve, key)
+    return (sieve[g, b >> 6] >> np.uint64(b & 63)) & np.uint64(1) != 0
+
+
+@njit(inline='always')
+def _sow(sieve, g, key):
+    b = _bit(sieve, key)
+    sieve[g, b >> 6] |= np.uint64(1) << np.uint64(b & 63)
+
+
 @njit(cache=True)
-def _settle(tables, g, shift, mixed, sel, taken):
-    """В множество (поколение g) - хеши взятых на уровне потомков sel[:taken], как _CodeSet.add"""
+def sift(tables, sieve):
+    """Решето (_maybe) по хешам таблиц"""
+    sieve[:] = 0
+    for g in range(2):
+        for i in range(tables.shape[1]):
+            if tables[g, i] != 0:
+                _sow(sieve, g, tables[g, i])
+
+
+@njit(cache=True)
+def _settle(tables, sieve, g, shift, mixed, sel, taken):
+    """В множество (поколение g) и его решето - хеши взятых на уровне потомков sel[:taken], как _CodeSet.add"""
     for s in range(taken):
         _put(tables, g, shift, mixed[sel[s]])
+        _sow(sieve, g, mixed[sel[s]])
 
 
 @njit(inline='always')
@@ -240,14 +272,14 @@ def _sorted_to(order, q, done, cnt, R, G, C, tmp):
 
 
 @njit(cache=True)
-def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, tables, memo_keys, memo_vals, info,
-           offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of,
+def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, tables, sieve, memo_keys, memo_vals,
+           info, offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of,
            rows, cols, cu, cd, cl, cr, far, fu, unit, pu, even, pull, cap, stall, generation):
     """До len(plen) ходов лучевого поиска solver.beam (уровень - в первых info[SIZE] строках Z, H, G, C, BACK, SX, SY,
     M; расположения - в строках row таблиц S, LR, LC, RK, CK); родители и направления ходов - в par[ход], их число -
-    в plen. Бывшие расположения - в таблицах tables двух поколений (нынешнее - info[CUR]), новое поколение - каждые
-    generation ходов, как в _CodeSet.level. Кончается, как solver.beam (кроме предела времени - его проверяет solver
-    между вызовами): info[DONE] = 1"""
+    в plen. Бывшие расположения - в таблицах tables двух поколений (нынешнее - info[CUR]) и их решете sieve (_maybe),
+    новое поколение - каждые generation ходов, как в _CodeSet.level. Кончается, как solver.beam (кроме предела
+    времени - его проверяет solver между вызовами): info[DONE] = 1"""
     n = S.shape[1]
     width = S.shape[0]
     nu = np.uint64(n)
@@ -301,6 +333,7 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
         if info[LEVEL] > 0 and info[LEVEL] % generation == 0:
             info[CUR] = 1 - info[CUR]
             tables[info[CUR], :] = 0
+            sieve[info[CUR], :] = 0
         cur = info[CUR]
         cnt = 0
         for p in range(m):
@@ -379,7 +412,9 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
         for i in range(cnt):
             mixed[i] = _mix(NC[i])
         for i in range(cnt):
-            seen[i] = _contains(tables, cur, shift, mixed[i]) or _contains(tables, 1 - cur, shift, mixed[i])
+            key = mixed[i]
+            seen[i] = ((_maybe(sieve, cur, key) and _contains(tables, cur, shift, key))
+                       or (_maybe(sieve, 1 - cur, key) and _contains(tables, 1 - cur, shift, key)))
         # порядок по (NR, NG, NC, номер), как np.lexsort((NC, NG, NR)): по NR - сразу, одинаковые NR - по мере
         # надобности (до done). Отбор по порядку от лучших: ещё не бывшие и не взятые на этом уровне расположения,
         # с разнообразием - не больше cap в зоне
@@ -436,7 +471,7 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
                     sel[taken] = i
                     taken += 1
                 q = end
-        _settle(tables, cur, shift, mixed, sel, taken)
+        _settle(tables, sieve, cur, shift, mixed, sel, taken)
         if taken == 0:
             info[DONE] = 1
             break

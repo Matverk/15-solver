@@ -2891,6 +2891,8 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
     cu, cd, cl, cr = (int(c) for c in costs)
     rows, cols = LR.shape[1], LC.shape[1]
     memo_keys, memo_vals = np.zeros(1 << fastbeam.MEMO_BITS, np.uint64), np.zeros(1 << fastbeam.MEMO_BITS, np.int8)
+    sieve = np.zeros((2, seen.tables.shape[1] // 8), np.uint64)     # по 8 битов на место таблиц seen (fastbeam._maybe)
+    fastbeam.sift(seen.tables, sieve)
     # номер родителя * 4 + ход: при ширине до 2^14 - два байта (на долгом поиске родители занимают сотни МБ)
     kind = np.uint16 if width <= 1 << 14 else np.uint32
     batch, commit_at = 1, BEAM_COMMIT_LEVELS
@@ -2898,8 +2900,8 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
         par, plen = np.empty((batch, width), np.uint32), np.zeros(batch, np.int64)
         t = time.perf_counter()
         fastbeam.levels(
-            S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, seen.tables, memo_keys, memo_vals, info,
-            offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of, rows, cols, cu, cd, cl, cr,
+            S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, seen.tables, sieve, memo_keys, memo_vals,
+            info, offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of, rows, cols, cu, cd, cl, cr,
             float(far), float(far * unit), int(unit), float(pull * unit), bool(even), float(pull), int(cap), BEAM_STALL,
             BEAM_SEEN_GENERATION)
         t = time.perf_counter() - t
