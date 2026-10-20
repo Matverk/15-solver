@@ -43,7 +43,8 @@
    пробуются все такие клетки (на 4 x 4 - точный оптимум на 22 полях из 24), на больших - три, а от 25 клеток
    к лучшей из них ищет ещё и очень широкий луч.
    В ответ идёт вариант с наибольшей F. Если установлена numba, шаги лучевого поиска идут в машинном коде
-   (fastbeam.py): ходы те же, а поиск в 2,5-13 раз быстрее (на больших полях - больше всего).
+   (fastbeam.py): ходы те же, а поиск в 2,5-13 раз быстрее (на больших полях - больше всего); переоптимизация
+   ходов тоже (fastpolish.py): тот же путь в 7-20 раз быстрее.
 8. Поля от 10 до 16 клеток (4 x 4, 3 x 5, 3 x 4, 2 x 5 - 2 x 7) решаются точно (exact_search): A* по расположениям
    с оценкой по аддитивным базам шаблонов (группы до 5 фишек, максимум по двум разбиениям фишек на группы),
    к собранному полю, у нерешаемого - к лучшему из расположений с P = N*M - 2. Границу поиску даёт быстрое
@@ -81,7 +82,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from functools import partial
+from functools import lru_cache, partial
 from itertools import combinations
 import numpy as np
 import defines as ud
@@ -90,6 +91,10 @@ try:
     import fastbeam     # шаги лучевого поиска в машинном коде, если установлена numba (pip install numba)
 except ImportError:
     fastbeam = None
+try:
+    import fastpolish   # переоптимизация ходов в машинном коде (тоже нужна numba)
+except ImportError:
+    fastpolish = None
 
 EMPTY = ud.EMPTY_CELL_VALUE
 
@@ -111,6 +116,10 @@ FINAL_BLOCK_MAX_CELLS = 6   # последний блок, который реш
 # свободной клетки заменяется самым дешёвым, и предел числа состояний в одном поиске
 POLISH_SHAPES = ((3, 3), (2, 4), (4, 2))
 POLISH_NODE_LIMIT = 300
+# переоптимизация - в машинном коде (fastpolish, нужна numba): тот же путь, что на Python (те же поиски в том же
+# порядке), а в 7-20 раз быстрее
+FAST_POLISH = True
+FAST_POLISH_SPARE = 1.0     # место в массивах пути - с запасом в такую долю его длины (путь бывает и длиннее)
 # дополнительная переоптимизация результата (deep_polish): формы прямоугольников; решения длиннее
 # LIGHT ходов получают один лёгкий проход, не длиннее HEAVY - ещё и проходы участками до 40 ходов
 # с оценкой по конфликтам в линиях (_box_path_lc) и отдельно без неё, берётся лучшее
@@ -327,13 +336,23 @@ ROUNDS_WINDOW_LINES = 5
 # ещё одно решение с окнами - с окнами до стольких линий: окно побольше замыкается раньше и забирает
 # беспорядок целиком
 ROUNDS_WIDE_WINDOW_LINES = 15
+# и ещё одно - с окнами до стольких линий: на больших полях окно до 15 линий часто не замыкается, и следующая линия
+# собирается сборкой. С ним поздняя стадия обычно дешевле: остаток после первого поиска (мелкие перестановки по всему
+# полю) собирается на 40 x 40 за 5 671 ход вместо 6 851 у окон до 15 линий, на 50 x 50 - за 12 423 вместо 13 825,
+# на 58 x 58 - за 9 264 вместо 11 118, на 70 x 70 - за 16 296 вместо 18 596 (окна до 20 и до 40 линий - тоже 16 296,
+# до 70 - 22 350: слишком большие окна хуже), на 30 x 30 так же. Бывает и хуже (50 x 50 -462 F, 35 x 35 -2), поэтому
+# оно идёт вдобавок к окнам до 15 линий. e2e с пределом 30 минут: 80 x 80 +4 054 F, 58 x 58 +1 906, 70 x 70 +1 856,
+# 75 x 75 +1 350, 60 x 60 +662, 59 x 59 +396, 40 x 40 +270, 50 x 50, 35 x 35 и поля до 30 x 30 - так же.
+# Где окон больше 15 линий не бывает (область, с которой начато решение с окнами до 15 линий, - до 17 x 17), оно совпало
+# бы с ним и не считается (solve_rounds): поля 15 x 15 решаются на 12-13% быстрее
+ROUNDS_WIDER_WINDOW_LINES = 30
 # окно от стольких клеток решается ещё и поисками по очереди с лучом в ROUNDS_WINDOW_SCALE раз шире обычного
 # (с окнами до ROUNDS_WINDOW_LINES линий внутри)
 ROUNDS_WINDOW_ROUNDS_CELLS = 60
 ROUNDS_WINDOW_SCALE = 3
 # решения с окнами у каждого варианта поисков по очереди: (наибольшее число линий окна, как решать окно -
 # level для _window_moves)
-ROUNDS_WINDOWS = ((ROUNDS_WINDOW_LINES, 0), (ROUNDS_WIDE_WINDOW_LINES, 2))
+ROUNDS_WINDOWS = ((ROUNDS_WINDOW_LINES, 0), (ROUNDS_WIDE_WINDOW_LINES, 2), (ROUNDS_WIDER_WINDOW_LINES, 2))
 # поиски по очереди с разнообразием лучей (beam(..., spread)) со всего поля с возвратом к середине беспорядка:
 # (во сколько раз луч шире обычного, spread). Без разнообразия на свежем большом поле луч застревает у угла,
 # и почти всё поле собирается линиями (2,2-3 хода на единицу суммы расстояний фишек до мест), а с ним луч идёт
@@ -346,6 +365,27 @@ ROUNDS_WINDOWS = ((ROUNDS_WINDOW_LINES, 0), (ROUNDS_WIDE_WINDOW_LINES, 2))
 ROUNDS_SPREAD_RUNS = ((6, 64), (1, 64), (3, 64))
 ROUNDS_SPREAD_RATIO = 2.0
 ROUNDS_SPREAD_MAX_CELLS = 70 * 70
+# первый поиск со свежей области делает почти все ходы варианта (30 x 30: 94%) за малую долю его времени (9%),
+# остальное время уходит на позднюю стадию. На полях от 55 x 55 при spread 64 он застревает: у луча расположения
+# со свободной клеткой в 64-80 зонах из 400-576, и когда поле вокруг них собрано, дальше луч не идёт (70 x 70:
+# сумма расстояний фишек до мест меньше на 26%, 2,05 хода на единицу). Со spread 128 и лучом первого поиска
+# в 4 раза шире (по 5 расположений в 128 зонах) - меньше на 98%, 1,61 хода на единицу. Чем больше область, тем шире
+# нужен этот луч: у вариантов ROUNDS_FIRST_RUNS (во сколько раз шире луч, клеток области на единицу ширины) луч
+# первого поиска в first раз шире обычного, first - клеток области / клеток на единицу (округлённо), spread -
+# ROUNDS_FIRST_ZONES * first (так же по 5 расположений в зоне). Лучшие first: на 58 x 58 - 60 x 60 - 5-6, на 70 x 70 - 7
+# (F 120 106; с first 4 - 102 530, 5 - 108 116, 6 - 110 668, 8 - 118 090). Без предела времени эти варианты дают
+# 58 x 58 F 127 555, 59 x 59 127 608, 60 x 60 126 218, 70 x 70 120 106, 75 x 75 105 567 (first 8), 80 x 80 87 069
+# (first 9, со всего поля; с области 75 x 75, где края - сборкой, - 34 419), по 1,61-1,62 хода на единицу суммы
+# расстояний фишек до мест, за 8-16 минут, на 75 x 75 - 20, на 80 x 80 - 27. С first 4 и spread 128 было 122 119,
+# 125 552, 121 058, 102 530, 58 083, 24 357, с ROUNDS_SPREAD_RUNS в пределе 30 минут - 111 155, 95 110, 112 668, 30 420;
+# на 30 x 30 - 50 x 50 эти варианты дают меньше, чем ROUNDS_SPREAD_RUNS. Они идут на поле от ROUNDS_FIRST_MIN_CELLS
+# клеток, если полная сборка окупается или 100 * P - ROUNDS_FIRST_RATIO * (сумма расстояний фишек до мест с ценами
+# ходов) больше ответа, с области до ROUNDS_FIRST_MAX_CELLS клеток
+ROUNDS_FIRST_RUNS = ((1, 700), (1, 600))
+ROUNDS_FIRST_ZONES = 32
+ROUNDS_FIRST_MIN_CELLS = 55 * 55
+ROUNDS_FIRST_RATIO = 1.7
+ROUNDS_FIRST_MAX_CELLS = 80 * 80
 # способы решения (распутывание, лучевые поиски, варианты большого поля) друг от друга не зависят: если
 # workers > 1, на поле от PARALLEL_MIN_CELLS клеток они решаются одновременно в отдельных процессах
 # (не больше workers), ответ тот же, что по очереди. main.py ставит worker_count(): по числу ядер процессора,
@@ -1319,20 +1359,23 @@ def solve(field, costs, rounds=True):
     full = ch.check_order(field, costs, best).placed >= most - 1     # полная сборка окупается
     # сборка не окупилась, но с поисками по очереди может окупиться (ROUNDS_EDGE_RUNS)
     edge = rounds and not full and field.size >= ROUNDS_EDGE_MIN_CELLS and _edge_rounds_pay(field, costs, score(best))
-    spread = rounds and field.size >= ROUNDS_MIN_CELLS and (full or _spread_rounds_pay(field, costs, score(best)))
+    spread = rounds and field.size >= ROUNDS_MIN_CELLS and (
+        full or _spread_rounds_pay(field, costs, score(best), ROUNDS_SPREAD_RATIO))
+    first = rounds and field.size >= ROUNDS_FIRST_MIN_CELLS and (
+        spread or _spread_rounds_pay(field, costs, score(best), ROUNDS_FIRST_RATIO))
     # запас на доделку - по этому полю, если решение не идёт внутри способа решения большего поля (solve_middle)
     outer = reserve
     reserve = max(reserve, RESERVE_BASE + RESERVE_FACTOR * spent)
     pool = _pool(workers) if workers > 1 and field.size >= PARALLEL_MIN_CELLS else None
     try:
         try:
-            found = _solve_candidates(field, costs, full, rounds, pool, edge, spread)
+            found = _solve_candidates(field, costs, full, rounds, pool, edge, spread, first)
         except Exception:
             if pool is None:
                 raise
             # процессы не запустились или прервались (например, программа, вызвавшая решатель, запускает свой код
             # без проверки __name__ == '__main__') - по очереди в этом процессе
-            found = _solve_candidates(field, costs, full, rounds, None, edge, spread)
+            found = _solve_candidates(field, costs, full, rounds, None, edge, spread, first)
     finally:
         reserve = outer
         if pool is not None:
@@ -1347,12 +1390,13 @@ def solve(field, costs, rounds=True):
     return best
 
 
-def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False):
+def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False, first=False):
     """Решения поля способами, кроме сборки и жадной установки (их даёт _solve_general), каждое доведено
     глубокой переоптимизацией (_candidates), по порядку: распутывание, лучевые поиски (у нерешаемого поля - ещё
     и к фишке в углу), поиски «сначала дальние фишки», варианты большого поля (full - полная сборка окупается,
     rounds - с поисками по очереди; edge - полная сборка не окупилась, но поиски по очереди ROUNDS_EDGE_RUNS могут
-    обогнать ответ; spread - поиски по очереди с разнообразием лучей ROUNDS_SPREAD_RUNS), жадная установка
+    обогнать ответ; spread - поиски по очереди с разнообразием лучей ROUNDS_SPREAD_RUNS, first - ещё и такие поиски
+    с широким первым поиском ROUNDS_FIRST_RUNS), жадная установка
     в других порядках фишек (если полная сборка не окупается). Способы начинаются с конца (_run): сначала
     быстрые жадные установки, потом самые выгодные долгие поиски.
     pool - процессы, где способы решаются одновременно (ответы те же: каждый решается сам по себе);
@@ -1419,6 +1463,10 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         start = min(field.size, ROUNDS_SPREAD_MAX_CELLS)
         plan += [('Поиски по очереди с разнообразием лучей', 'rounds', (k, start, ROUNDS_SWEEPS, True, s))
                  for k, s in ROUNDS_SPREAD_RUNS]
+    if first:
+        start = min(field.size, ROUNDS_FIRST_MAX_CELLS)
+        plan += [('Поиски по очереди с разнообразием лучей', 'rounds', (k, start, ROUNDS_SWEEPS, True, s, f))
+                 for k, s, f in _first_runs(start)]
     if not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
     found = _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool)
@@ -1431,8 +1479,14 @@ def _method_name(title, kind, param, index=0):
     разнообразие или область, с которой начинаются поиски, возврат свободной клетки и окна на поздней стадии
     (index - номер решения варианта, _big_variant), у жадной установки - номер порядка"""
     if kind == 'rounds':
-        k, start, sweeps, center, spread = param
-        parts = ['обычный луч' if k == 1 else f'луч в {k} {"раза" if k in (2, 3, 4) else "раз"} шире']
+        k, start, sweeps, center, spread, *first = param
+
+        def times(k):
+            return f'в {k} {"раза" if k % 10 in (2, 3, 4) and k % 100 not in (12, 13, 14) else "раз"} шире'
+
+        parts = ['обычный луч' if k == 1 else f'луч {times(k)}']
+        if first:
+            parts.append(f'первый поиск {times(first[0])}')
         if spread:
             parts.append(f'разнообразие {spread}')
         else:
@@ -1460,13 +1514,24 @@ def _edge_rounds_pay(field, costs, best):
     return ch.check_order(field, costs, construct(field, costs)).target + bonus > best
 
 
-def _spread_rounds_pay(field, costs, best):
+def _first_runs(cells):
+    """Варианты поисков по очереди с широким первым поиском (ROUNDS_FIRST_RUNS, без повторов) на области из cells
+    клеток: (во сколько раз шире луч, spread, во сколько раз шире луч первого поиска)"""
+    runs = []
+    for k, per in ROUNDS_FIRST_RUNS:
+        first = max(1, round(cells / per))
+        runs.append((k, ROUNDS_FIRST_ZONES * first, first))
+    return list(dict.fromkeys(runs))
+
+
+def _spread_rounds_pay(field, costs, best, ratio):
     """Могут ли поиски по очереди с разнообразием лучей (ROUNDS_SPREAD_RUNS) обогнать ответ с F best на поле, где
-    полная сборка не окупилась: 100 * P (все фишки, какие можно, на местах) - ROUNDS_SPREAD_RATIO * (сумма
-    расстояний фишек до мест с ценами ходов) больше best. У случайного поля с ценами 1 - до 65 x 65 - 68 x 68"""
+    полная сборка не окупилась: 100 * P (все фишки, какие можно, на местах) - ratio * (сумма расстояний фишек
+    до мест с ценами ходов) больше best. У случайного поля с ценами 1 при ROUNDS_SPREAD_RATIO - до 65 x 65 - 68 x 68,
+    при ROUNDS_FIRST_RATIO (поиски ROUNDS_FIRST_RUNS) - до 83 x 83 - 84 x 84"""
     lower = full_solve_bounds(field, costs)[0]
     most = field.size - (1 if ch.is_solvable(field) else 2)
-    return ud.TILE_REWARD * most - ROUNDS_SPREAD_RATIO * lower > best
+    return ud.TILE_REWARD * most - ratio * lower > best
 
 
 def _begin(field, costs, method, kwargs):
@@ -1646,7 +1711,8 @@ def solve_middle(field, costs, stop_cells):
     return board.moves + [[tiles[t], d] for t, d in solve(sub, costs, rounds=False)]
 
 
-def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, windows=(), center=False, spread=0):
+def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, windows=(), center=False, spread=0,
+                 first=0):
     """Края поля - сборкой по линиям, пока не собранная область не станет не больше start_cells клеток,
     дальше по очереди: лучевые поиски по области (ROUNDS_VARIANTS, как по отдельному полю), где они застряли -
     одна линия сборкой, и снова поиски в оставшейся области. Поиски на большой области застревают быстро:
@@ -1659,11 +1725,16 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
     windows - решения с окнами: пары (наибольшее число линий окна, как решать окно - level для _window_moves).
     На поздней стадии беспорядок у края области, где будет следующая линия, решается отдельным полем
     (_edge_window) с первой области, где это получается, и до конца. Если windows не пусто, возвращается список:
-    ходы и решение с окнами (или None) для каждой пары из windows.
-    spread - разнообразие лучей (beam) всех поисков, и в окнах: с ним поиски идут и на свежей большой области"""
+    ходы и решение с окнами для каждой пары из windows (None - окна не получились или решение совпало бы
+    с решением с окнами поменьше: в области, где оно начато, и дальше окна больше не бывают).
+    spread - разнообразие лучей (beam) всех поисков, и в окнах: с ним поиски идут и на свежей большой области.
+    first - во сколько раз шире обычного луч самого первого поиска (по свежей области, где начинаются поиски);
+    0 - как у остальных (scale)"""
     most = field.size - (1 if ch.is_solvable(field) else 2)
     fails = 0   # области подряд, где возврат свободной клетки не окупился
+    wide = [first]  # луч первого поиска (0 - первый поиск уже был)
     alts = [None] * len(windows)    # решения с окнами (ходы), когда они посчитаны
+    same = [False] * len(windows)   # решение с окнами совпало бы с другим и не считается (остаётся None)
     now = None                      # сейчас идёт решение с окнами: (линий, level); None - обычное
 
     def search(board, r0, c0):
@@ -1677,8 +1748,10 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
 
         def beams():
             for far, pull in ROUNDS_VARIANTS:
-                beam(region, states=scale * BEAM_STATES_PER_CELL * region.size, far=far, pull=pull, even=True,
-                     max_width=scale * ROUNDS_MAX_WIDTH, spread=spread)
+                k = wide[0] or scale
+                wide[0] = 0
+                beam(region, states=k * BEAM_STATES_PER_CELL * region.size, far=far, pull=pull, even=True,
+                     max_width=k * ROUNDS_MAX_WIDTH, spread=spread)
 
         beams()
         if sweeps and fails < ROUNDS_SWEEP_GIVE_UP:
@@ -1704,8 +1777,14 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
             beams()
         board.apply_moves([[tiles[t], d] for t, d in region.moves])
         done = ch.count_placed(np.array(board.cells).reshape(field.shape)) >= most
+        started = []    # решения с окнами, начатые в этой области
+        most_k = max(board.rows - r0, board.cols - c0) - 2     # больше линий окна здесь и дальше не бывает
         for i, mode in enumerate(windows):
-            if alts[i] is not None or now or done or _late():
+            if alts[i] is not None or same[i] or now or done or _late():
+                continue
+            if any(windows[j][1] == mode[1] and min(windows[j][0], most_k) == min(mode[0], most_k) for j in started):
+                # окна, которые здесь и дальше не больше, чем у начатого здесь же решения, дали бы то же решение
+                same[i] = True
                 continue
             # решение с окнами с этой области до конца; поле затем возвращается, и решение идёт как обычно
             snap, away, kept_fails = board._snapshot(), board.away[:], fails
@@ -1718,6 +1797,7 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
                 if ch.count_placed(np.array(board.cells).reshape(field.shape)) < most:
                     _construct_lines(board, r0, c0, between=search, between_cells=start_cells, skip_between=True)
                 alts[i] = board.moves[:]
+                started.append(i)
                 now = None
             board._restore(snap)
             board.away, fails = away, kept_fails
@@ -1814,12 +1894,13 @@ def _big_variant(kind, field, costs, param):
     по линиям, область до param клеток - отдельным полем (solve_middle); 'rounds' - поиски по очереди
     со сборкой линий, param = (во сколько раз луч шире обычного, с области скольких клеток начинать поиски,
     сколько раз возвращать свободную клетку, возвращать ли её к центру беспорядка, разнообразие лучей spread)
-    (solve_rounds), и решения с окнами на поздней стадии по одному на пару из ROUNDS_WINDOWS (None - не было)"""
+    (solve_rounds), и решения с окнами на поздней стадии по одному на пару из ROUNDS_WINDOWS (None - не было
+    или совпало бы с другим)"""
     if kind == 'middle':
         found = [solve_middle(field, costs, param)]
     else:
-        scale, start, sweeps, center, spread = param
-        found = solve_rounds(field, costs, start, scale, sweeps, ROUNDS_WINDOWS, center, spread)
+        scale, start, sweeps, center, spread, *first = param
+        found = solve_rounds(field, costs, start, scale, sweeps, ROUNDS_WINDOWS, center, spread, *first)
     return [None if moves is None else polish(field, costs, moves) for moves in found]
 
 
@@ -2794,6 +2875,8 @@ def _fast_levels(seen, parents, best, S, LR, LC, RK, CK, Z, H, G, C, sums, offs,
     cu, cd, cl, cr = (int(c) for c in costs)
     rows, cols = LR.shape[1], LC.shape[1]
     memo_keys, memo_vals = np.zeros(1 << fastbeam.MEMO_BITS, np.uint64), np.zeros(1 << fastbeam.MEMO_BITS, np.int8)
+    # номер родителя * 4 + ход: при ширине до 2^14 - два байта (на долгом поиске родители занимают сотни МБ)
+    kind = np.uint16 if width <= 1 << 14 else np.uint32
     batch = 1
     while not _late():
         need = int(info[fastbeam.COUNT]) + batch * width
@@ -2816,7 +2899,7 @@ def _fast_levels(seen, parents, best, S, LR, LC, RK, CK, Z, H, G, C, sums, offs,
             float(far), float(far * unit), int(unit), float(pull * unit), bool(even), float(pull), int(cap), BEAM_STALL,
             float(clear_at))
         t = time.perf_counter() - t
-        parents.extend(par[i, :plen[i]] for i in range(int(info[fastbeam.STEPS])))
+        parents.extend(par[i, :plen[i]].astype(kind) for i in range(int(info[fastbeam.STEPS])))
         if info[fastbeam.DONE]:
             break
         if t < 0.005:
@@ -3373,6 +3456,7 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
     когда путь выбирается ради попутного сдвига фишек к их местам (около 2,5% ходов полной сборки).
     conflicts=True - поиск с оценкой по конфликтам в линиях (_box_path_lc).
     cache - словарь для результатов поисков (_window_results), чтобы не повторять одинаковые.
+    С numba цикл идёт в машинном коде (_fast_polish): путь тот же, кэш не нужен.
     С пределом времени переоптимизация кончается за долю POLISH_STOP_SHARE запаса на доделку до него: дальше путь
     остаётся как был"""
     rows, cols = field.shape
@@ -3387,6 +3471,9 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
     for _, d in moves:
         path.append(path[-1] - offset[d])
     fits = {(h, w) for a, b in shapes for h in range(1, a+1) for w in range(1, b+1)}
+    if FAST_POLISH and fastpolish is not None:
+        return _fast_polish(state, path, cols, tuple(sorted(fits)), step_cost, tile_costs, node_limit, max_len,
+                            conflicts, dir_of_step)
     geometry = {}   # (h, w) -> соседи клеток прямоугольника с ценами шагов и таблица расстояний (_box_geometry)
     search = _box_path_lc if conflicts else _box_path
     start_state = state[:]
@@ -3483,6 +3570,85 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
         else:
             out.append([tile, d])
     return out
+
+
+@lru_cache(maxsize=16)
+def _polish_tables(fits, tile_costs):
+    """Для _fast_polish: какие размеры прямоугольника (строк, столбцов) подходят, соседи клеток прямоугольника
+    (сверху, снизу, слева, справа; -1 - нет) и расстояния [ширина, место фишки, клетка] - как в _box_geometry"""
+    side = max(max(f) for f in fits) + 2
+    fit = np.zeros((side, side), np.bool_)
+    adj = np.full((side, side, 4, 16), -1, np.int64)
+    for h, w in fits:
+        fit[h, w] = True
+        for q in range(h*w):
+            r, c = divmod(q, w)
+            adj[h, w, :, q] = (q-w if r > 0 else -1, q+w if r+1 < h else -1, q-1 if c > 0 else -1,
+                               q+1 if c+1 < w else -1)
+    c_down, c_up, c_right, c_left = tile_costs
+    dist = np.zeros((side, 16, 16), np.int64)
+    for w in range(1, side):
+        for g in range(16):
+            for q in range(16):
+                dr, dc = g // w - q // w, g % w - q % w
+                dist[w, g, q] = (dr*c_down if dr > 0 else -dr*c_up) + (dc*c_right if dc > 0 else -dc*c_left)
+    return fit, adj, dist
+
+
+def _fast_polish(state, path, cols, fits, step_cost, tile_costs, node_limit, max_len, conflicts, dir_of_step):
+    """Цикл polish в машинном коде (fastpolish.run) пачками шагов пути, между пачками - проверка предела времени
+    (_late) и сообщение о ходе; пачка растёт, пока идёт меньше 5 мс"""
+    fit, adj, dist = _polish_tables(fits, tile_costs)
+    c_down, c_up, c_right, c_left = tile_costs
+    cst = np.array([step_cost[-cols], step_cost[cols], step_cost[-1], step_cost[1]], np.int64)
+    bits = max(8, (8*node_limit + 8).bit_length())  # в поиске до 4 * node_limit + 1 расположений, мест - вдвое больше
+    tk, tp = np.empty(1 << bits, np.uint64), np.empty(1 << bits, np.uint64)
+    tg, tz, tgen = np.empty(1 << bits, np.int64), np.empty(1 << bits, np.int64), np.zeros(1 << bits, np.int64)
+    heap = 4*node_limit + 2
+    hf, hh, hz = (np.empty(heap, np.int64) for _ in range(3))
+    hc = np.empty(heap, np.uint64)
+    out = np.empty(node_limit + 2, np.int64)
+    n = len(path)
+    rest, done = (np.empty(n + int(n * FAST_POLISH_SPARE) + 1, np.int64) for _ in range(2))
+    rest[:n] = path[::-1]
+    cells = np.array(state, np.int64)
+    var = np.zeros(fastpolish.VARS, np.int64)
+    var[fastpolish.RESTART], var[fastpolish.FAILED], var[fastpolish.TOP] = 1, -1, n - 1
+    dq, dv = np.zeros((4, fastpolish.DQ), np.int64), np.zeros((4, fastpolish.DQ), np.int64)
+    dh, dn = np.zeros(4, np.int64), np.zeros(4, np.int64)
+    start, goal = np.zeros(16, np.int64), np.zeros(16, np.int64)
+    scratch = [np.zeros(16, np.int64) for _ in range(3)]   # для поиска с конфликтами в линиях
+    shift = np.uint64(64 - bits)
+    chunk = 1
+    while True:
+        s = int(var[fastpolish.S])
+        t = time.perf_counter()
+        status = fastpolish.run(var, rest, done, cells, cols, EMPTY, fit, -1 if max_len is None else max_len,
+                                node_limit, (s // 256 + chunk) * 256, cst, adj, dist, bool(conflicts), c_up + c_down,
+                                c_left + c_right, *scratch, dq, dv, dh, dn, tk, tg, tp, tz, tgen, shift, hf, hh, hz,
+                                hc, start, goal, out)
+        t = time.perf_counter() - t
+        if status == fastpolish.GROW:   # путь стал длиннее, чем помещается
+            rest, done = (np.concatenate((a, np.empty(len(a), np.int64))) for a in (rest, done))
+            continue
+        if status == fastpolish.FINISHED or _late(POLISH_STOP_SHARE):
+            break   # путь и так верный: дальше он не переоптимизирован
+        now = int(var[fastpolish.S])
+        if progress is not None and now // 4096 != s // 4096:
+            _report(f'пройдено {100*now // (now + int(var[fastpolish.TOP]) + 1)}% ходов')
+        if t < 0.005:
+            chunk = min(2*chunk, 1 << 12)
+        elif t > 0.02:
+            chunk = max(1, chunk // 2)
+    s, top = int(var[fastpolish.S]), int(var[fastpolish.TOP])
+    path = np.concatenate((done[:s], rest[top::-1]))
+    dirs = np.array([dir_of_step[-cols], dir_of_step[cols], dir_of_step[-1], dir_of_step[1]], np.int64)
+    opposite = np.zeros(max(OPPOSITE_DIR) + 1, np.int64)
+    for d, o in OPPOSITE_DIR.items():
+        opposite[d] = o
+    tiles, kinds = np.empty(len(path), np.int64), np.empty(len(path), np.int64)
+    k = fastpolish.to_moves(path, np.array(state, np.int64), cols, EMPTY, dirs, opposite, tiles, kinds)
+    return [[t, d] for t, d in zip(tiles[:k].tolist(), kinds[:k].tolist())]
 
 
 def _box_geometry(h, w, cost_up, cost_down, cost_left, cost_right, tile_costs):

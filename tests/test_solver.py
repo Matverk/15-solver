@@ -158,6 +158,46 @@ class TestPolish(unittest.TestCase):
                 after_total += after.cost
         self.assertLess(after_total, 0.9 * before_total)
 
+    @unittest.skipIf(sv.fastpolish is None, 'нет numba')
+    def test_fast_polish(self):
+        """Переоптимизация в машинном коде (fastpolish) даёт те же ходы, что на Python: цены с нулями и разные по
+        направлениям, обычная и глубокая (окна до 16 клеток, участки до 24-40 шагов), с конфликтами в линиях и без них,
+        длинный путь (много пачек шагов), путь, который становится длиннее, чем помещается в массивы (тогда они
+        растут); глубокая переоптимизация целиком (на Python - с кэшем поисков)"""
+        rng = random.Random(3)
+        statuses = []
+        run = sv.fastpolish.run
+
+        def counted(*args):
+            statuses.append(run(*args))
+            return statuses[-1]
+
+        deep = (sv.DEEP_POLISH_SHAPES, 5000, 24)
+        cases = [((rng.randint(3, 8), rng.randint(3, 8)), costs, kind) for costs in ((0, 0, 30, 30), (30, 30, 0, 0))
+                 for _ in range(6) for kind in ((), deep)]
+        cases += [((10, 10), (1, 4, 1, 1), (sv.DEEP_POLISH_SHAPES, 20000, 30)), ((15, 15), (1, 1, 1, 1), ()),
+                  ((15, 15), (1, 1, 1, 1), deep), ((9, 6), (2, 0, 1, 5), ((((2, 2), (1, 6)), 50, None)))]
+        cases += [((rng.randint(3, 6), rng.randint(3, 6)), [rng.choice([0, 1, 1, 2, 30]) for _ in range(4)], kind)
+                  for _ in range(4) for kind in ((sv.DEEP_POLISH_SHAPES, 20000, 30, True),
+                                                 (sv.DEEP_POLISH_SHAPES, 50000, 40, True), 'deep_polish')]
+        changed = 0
+        for (rows, cols), costs, kind in cases:
+            field, costs = random_field(rng, rows, cols), np.array(costs)
+            moves = sv.construct(field, costs)
+            with self.subTest(field=field.tolist(), costs=costs.tolist(), kind=kind):
+                runs = []
+                for fast in (False, True):
+                    sv._window_results.clear()
+                    with mock.patch.object(sv, 'FAST_POLISH', fast), mock.patch.object(sv, 'FAST_POLISH_SPARE', 0.0), \
+                            mock.patch.object(sv.fastpolish, 'run', counted):
+                        runs.append(sv.deep_polish(field, costs, moves) if kind == 'deep_polish' else
+                                    sv.polish(field, costs, moves, *kind))
+                self.assertEqual(runs[1], runs[0])
+                changed += runs[0] != moves
+        self.assertGreater(changed, len(cases) - 3)
+        self.assertIn(sv.fastpolish.GROW, statuses)
+        self.assertGreater(statuses.count(sv.fastpolish.BATCH), 5)
+
     def test_box_path_conflicts(self):
         """Поиск в окне с конфликтами в линиях находит пути той же стоимости, что и без них (оценка
         не завышает стоимость), и найденный путь переводит расположение start в goal"""
@@ -595,6 +635,26 @@ class TestRounds(unittest.TestCase):
                 self.assertEqual(sv.solve_rounds(field, costs, field.size, 1, 0),
                                  sv.solve_rounds(field, costs, field.size, 1))
 
+    def test_first(self):
+        """Луч первого поиска в first раз шире обычного (и число расположений, и наибольшая ширина), у остальных -
+        как обычно (scale); решение корректно, на местах все фишки, какие можно"""
+        rng = random.Random(44)
+        field, costs = random_field(rng, 12, 12), np.array([1, 1, 1, 1])
+        calls = []
+        beam = sv.beam
+
+        def logged(board, **kwargs):
+            calls.append((kwargs['states'] / (sv.BEAM_STATES_PER_CELL * board.size),
+                          kwargs['max_width'] / sv.ROUNDS_MAX_WIDTH))
+            beam(board, **kwargs)
+
+        with mock.patch.object(sv, 'beam', side_effect=logged):
+            moves = sv.solve_rounds(field, costs, field.size, 2, sv.ROUNDS_SWEEPS, center=True, first=5)
+        self.assertEqual(ch.check_order(field, costs, moves).placed, field.size - (1 if ch.is_solvable(field) else 2))
+        self.assertGreater(len(calls), 3)
+        self.assertEqual(calls[0], (5, 5))
+        self.assertEqual(set(calls[1:]), {(2, 2)})
+
     def test_sweep_target(self):
         """Куда возвращается свободная клетка: первая клетка с фишкой не на месте или ближайшая к центру таких клеток"""
         field = np.array([[1, 2, 3, 4], [5, 7, 6, 8], [9, 10, 12, 11], [13, 14, 15, E]])
@@ -606,7 +666,9 @@ class TestRounds(unittest.TestCase):
     def test_windows(self):
         """Поиски по очереди с окнами на поздней стадии (ROUNDS_WINDOWS): первое решение - то же, что без окон,
         решения с окнами корректны и ставят на места все фишки, какие можно. Окна до 5 линий, решённые глубже
-        (level 1, 2), обходятся не дороже: конечное расположение окна то же, дальше решение идёт так же"""
+        (level 1, 2), обходятся не дороже: конечное расположение окна то же, дальше решение идёт так же.
+        На поле 12 x 12 окон больше 10 линий не бывает, поэтому решение с окнами до 30 линий совпало бы с решением
+        с окнами до 15 и не считается"""
         rng = random.Random(43)
         fields = [random_field(rng, rows, rows) for rows in (12, 12, 10)]
         for field, costs in ((fields[0], [1, 1, 1, 1]), (fields[2], [1, 3, 1, 2])):
@@ -615,7 +677,13 @@ class TestRounds(unittest.TestCase):
                 plain, *alts = sv.solve_rounds(field, costs, field.size, 1, 0, sv.ROUNDS_WINDOWS)
                 self.assertEqual(plain, sv.solve_rounds(field, costs, field.size, 1, 0))
                 self.assertEqual(len(alts), len(sv.ROUNDS_WINDOWS))
-                for alt in alts:
+                (lines1, level1), (lines2, level2) = sv.ROUNDS_WINDOWS[1:]
+                self.assertTrue(lines2 > lines1 >= len(field) - 2 and level1 == level2)
+                self.assertIsNone(alts[2])
+                if costs[1] == 1:
+                    self.assertEqual(sv.solve_rounds(field, costs, field.size, 1, 0, (sv.ROUNDS_WINDOWS[2],))[1],
+                                     alts[1])
+                for alt in alts[:2]:
                     self.assertIsNotNone(alt)
                     self.assertEqual(ch.check_order(field, costs, alt).placed,
                                      field.size - (1 if ch.is_solvable(field) else 2))
@@ -665,8 +733,9 @@ class TestBigVariants(unittest.TestCase):
         с лучом в 12 раз шире со всего поля; на полях 5 x 25 и 14 x 16 (длинная сторона от 16) поиски по очереди
         со всего поля идут с лучом обычным, в 3 и 6 раз шире и с разнообразием лучей, а на 10 x 10, 4 x 15
         и 3 x 40 - нет; на поле 50 x 50, где полная сборка не окупилась, поиски по очереди ROUNDS_EDGE_RUNS идут,
-        только если они могут обогнать ответ (edge); поиски по очереди с разнообразием лучей (spread) - в конце
-        плана перед жадными установками (в процессах первыми начинаются жадные установки, за ними - они)"""
+        только если они могут обогнать ответ (edge); поиски по очереди с разнообразием лучей (spread) и с широким
+        первым поиском (first) - в конце плана перед жадными установками (в процессах первыми начинаются жадные
+        установки, за ними - они)"""
         rng = random.Random(8)
         small = next(f for f in (random_field(rng, 2, 9) for _ in range(20)) if ch.is_solvable(f))
         costs = np.array([1, 1, 1, 1])
@@ -687,6 +756,7 @@ class TestBigVariants(unittest.TestCase):
             for edge in (True, False):
                 sv._solve_candidates(field, costs, False, True, None, edge)
             sv._solve_candidates(field, costs, False, True, None, False, True)
+            sv._solve_candidates(field, costs, False, True, None, False, True, True)
         beams = [[p for kind, p in plan if kind == 'begin' and p[0] == 'beam'] for plan in plans]
         far = [[kind for kind, _ in plan].count('far') for plan in plans]
         self.assertEqual((len(beams[0]), far[0]), (3 + len(sv.BEAM_FAR_VARIANTS + sv.BEAM_FAR_HUGE_EXTRA), 1))
@@ -698,9 +768,20 @@ class TestBigVariants(unittest.TestCase):
                [(k, cells, sv.ROUNDS_SWEEPS, True, s) for k, s in sv.ROUNDS_MID_SPREAD_RUNS] for cells in (125, 224)]
         edge = [(k, start, sv.ROUNDS_SWEEPS, True, 0) for k, start in sv.ROUNDS_EDGE_RUNS]
         spread = [(k, 2500, sv.ROUNDS_SWEEPS, True, s) for k, s in sv.ROUNDS_SPREAD_RUNS]
-        self.assertEqual(rounds, mid + [[]] * 3 + [edge, [], spread])
+        first = [(k, 2500, sv.ROUNDS_SWEEPS, True, s, f) for k, s, f in sv._first_runs(2500)]
+        self.assertEqual(rounds, mid + [[]] * 3 + [edge, [], spread, spread + first])
         greedy = [('greedy', seed) for seed in range(1, sv.GREEDY_ORDERS + 1)]
-        self.assertEqual(plans[-1], [('rounds', p) for p in spread] + greedy)
+        self.assertEqual(plans[-2], [('rounds', p) for p in spread] + greedy)
+        self.assertEqual(plans[-1], [('rounds', p) for p in spread + first] + greedy)
+
+    def test_first_runs(self):
+        """Ширина первого поиска - по размеру области (ROUNDS_FIRST_RUNS): на 58 x 58 луч первого поиска в 5 и 6 раз
+        шире обычного, на 70 x 70 - в 7 и 8 раз, spread - ROUNDS_FIRST_ZONES на единицу ширины; одинаковые варианты
+        не повторяются (на 50 x 50 оба - в 4 раза), луч не уже обычного"""
+        zones = sv.ROUNDS_FIRST_ZONES
+        for cells, firsts in ((58 * 58, (5, 6)), (70 * 70, (7, 8)), (50 * 50, (4,)), (10, (1,))):
+            with self.subTest(cells=cells):
+                self.assertEqual(sv._first_runs(cells), [(1, zones * f, f) for f in firsts])
 
     def test_method_name(self):
         """Названия способов для вывода (answer_method): у поисков по очереди - ширина луча, разнообразие или
@@ -715,6 +796,8 @@ class TestBigVariants(unittest.TestCase):
                 ((rounds, 'rounds', (3, 625, 8, False, 0)), 1, f'{rounds} (луч в 3 раза шире, с области до 625 клеток, '
                  f'возврат клетки к первой фишке не на месте, окна до {sv.ROUNDS_WINDOWS[0][0]} линий)'),
                 ((spread, 'rounds', (6, 2500, 8, True, 64)), 0, f'{spread} (луч в 6 раз шире, разнообразие 64)'),
+                ((spread, 'rounds', (1, 2500, 8, True, 64, 24)), 2, f'{spread} (обычный луч, первый поиск в 24 раза '
+                 f'шире, разнообразие 64, окна до {sv.ROUNDS_WINDOWS[1][0]} линий)'),
                 (('Жадная установка фишек в другом порядке', 'greedy', 5), 0,
                  'Жадная установка фишек в другом порядке (порядок 5)'),
                 (('Лучевой поиск', 'begin', ('beam', {})), 0, 'Лучевой поиск')):
@@ -743,9 +826,10 @@ class TestBigVariants(unittest.TestCase):
         most = field.size - (1 if ch.is_solvable(field) else 2)
         bound = ud.TILE_REWARD * most - sv.ROUNDS_SPREAD_RATIO * sv.full_solve_bounds(field, costs)[0]
         self.assertGreater(bound, 50000)
-        self.assertTrue(sv._spread_rounds_pay(field, costs, bound - 1))
-        self.assertFalse(sv._spread_rounds_pay(field, costs, bound))
-        self.assertFalse(sv._spread_rounds_pay(random_field(rng, 100, 100), costs, 0))
+        self.assertTrue(sv._spread_rounds_pay(field, costs, bound - 1, sv.ROUNDS_SPREAD_RATIO))
+        self.assertFalse(sv._spread_rounds_pay(field, costs, bound, sv.ROUNDS_SPREAD_RATIO))
+        for ratio in (sv.ROUNDS_SPREAD_RATIO, sv.ROUNDS_FIRST_RATIO):
+            self.assertFalse(sv._spread_rounds_pay(random_field(rng, 100, 100), costs, 0, ratio))
 
     def test_anytime(self):
         """С пределом времени долгие поиски кончаются к сроку: вариант поисков по очереди с разнообразием лучей
