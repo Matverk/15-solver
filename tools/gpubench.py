@@ -48,7 +48,7 @@ def warm_up():
     board = sv.Board(np.where(a == 0, sv.EMPTY, a).reshape(6, 6), np.array((1, 1, 1, 1)))
     sv.deadline, sv.reserve = time.monotonic() + 30, 0.0
     t = time.perf_counter()
-    sv.beam(board, max_width=64, states=10**9, far=0.1, pull=1.0, even=True, spread=4)
+    sv.beam(board, max_width=64, states=10**9, far=0.1, pull=1.0, even=True, spread=4, gpu=True)
     print(f'видеокарта готова за {time.perf_counter() - t:.1f} с', flush=True)
 
 
@@ -97,7 +97,7 @@ def speed(args):
         t = time.perf_counter()
         sv.beam(board, states=m * first * k * sv.BEAM_STATES_PER_CELL * board.size, far=sv.ROUNDS_VARIANTS[0][0],
                 pull=sv.ROUNDS_VARIANTS[0][1], even=True, max_width=m * first * k * sv.ROUNDS_MAX_WIDTH,
-                spread=spread if not args.scale_spread else spread * m)
+                spread=spread if not args.scale_spread else spread * m, gpu=gpu)
         total = time.perf_counter() - t
         after = board.route_distance() // sv.COST_SCALE
         steps = max(1, stat['steps'])
@@ -129,7 +129,7 @@ def f_run(args):
     t0 = time.monotonic()
     sv.deadline, sv.reserve = t0 + 60 * args.minutes, args.reserve
     sv.interrupted = False
-    found = sv._big_variant('rounds', field, costs, (k, start, sv.ROUNDS_SWEEPS, True, spread, first * m))
+    found = sv._big_variant('rounds', field, costs, (k, start, sv.ROUNDS_SWEEPS, True, spread, first * m, sv.GPU_BEAM))
     best = None
     for moves in found:
         if moves is None:

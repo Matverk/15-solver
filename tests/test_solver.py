@@ -554,7 +554,7 @@ class TestBeam(unittest.TestCase):
                         board.locked[x] = 1
                     with mock.patch.object(sv, 'GPU_BEAM', gpu), mock.patch.object(sv, 'GPU_BEAM_MIN_WIDTH', 0), \
                             mock.patch.object(sv, 'BEAM_SEEN_GENERATION', generation):
-                        sv.beam(board, **kw)
+                        sv.beam(board, gpu=gpu, **kw)
                     runs.append(board.moves)
                 self.assertGreater(len(runs[0]), 0)
                 self.assertEqual(runs[1], runs[0])
@@ -1035,12 +1035,44 @@ class TestBigVariants(unittest.TestCase):
                 ((spread, 'rounds', (6, 2500, 8, True, 64, sv.ROUNDS_AUTO)), 3, f'{spread} (луч в 6 раз шире '
                  f'или обычный, первый поиск шире - по скорости компьютера, разнообразие 64, окна до '
                  f'{sv.ROUNDS_WINDOWS[2][0]} линий)'),
+                ((spread, 'rounds', (1, 2500, 8, True, 64, 256, True)), 0, f'{spread} (обычный луч, первый поиск '
+                 f'в 256 раз шире на видеокарте, разнообразие 64)'),
                 (('Жадная установка фишек в другом порядке', 'greedy', 5), 0,
                  'Жадная установка фишек в другом порядке (порядок 5)'),
                 (('Лучевой поиск', 'begin', ('beam', {})), 0, 'Лучевой поиск')):
             with self.subTest(want=want):
                 self.assertEqual(sv._method_name(*step, index), want)
 
+    def test_gpu_plan(self):
+        """С видеокартой (gpu_ready) в плане есть ещё вариант с самым широким из первых поисков - на видеокарте
+        в GPU_FIRST_SCALE раз шире, в конце плана перед жадными установками (начинается первым); без неё его нет.
+        Ошибка видеокарты в этом варианте - без его решения (остальные способы идут), в других вариантах - ошибка"""
+        rng = random.Random(8)
+        costs = np.array([1, 1, 1, 1])
+        field = random_field(rng, 50, 50)
+        plans = []
+
+        def capture(field, costs, tasks, pool=None):
+            plans.append([args for _, _, args in tasks])
+            return [[None] for _ in tasks]
+
+        for ready in (False, True):
+            with mock.patch.object(sv, '_run', side_effect=capture), mock.patch.object(sv, 'gpu_ready', lambda: ready):
+                sv._solve_candidates(field, costs, False, True, None, False, True, True)
+        runs = sv._first_runs(2500) + sv._wide_first_runs(2500)[::-1]
+        k, s, f = max(runs, key=lambda r: r[2])
+        gpu = ('rounds', (k, 2500, sv.ROUNDS_SWEEPS, True, s, f * sv.GPU_FIRST_SCALE, True))
+        greedy = len(range(1, sv.GREEDY_ORDERS + 1))
+        self.assertEqual(plans[1][:-greedy], plans[0][:-greedy] + [gpu])
+        self.assertEqual(plans[1][-greedy:], plans[0][-greedy:])
+
+        def fail(*args, **kw):
+            raise MemoryError('нет памяти')
+
+        with mock.patch.object(sv, 'solve_rounds', fail), mock.patch.object(sv, '_report'):
+            self.assertEqual(sv._big_variant('rounds', field, costs, gpu[1]), [None] * (1 + len(sv.ROUNDS_WINDOWS)))
+            with self.assertRaises(MemoryError):
+                sv._big_variant('rounds', field, costs, gpu[1][:-1])
 
     def test_edge_rounds_pay(self):
         """Поиски по очереди там, где полная сборка не окупилась: сборка всего поля для оценки делается, только если

@@ -65,6 +65,6 @@ for spread in (0, 4):
                      np.array((1, 1, 1, 1)))
     sv.deadline = time.monotonic() + 1
     sv.reserve = 0
-    sv.beam(board, max_width=16, states=10**9, far=0.1, pull=1.0, even=True, spread=spread)
+    sv.beam(board, max_width=16, states=10**9, far=0.1, pull=1.0, even=True, spread=spread, gpu=True)
 missing = [n for n in dir(gpubeam) if n.startswith('k_') and n not in done]
 print('не вызваны:', missing)

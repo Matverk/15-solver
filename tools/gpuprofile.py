@@ -50,7 +50,7 @@ def profile(field, costs, m, secs):
         board = sv.Board(field, costs)
         sv.deadline, sv.reserve = time.monotonic() + secs, 0.0
         sv.beam(board, states=m * first * k * sv.BEAM_STATES_PER_CELL * board.size, far=sv.ROUNDS_VARIANTS[0][0],
-                pull=sv.ROUNDS_VARIANTS[0][1], even=True, max_width=m * first * k * sv.ROUNDS_MAX_WIDTH, spread=spread)
+                pull=sv.ROUNDS_VARIANTS[0][1], even=True, max_width=m * first * k * sv.ROUNDS_MAX_WIDTH, spread=spread, gpu=True)
     finally:
         gpubeam.Beam.run = orig
     print(f'x{m}: ходов с замером {levels["host"]} (запуск) и {levels["full"]} (целиком), мкс на ход:')

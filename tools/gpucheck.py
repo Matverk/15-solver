@@ -31,7 +31,7 @@ def run(field, costs, gpu, **kw):
     sv.GPU_BEAM, sv.GPU_BEAM_MIN_WIDTH = gpu, 0
     board = sv.Board(field, costs)
     t = time.perf_counter()
-    sv.beam(board, **kw)
+    sv.beam(board, gpu=gpu, **kw)
     return [tuple(m) for m in board.moves], time.perf_counter() - t
 
 

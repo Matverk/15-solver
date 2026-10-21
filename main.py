@@ -204,11 +204,20 @@ def pop_time_limit(args):
     return None
 
 
+def pop_flag(args, *names):
+    """Убирает из списка аргументов командной строки args ключ без значения (любое из имён names) и возвращает,
+    был ли он"""
+    found = any(arg in names for arg in args)
+    args[:] = [arg for arg in args if arg not in names]
+    return found
+
+
 # ======================== Программа начинается тут ========================
 if __name__ == '__main__':
     time_start = time.monotonic()
     args = sys.argv[1:]
     time_limit = pop_time_limit(args)   # предел времени решения, с (0 - без предела)
+    cpu_only = pop_flag(args, '--cpu')  # лучевой поиск только на процессоре, без видеокарты
     if time_limit is None:
         time_limit = ud.TIME_LIMIT
     input_fpath, output_fpath = None, None
@@ -248,6 +257,14 @@ if __name__ == '__main__':
             if sv.fastbeam is None:
                 print(f'{ud.INFO_LOG_KW} Лучевой поиск - на numpy, переоптимизация ходов - на Python; с numba '
                       f'(pip install numba) они в 2-20 раз быстрее')
+            sv.GPU_BEAM = not cpu_only
+            if sv.gpu_ready():
+                print(f'{ud.INFO_LOG_KW} Видеокарта: есть, один из способов решения - на ней (ключ --cpu - без неё)')
+            elif cpu_only:
+                print(f'{ud.INFO_LOG_KW} Видеокарта: не используется (ключ --cpu)')
+            else:
+                print(f'{ud.INFO_LOG_KW} Видеокарта: нет (нужны NVIDIA и pip install -r requirements-gpu.txt), '
+                      f'все способы решения - на процессоре')
             time_solve_start = time.perf_counter()
             order = np.array(sv.solve(field, costs), dtype=int).reshape(-1, 2)
             time_solve_end = time.perf_counter()
@@ -273,6 +290,7 @@ if __name__ == '__main__':
         print(f'{ud.INFO_LOG_KW} Фишек на своих местах: {result.placed} из {field.size-1}')
         print(f'{ud.INFO_LOG_KW} Целевая функция F = {ud.TILE_REWARD} * {result.placed} - {result.cost} = {result.target}')
     else:
-        raise ValueError("\nИспользование:\n<python exec> <файл .py> <входной файл> [<выходной файл>] [-t <секунды>]\n"
+        raise ValueError("\nИспользование:\n<python exec> <файл .py> <входной файл> [<выходной файл>] [-t <секунды>] [--cpu]\n"
                          f"-t - предел времени решения (по умолчанию {ud.TIME_LIMIT:g} с, 0 - без предела): "
-                         "ответ - лучший из способов решения к сроку")
+                         "ответ - лучший из способов решения к сроку\n"
+                         "--cpu - решать только на процессоре (по умолчанию один из способов - на видеокарте, если она есть)")
