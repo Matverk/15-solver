@@ -43,8 +43,8 @@
    пробуются все такие клетки (на 4 x 4 - точный оптимум на 22 полях из 24), на больших - три, а от 25 клеток
    к лучшей из них ищет ещё и очень широкий луч.
    В ответ идёт вариант с наибольшей F. Если установлена numba, шаги лучевого поиска идут в машинном коде
-   (fastbeam.py): ходы те же, а поиск в 2,5-13 раз быстрее (на больших полях - больше всего); переоптимизация
-   ходов тоже (fastpolish.py): тот же путь в 7-20 раз быстрее.
+   (fastbeam.py): ходы те же, а поиск в 1,7-13 раз быстрее (больше всего - на больших полях, где луч узкий);
+   переоптимизация ходов тоже (fastpolish.py): тот же путь в 7-20 раз быстрее.
 8. Поля от 10 до 16 клеток (4 x 4, 3 x 5, 3 x 4, 2 x 5 - 2 x 7) решаются точно (exact_search): A* по расположениям
    с оценкой по аддитивным базам шаблонов (группы до 5 фишек, максимум по двум разбиениям фишек на группы),
    к собранному полю, у нерешаемого - к лучшему из расположений с P = N*M - 2. Границу поиску даёт быстрое
@@ -57,16 +57,21 @@
    и лучом в 3 и 6 раз шире, а с широким - ещё и с области до 30 x 30 и 35 x 35; где поиски застряли,
    в вариантах с возвратом свободная клетка сначала возвращается в угол области или к середине беспорядка
    и поиски идут снова, пока это дешевле линии; на полях от 30 x 30 - ещё и лучом в 12 раз шире
-   с возвратом к середине беспорядка). У каждого варианта поисков по очереди есть ещё два решения:
-   на поздней стадии беспорядок у края области решается отдельным полем - окном до 5 или до 15 линий
+   с возвратом к середине беспорядка). У каждого варианта поисков по очереди есть ещё три решения:
+   на поздней стадии беспорядок у края области решается отдельным полем - окном до 5, до 15 или до 30 линий
    (_edge_window); большие окна решаются и сами поисками по очереди. Меньшее поле с длинной стороной от 16
    (и короткой от 4) решается и поисками по очереди со всего поля (с лучом обычным, в 3 и 6 раз шире,
    с возвратом, и с разнообразием лучей), если полная сборка окупается. Поле от 50 x 50, где жадная
    установка лучше сборки, решается ещё и поисками по очереди с лучом в 6 и 12 раз шире с возвратом, если
    по F сборки всего поля видно, что они могут обогнать ответ (58 x 58 и 59 x 59: на 33% и 23% больше F).
-   Поле от 225 клеток решается ещё и поисками по очереди с разнообразием лучей со всего поля (луч идёт
-   в разных местах поля сразу и не застревает у угла): если полная сборка окупается, а если нет - то когда
-   по сумме расстояний фишек до мест видно, что с ними окупится (до 65 x 65 - 68 x 68).
+   Поле от 225 клеток решается ещё и поисками по очереди с разнообразием лучей со всего поля (больше 70 x 70 -
+   с области 70 x 70; луч идёт в разных местах поля сразу и не застревает у угла): если полная сборка окупается,
+   а если нет - то когда по сумме расстояний фишек до мест видно, что с ними окупится (до 65 x 65 - 68 x 68).
+   Поле от 55 x 55 решается ещё и поисками по очереди, где первый поиск идёт лучом в 4-16 раз шире обычного
+   с разнообразием лучей (ROUNDS_FIRST_RUNS, ROUNDS_WIDE_FIRST_RUNS; поле до 86 x 86 - со всего поля, больше -
+   с области 86 x 86): обычный луч на таком поле застревает, а этот собирает почти всё поле (70 x 70: F 130 664,
+   у остальных способов - до 35 806). Они идут, если полная сборка окупается или по сумме расстояний фишек
+   видно, что окупится (до 85 x 85 - 86 x 86).
    Все эти способы решения друг от друга не зависят, и main.py решает их одновременно в отдельных процессах
    (workers), самые долгие и выгодные - первыми. С пределом времени (deadline, в main.py - константа
    defines.TIME_LIMIT или ключ -t) долгие поиски кончаются к сроку, остаток решения доделывается сборкой,
@@ -138,7 +143,8 @@ EXACT_MAX_CELLS = 9     # поля не больше стольких клето
 # поля до EXACT_SEARCH_MAX_CELLS клеток (4 x 4, 3 x 5, 3 x 4, 2 x 7...) - точный поиск A* (exact_search):
 # у клетки 4 бита, расположение - одно 64-битное число. У полей шириной 2 поиск долгий (2 x 8 - больше
 # 10 млн расположений), они - не больше EXACT_SEARCH_NARROW_CELLS клеток. EXACT_SEARCH_STATES - предел
-# числа расположений в таблице поиска (с очередью - около 0,5 Гбайт); на 4 x 4 нужно до 4 млн
+# числа расположений в таблице поиска (таблица с очередью - около 75 байт на расположение, у предела - 0,75 ГБ:
+# 2 x 8 - 8,4 млн расположений, процесс - 0,77 ГБ); на 4 x 4 нужно до 4 млн
 EXACT_SEARCH_MAX_CELLS = 16
 EXACT_SEARCH_NARROW_CELLS = 14
 EXACT_SEARCH_STATES = 10_000_000
@@ -170,8 +176,9 @@ GREEDY_BLOCK = 8    # сторона квадратов, по которым ж�
 # (_greedy_order): при выборе следующей фишки её оценка умножается на 1 + случайная добавка до GREEDY_NOISE
 # (у каждой фишки своя, семя - номер порядка, так что ответ всегда тот же), берётся лучший порядок.
 # На 6 полях 60 x 60 - 100 x 100 (цены 1 1 1 1 и 2 1 1 1) solve() лучше на всех: +22...+415 F (в сумме +1 636,
-# с ценами 1 1 1 1 - на 1,2-1,3%), поле решается на 40-80 с дольше. Поля больше GREEDY_ORDERS_MAX_CELLS
-# не затрагиваются: там одна жадная установка идёт минуты
+# с ценами 1 1 1 1 - на 1,2-1,3%). Порядок - отдельная задача в процессах (70 x 70: каждый - несколько секунд, все 16
+# при 4 процессах - около 30 с). Поля больше GREEDY_ORDERS_MAX_CELLS не затрагиваются: там одна жадная установка
+# идёт минуты
 GREEDY_ORDERS = 16
 GREEDY_NOISE = 0.1
 GREEDY_ORDERS_MAX_CELLS = 100 * 100
@@ -191,22 +198,30 @@ UNWIND_NODES = 2000
 UNWIND_COMMIT = 0.25
 UNWIND_CONFLICT = 6
 # лучевой поиск по всему полю (beam) на полях до BEAM_MAX_CELLS клеток: на каждом ходу остаются ширина луча
-# лучших расположений; всего их BEAM_STATES_PER_CELL на клетку поля (10 x 10 - 1,5 млн, около 2 с), ширина -
-# это число / оценка числа ходов (удвоенная сумма расстояний фишек до мест), но не больше BEAM_MAX_WIDTH.
-# Поиск кончается, если лучшая оценка BEAM_STALL ходов подряд не улучшалась. На полях больше 10 x 10 поиск
-# обычно застревает раньше конца, но и так на 28 полях 11 x 11 - 15 x 15, 10 x 20, 8 x 25 решения лучше на 17
-# (в среднем +113 F), время решения таких полей - около 40 с вместо 12 с
+# лучших расположений; всего их BEAM_STATES_PER_CELL на клетку поля (10 x 10 - 1,5 млн: с numba 0,4 с, на numpy -
+# 3 с), ширина - это число / оценка числа ходов (удвоенная сумма расстояний фишек до мест), но не больше
+# BEAM_MAX_WIDTH. Поиск кончается, если лучшая оценка BEAM_STALL ходов подряд не улучшалась. На полях больше
+# 10 x 10 поиск обычно застревает раньше конца, но и так на 28 полях 11 x 11 - 15 x 15, 10 x 20, 8 x 25 решения
+# лучше на 17 (в среднем +113 F), время решения таких полей было около 40 с вместо 12 с (в одном процессе,
+# до numba)
 BEAM_MAX_CELLS = 15 * 15
 BEAM_STATES_PER_CELL = 15000
 BEAM_MAX_WIDTH = 20000
 BEAM_STALL = 40
-# таблица уже бывших расположений заводится на ширину луча * оценку числа ходов, но не больше чем на
-# BEAM_SEEN_LEVELS ходов (если поиск идёт дольше, она растёт сама): поиски по очереди на больших областях
-# застревают через сотни ходов, а таблица на удвоенную сумму расстояний (область 35 x 35 - 30 тыс. ходов)
-# занимала до 8 ГБ, и первая запись в каждую её страницу памяти стоила больше самого поиска
-BEAM_SEEN_LEVELS = 5000
-# на поле до BEAM_TABLE_CELLS клеток расстояния фишек до мест и вклады в хеш берутся из таблиц n x n, на большем -
-# считаются (таблицы заняли бы на 60 x 60 по 100 МБ)
+# уже бывшие расположения луча помнятся за последние BEAM_SEEN_GENERATION - 2 * BEAM_SEEN_GENERATION ходов (_CodeSet):
+# луч возвращается к бывшему расположению самое большее через 63 хода (первый поиск со всего поля 30 x 30 - 85 тыс.
+# возвратов, 98,4% - через 2-3 хода; 70 x 70 - через 2-7). Таблица на весь поиск занимала до 2 ГБ, обращения к ней шли
+# мимо кэша процессора, и на больших полях она стоила до трети времени поиска
+BEAM_SEEN_GENERATION = 128
+# путь лучевого поиска восстанавливается по родителям расположений (по номеру на расположение каждого уровня). У долгих
+# поисков они занимали больше всего памяти (первый поиск по очереди с лучом в 12 раз шире на области 75 x 75 - 1,6 ГБ,
+# и четыре процесса с такими поисками не поместились в 16 ГБ), а нужна из них малая часть: пути всех расположений
+# уровня сходятся к одному предку не дальше тысячи ходов назад (на 58 x 58 - 75 x 75 в среднем 220-280 ходов).
+# Через каждые BEAM_COMMIT_LEVELS ходов (и не чаще, чем пути сходятся) общее начало путей записывается ходами,
+# а родители его уровней забываются (_commit_parents): ходы те же, а память - на несколько тысяч уровней
+BEAM_COMMIT_LEVELS = 4096
+# лучевой поиск на numpy (без numba): на поле до BEAM_TABLE_CELLS клеток расстояния фишек до мест и вклады в хеш
+# берутся из таблиц n x n, на большем - считаются (таблицы заняли бы на 60 x 60 по 100 МБ); fastbeam считает всегда
 BEAM_TABLE_CELLS = 1024
 # шаги лучевого поиска - в машинном коде (fastbeam, нужна numba): ходы те же, что на numpy, а на больших полях,
 # где луч узкий, поиск в несколько раз быстрее (на numpy каждый ход стоит ещё около 0,5 мс на вызовы numpy)
@@ -229,9 +244,11 @@ BEAM_DEFECTS_DEEP = 2   # из них глубокая переоптимиза�
 BEAM_WIDE = 3
 BEAM_WIDE_MIN_CELLS = 36
 # на поле от BEAM_HUGE_MIN_CELLS клеток - ещё поиск с BEAM_HUGE_STATES расположений (на 10 x 10 вдесятеро больше
-# обычного, на 6 x 6 - в 28 раз, 13-19 с), ширина луча до BEAM_HUGE_MAX_WIDTH; на нерешаемом поле - к лучшей
-# из клеток defect_cells. На 34 полях 6 x 6 - 10 x 10 лучше на 27, хуже ни на одном: решаемые в среднем +26 F,
-# нерешаемые +160 F; на 5 x 5 - +6 F
+# обычного, на 6 x 6 - в 28 раз; с numba на 5 x 5 - 10 x 10 - 8-10 с, на numpy 6 x 6 - 17 с), ширина луча
+# до BEAM_HUGE_MAX_WIDTH (таблицы бывших расположений такого луча - 0,6 ГБ, процесс с ним - до 0,8 ГБ,
+# см. WORKER_MEMORY); на нерешаемом поле - к лучшей из клеток defect_cells.
+# На 34 полях 6 x 6 - 10 x 10 лучше на 27, хуже ни на одном: решаемые в среднем +26 F, нерешаемые +160 F;
+# на 5 x 5 - +6 F
 BEAM_HUGE_STATES = 15_000_000
 BEAM_HUGE_MAX_WIDTH = 100_000
 BEAM_HUGE_MIN_CELLS = 25
@@ -247,7 +264,7 @@ BEAM_FAR_MIN_CELLS = 25
 # на поле от BEAM_FAR_HUGE_MIN_CELLS клеток поиски BEAM_FAR_VARIANTS идут ещё и очень широким лучом (как у поиска
 # с BEAM_HUGE_STATES расположений), остаток каждого решается как обычно. Такой поиск реже застревает на полпути:
 # на 25 полях 6 x 6 - 14 x 14 лучше на всех (6 x 6 +6...+46 F, 7 x 7 - 8 x 8 +21...+86, 10 x 10 - 14 x 14
-# +14...+266, в сумме +2 138), поле решается на 1-2 минуты дольше; на 5 x 5 - от 0 до +2 F
+# +14...+266, в сумме +2 138), поле решалось на 1-2 минуты дольше (до numba); на 5 x 5 - от 0 до +2 F
 BEAM_FAR_HUGE_MIN_CELLS = 36
 # на поле меньше этих размеров, которое не решил точный поиск, все эти поиски (широкий, очень широкий, «сначала
 # дальние фишки» и они же очень широким лучом) идут, если полная сборка окупается: у полей в 2-3 ряда обычный
@@ -255,7 +272,7 @@ BEAM_FAR_HUGE_MIN_CELLS = 36
 # до +96, 3 x 7, 3 x 8 - до +28, 3 x 6, 4 x 5 - 0...+4), на 2 x 13 - 2 x 17 ещё +22...+38, 5 x 5 - 0...+4;
 # в одном процессе поле решается 1-3 минуты вместо 2-40 с
 # очень широким лучом идут ещё и эти варианты (far, pull): на 6 полях 6 x 6 - 10 x 12 из 25 ещё +1...+276 F
-# (в сумме +520), поле решается ещё примерно на минуту дольше
+# (в сумме +520), поле решалось ещё примерно на минуту дольше (до numba)
 BEAM_FAR_HUGE_EXTRA = ((0.3, 0.0), (0.1, 0.5), (0.3, 0.25))
 # поле больше BEAM_MAX_CELLS клеток, которое окупается собрать целиком: ещё вариант - края собираются по линиям,
 # пока не собранная область (правый нижний угол) не станет не больше MIDDLE_CELLS клеток, а она решается как
@@ -301,8 +318,9 @@ ROUNDS_SWEEP_RUNS = ((3, 625), (6, 1225))     # самый долгий - пос
 ROUNDS_CENTER_RUNS = ((3, 625), (6, 1225))
 # и ещё такой вариант с лучом в 12 раз шире обычного (ширина, область) - на полях от ROUNDS_WIDEST_MIN_CELLS
 # клеток: на 40 x 40 +2 174 F, 50 x 50 +924, 30 x 30 +332, на 35 x 35 не лучше других (-106), на 25 x 25
-# заметно хуже (-994). Он самый долгий (40 x 40 - 44 мин в одном процессе) и начинается первым; памяти ему нужно
-# до 3,5 ГБ
+# заметно хуже (-994). Он самый долгий из этих вариантов (40 x 40 без предела времени - 23 мин в одном процессе,
+# до numba - 44 мин) и из них начинается первым; процесс с ним занимает до 0,6 ГБ (пока лучевой поиск помнил все
+# бывшие расположения - до 3,5 ГБ)
 ROUNDS_WIDEST_RUN = (12, 1225)
 ROUNDS_WIDEST_MIN_CELLS = 900
 # поле меньше ROUNDS_MIN_CELLS клеток с длинной стороной от ROUNDS_MID_MIN_LENGTH (короткая - от ROUNDS_MID_MIN_SIDE),
@@ -359,9 +377,12 @@ ROUNDS_WINDOWS = ((ROUNDS_WINDOW_LINES, 0), (ROUNDS_WIDE_WINDOW_LINES, 2), (ROUN
 # в разных местах поля сразу (1,65-1,7 хода): одним вариантом (3, 64) 25 x 25 +3,8% F к лучшему из остальных,
 # 30 x 30 +10%, 35 x 35 +21%, 40 x 40 +24%, 50 x 50 +80%. Они идут на поле от ROUNDS_MIN_CELLS клеток, если
 # полная сборка окупается, а если нет - когда 100 * P - ROUNDS_SPREAD_RATIO * (сумма расстояний фишек до мест
-# с ценами ходов) больше ответа (_spread_rounds_pay). В конце плана: в процессах начинаются первыми, первым - последний.
-# Поиски начинаются с области не больше ROUNDS_SPREAD_MAX_CELLS клеток (края большего поля - сборкой): таблицы
-# луча - по числу клеток в квадрате (на 70 x 70 - по 190 МБ)
+# с ценами ходов) больше ответа (_spread_rounds_pay). В плане - после остальных вариантов поисков по очереди (кроме
+# ROUNDS_FIRST_RUNS): в процессах начинаются раньше них, первым - последний. Поиски начинаются с области не больше
+# ROUNDS_SPREAD_MAX_CELLS клеток (края большего поля - сборкой). Предел был из-за памяти: таблицы луча по числу клеток
+# в квадрате, на 70 x 70 - по 190 МБ (теперь их нет: fastbeam считает без них, на numpy они - до BEAM_TABLE_CELLS
+# клеток). Со всего поля больше 70 x 70 эти поиски не проверялись: на 58 x 58 - 70 x 70 они намного слабее
+# ROUNDS_FIRST_RUNS
 ROUNDS_SPREAD_RUNS = ((6, 64), (1, 64), (3, 64))
 ROUNDS_SPREAD_RATIO = 2.0
 ROUNDS_SPREAD_MAX_CELLS = 70 * 70
@@ -373,24 +394,45 @@ ROUNDS_SPREAD_MAX_CELLS = 70 * 70
 # нужен этот луч: у вариантов ROUNDS_FIRST_RUNS (во сколько раз шире луч, клеток области на единицу ширины) луч
 # первого поиска в first раз шире обычного, first - клеток области / клеток на единицу (округлённо), spread -
 # ROUNDS_FIRST_ZONES * first (так же по 5 расположений в зоне). Лучшие first: на 58 x 58 - 60 x 60 - 5-6, на 70 x 70 - 7
-# (F 120 106; с first 4 - 102 530, 5 - 108 116, 6 - 110 668, 8 - 118 090). Без предела времени эти варианты дают
+# (F 120 106; с first 4 - 102 530, 5 - 108 116, 6 - 110 668, 8 - 118 090; замеры до окон в 30 линий и ускорений луча,
+# как и дальше). Без предела времени эти варианты давали
 # 58 x 58 F 127 555, 59 x 59 127 608, 60 x 60 126 218, 70 x 70 120 106, 75 x 75 105 567 (first 8), 80 x 80 87 069
 # (first 9, со всего поля; с области 75 x 75, где края - сборкой, - 34 419), по 1,61-1,62 хода на единицу суммы
 # расстояний фишек до мест, за 8-16 минут, на 75 x 75 - 20, на 80 x 80 - 27. С first 4 и spread 128 было 122 119,
 # 125 552, 121 058, 102 530, 58 083, 24 357, с ROUNDS_SPREAD_RUNS в пределе 30 минут - 111 155, 95 110, 112 668, 30 420;
 # на 30 x 30 - 50 x 50 эти варианты дают меньше, чем ROUNDS_SPREAD_RUNS. Они идут на поле от ROUNDS_FIRST_MIN_CELLS
 # клеток, если полная сборка окупается или 100 * P - ROUNDS_FIRST_RATIO * (сумма расстояний фишек до мест с ценами
-# ходов) больше ответа, с области до ROUNDS_FIRST_MAX_CELLS клеток
+# ходов) больше ответа, с области до ROUNDS_FIRST_MAX_CELLS клеток. Чтобы успеть за 30 минут, first * клеток -
+# не больше ROUNDS_FIRST_WORK (вариант идёт около 0,02 * first * клеток секунд при 4 процессах; на полях
+# до 80 x 80 first от этого не меньше). Так поле до 86 x 86 решается со всего поля: в пределе 30 минут 82 x 82 -
+# 79 981 (с области 80 x 80, где края - сборкой, было 60 249), 85 x 85 - 69 348, 86 x 86 - 57 927 за 27 минут
+# (было только 31 221 и 29 997 жадной установки: при ROUNDS_FIRST_RATIO 1,7 эти варианты не шли), по 1,6 хода
+# на единицу суммы расстояний фишек.
+# На 88 x 88 так успевает только first 9 - 1,65 хода на единицу, F 23 552 (жадная установка - 30 234), поэтому
+# ROUNDS_FIRST_RATIO 1,66 пускает эти варианты на случайных полях до 85 x 85 - 86 x 86
 ROUNDS_FIRST_RUNS = ((1, 700), (1, 600))
 ROUNDS_FIRST_ZONES = 32
 ROUNDS_FIRST_MIN_CELLS = 55 * 55
-ROUNDS_FIRST_RATIO = 1.7
-ROUNDS_FIRST_MAX_CELLS = 80 * 80
+ROUNDS_FIRST_RATIO = 1.66
+ROUNDS_FIRST_MAX_CELLS = 86 * 86
+ROUNDS_FIRST_WORK = 75000
+# варианты ROUNDS_FIRST_RUNS шли 9-15 минут из 30 (58 x 58 - 70 x 70, 4 процесса; первый поиск - 4-9 минут),
+# а на остальных ядрах шли поиски ROUNDS_SPREAD_RUNS, на этих полях заведомо слабые (58 x 58 - 100 163 против 129 461,
+# 70 x 70 - до 35 806 против 121 962). Поэтому есть ещё варианты ROUNDS_WIDE_FIRST_RUNS (во сколько раз шире луч,
+# наибольший first, наибольшее first * клеток области) с первым поиском шире: first - наибольший, при котором
+# first * клеток не больше заданного (вариант идёт около 0,015-0,017 * first * клеток секунд при 4 процессах),
+# spread - ROUNDS_WIDE_FIRST_ZONES * first. Такой вариант идёт, если его первый поиск шире, чем у ROUNDS_FIRST_RUNS,
+# и начинается раньше них. Какой first лучше, от поля зависит непредсказуемо, поэтому их три; в пределе 30 минут
+# на 4 процессах они успевают: 58 x 58 first 16 - 133 615 (12 мин), 14 - 132 791, 12 - 132 887; 59 x 59 - 133 840,
+# 133 262, 134 830; 60 x 60 - 133 928, 134 182, 130 204; 70 x 70 - 130 664 (19 мин), 129 436, 124 956 (first 7 -
+# 118 084: первый поиск с first 14 на 4,4% короче); 75 x 75 first 14 - 117 451 (21 мин), 12 - 112 543, 10 - 103 281;
+# 80 x 80 first 12 - 92 703 (22 мин; без этих вариантов - 91 123)
+ROUNDS_WIDE_FIRST_RUNS = ((1, 16, 80000), (1, 14, 70000), (1, 12, 58800))
+ROUNDS_WIDE_FIRST_ZONES = 16
 # способы решения (распутывание, лучевые поиски, варианты большого поля) друг от друга не зависят: если
 # workers > 1, на поле от PARALLEL_MIN_CELLS клеток они решаются одновременно в отдельных процессах
-# (не больше workers), ответ тот же, что по очереди. main.py ставит worker_count(): по числу ядер процессора,
-# но не больше, чем помещается в доступную память по WORKER_MEMORY байт на процесс (поискам по очереди на больших
-# полях нужно до 2 ГБ, с лучом в 12 раз шире и с разнообразием лучей - до 3-3,5 ГБ); по умолчанию
+# (не больше workers), ответ тот же, что по очереди. main.py ставит worker_count(): по числу физических ядер
+# процессора, но не больше, чем помещается в доступную память по WORKER_MEMORY байт на процесс; по умолчанию
 # (при вызове решателя из других программ) - по очереди в этом процессе
 workers = 1
 PARALLEL_MIN_CELLS = 10
@@ -408,8 +450,11 @@ MAX_WORKERS = 61
 deadline = None
 # запас на доделку, с: solve ставит его по тому, сколько шли сборка и жадная установка всего поля (_solve_general), -
 # RESERVE_BASE + RESERVE_FACTOR * это время (без вариантов сборки малого поля, кроме первого: доделка их не повторяет).
-# Доделка - сборка остатка и переоптимизация одного-трёх решений в процессах, которые идут одновременно (на 50 x 50
-# сборка всего поля - 13 с, переоптимизация - 6 с, _solve_general - 20 с)
+# Доделка - сборка остатка и переоптимизация одного-четырёх решений в процессах, которые идут одновременно (на 50 x 50
+# сборка всего поля - 15 с, переоптимизация - 1 с, _solve_general - 18 с). В e2e с пределом 30 минут на полях
+# 50 x 50 - 70 x 70 доделка шла 4-12 с (0,2-0,7 * время _solve_general), но поиску, прерванному в начале, остаётся
+# собрать почти всё поле: на 58 x 58 - 60 x 60 это 22-29 с при _solve_general 9-21 с (там сборка в _solve_general
+# бросается по прогнозу после первых линий)
 reserve = 0.0
 RESERVE_BASE = 1.0
 RESERVE_FACTOR = 3.0
@@ -422,7 +467,12 @@ interrupted = False
 # точный поиск или способ из плана (_method_name)
 answer_method = None
 NO_MOVES_METHOD = 'Без ходов: ни один способ не дал F больше, чем у поля без ходов'
-WORKER_MEMORY = 2.2 * 1024**3
+# память на процесс способов решения (worker_count). Пик процесса - до 0,95 ГБ: у поисков по очереди на 40 x 40 -
+# 86 x 86 - 0,45-0,95 ГБ (больше всего - 85 x 85 и 86 x 86 со всего поля с первым поиском в 10-11 раз шире),
+# у очень широкого луча (BEAM_HUGE_MAX_WIDTH; поля 5 x 5, 3 x 8) - 0,8 ГБ, на полях 6 x 6 - 20 x 20 - 0,3-0,5 ГБ.
+# Главный процесс занимает 0,15-0,3 ГБ, а пока идёт точный поиск (до процессов) - до 0,9 ГБ. Пока лучевой поиск
+# помнил все бывшие расположения, процессу нужно было до 3-3,5 ГБ
+WORKER_MEMORY = 1024**3
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
 COST_SCALE = 10**6
@@ -1396,7 +1446,7 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     и к фишке в углу), поиски «сначала дальние фишки», варианты большого поля (full - полная сборка окупается,
     rounds - с поисками по очереди; edge - полная сборка не окупилась, но поиски по очереди ROUNDS_EDGE_RUNS могут
     обогнать ответ; spread - поиски по очереди с разнообразием лучей ROUNDS_SPREAD_RUNS, first - ещё и такие поиски
-    с широким первым поиском ROUNDS_FIRST_RUNS), жадная установка
+    с широким первым поиском ROUNDS_FIRST_RUNS и ROUNDS_WIDE_FIRST_RUNS), жадная установка
     в других порядках фишек (если полная сборка не окупается). Способы начинаются с конца (_run): сначала
     быстрые жадные установки, потом самые выгодные долгие поиски.
     pool - процессы, где способы решаются одновременно (ответы те же: каждый решается сам по себе);
@@ -1464,9 +1514,10 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         plan += [('Поиски по очереди с разнообразием лучей', 'rounds', (k, start, ROUNDS_SWEEPS, True, s))
                  for k, s in ROUNDS_SPREAD_RUNS]
     if first:
+        # первым начинается вариант с самым широким первым поиском (самый долгий): долгих бывает больше, чем процессов
         start = min(field.size, ROUNDS_FIRST_MAX_CELLS)
         plan += [('Поиски по очереди с разнообразием лучей', 'rounds', (k, start, ROUNDS_SWEEPS, True, s, f))
-                 for k, s, f in _first_runs(start)]
+                 for k, s, f in _first_runs(start) + _wide_first_runs(start)[::-1]]
     if not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
     found = _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool)
@@ -1516,11 +1567,24 @@ def _edge_rounds_pay(field, costs, best):
 
 def _first_runs(cells):
     """Варианты поисков по очереди с широким первым поиском (ROUNDS_FIRST_RUNS, без повторов) на области из cells
-    клеток: (во сколько раз шире луч, spread, во сколько раз шире луч первого поиска)"""
+    клеток: (во сколько раз шире луч, spread, во сколько раз шире луч первого поиска); first * cells - не больше
+    ROUNDS_FIRST_WORK"""
     runs = []
     for k, per in ROUNDS_FIRST_RUNS:
-        first = max(1, round(cells / per))
+        first = max(1, min(round(cells / per), ROUNDS_FIRST_WORK // cells))
         runs.append((k, ROUNDS_FIRST_ZONES * first, first))
+    return list(dict.fromkeys(runs))
+
+
+def _wide_first_runs(cells):
+    """Варианты поисков по очереди с первым поиском шире (ROUNDS_WIDE_FIRST_RUNS, без повторов) на области из cells
+    клеток, как у _first_runs: только те, где первый поиск шире, чем у всех вариантов _first_runs"""
+    widest = max(first for _, _, first in _first_runs(cells))
+    runs = []
+    for k, most, work in ROUNDS_WIDE_FIRST_RUNS:
+        first = min(most, work // cells)
+        if first > widest:
+            runs.append((k, ROUNDS_WIDE_FIRST_ZONES * first, first))
     return list(dict.fromkeys(runs))
 
 
@@ -1528,7 +1592,7 @@ def _spread_rounds_pay(field, costs, best, ratio):
     """Могут ли поиски по очереди с разнообразием лучей (ROUNDS_SPREAD_RUNS) обогнать ответ с F best на поле, где
     полная сборка не окупилась: 100 * P (все фишки, какие можно, на местах) - ratio * (сумма расстояний фишек
     до мест с ценами ходов) больше best. У случайного поля с ценами 1 при ROUNDS_SPREAD_RATIO - до 65 x 65 - 68 x 68,
-    при ROUNDS_FIRST_RATIO (поиски ROUNDS_FIRST_RUNS) - до 83 x 83 - 84 x 84"""
+    при ROUNDS_FIRST_RATIO (поиски ROUNDS_FIRST_RUNS) - до 85 x 85 - 86 x 86"""
     lower = full_solve_bounds(field, costs)[0]
     most = field.size - (1 if ch.is_solvable(field) else 2)
     return ud.TILE_REWARD * most - ratio * lower > best
@@ -1918,11 +1982,69 @@ def _pool(n):
 
 
 def worker_count():
-    """Сколько процессов для способов решения: по числу ядер процессора (не больше MAX_WORKERS), но не больше,
-    чем помещается в доступную память (WORKER_MEMORY на процесс); если память не узнать - по числу ядер"""
-    count = min(os.cpu_count() or 1, MAX_WORKERS)
+    """Сколько процессов для способов решения: по числу физических ядер процессора (_physical_cores; при гиперпоточности
+    у ядра два логических процессора, и два процесса на одном ядре идут каждый медленнее - долгие поиски не успевают
+    к пределу времени), если его не узнать - логических процессоров (os.cpu_count), не больше MAX_WORKERS; но не больше,
+    чем помещается в доступную память (WORKER_MEMORY на процесс), если её удалось узнать"""
+    count = min(_physical_cores() or os.cpu_count() or 1, MAX_WORKERS)
     memory = _available_memory()
     return int(count if memory is None else max(1, min(count, memory // WORKER_MEMORY)))
+
+
+def _physical_cores():
+    """Число физических ядер процессора: в Linux - ядер, на которых процессу можно работать (у логических процессоров
+    одного ядра общий список topology/thread_siblings_list), в Windows - по GetLogicalProcessorInformation;
+    None - узнать не удалось"""
+    try:
+        if sys.platform == 'win32':
+            import ctypes
+
+            class ProcessorInfo(ctypes.Structure):     # SYSTEM_LOGICAL_PROCESSOR_INFORMATION
+                _fields_ = [('mask', ctypes.c_size_t), ('relationship', ctypes.c_int),
+                            ('data', ctypes.c_ulonglong * 2)]
+
+            size = ctypes.c_ulong(0)
+            get_info = ctypes.windll.kernel32.GetLogicalProcessorInformation
+            get_info(None, ctypes.byref(size))      # без массива - только нужный размер
+            infos = (ProcessorInfo * (size.value // ctypes.sizeof(ProcessorInfo)))()
+            if not get_info(infos, ctypes.byref(size)):
+                return None
+            return sum(info.relationship == 0 for info in infos) or None   # 0 - RelationProcessorCore
+        cores = set()
+        for cpu in os.sched_getaffinity(0):
+            with open(f'/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list', encoding='ascii') as siblings:
+                cores.add(siblings.read().strip())
+        return len(cores) or None
+    except Exception:   # нет такого вызова или файла в этой системе
+        return None
+
+
+def _physical_cores():
+    """Число физических ядер процессора: в Linux - ядер, на которых процессу можно работать (у логических процессоров
+    одного ядра общий список topology/thread_siblings_list), в Windows - по GetLogicalProcessorInformation;
+    None - узнать не удалось"""
+    try:
+        if sys.platform == 'win32':
+            import ctypes
+
+            class ProcessorInfo(ctypes.Structure):     # SYSTEM_LOGICAL_PROCESSOR_INFORMATION
+                _fields_ = [('mask', ctypes.c_size_t), ('relationship', ctypes.c_int),
+                            ('data', ctypes.c_ulonglong * 2)]
+
+            size = ctypes.c_ulong(0)
+            get_info = ctypes.windll.kernel32.GetLogicalProcessorInformation
+            get_info(None, ctypes.byref(size))      # без массива - только нужный размер
+            infos = (ProcessorInfo * (size.value // ctypes.sizeof(ProcessorInfo)))()
+            if not get_info(infos, ctypes.byref(size)):
+                return None
+            return sum(info.relationship == 0 for info in infos) or None   # 0 - RelationProcessorCore
+        cores = set()
+        for cpu in os.sched_getaffinity(0):
+            with open(f'/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list', encoding='ascii') as siblings:
+                cores.add(siblings.read().strip())
+        return len(cores) or None
+    except Exception:   # нет такого вызова или файла в этой системе
+        return None
 
 
 def _available_memory():
@@ -2294,37 +2416,33 @@ class _CodeSet:
     """Множество хешей расположений для лучевого поиска (64 бита, 0 не бывает): открытая адресация. Хеши
     расположений распределены неравномерно (и старшие, и младшие биты), поэтому в таблице хранится хеш
     с перемешанными битами (перемешивание обратимое, как в MurmurHash3), а место в таблице - его старшие
-    биты. Хеши ищутся и добавляются сразу пачками, массивами numpy. Размер таблицы - с запасом под expected
-    хешей (заполнено не больше 60%), чтобы не перестраивать её по ходу поиска.
-    Таблица (на больших полях - до 2 ГБ) переходит от поиска к поиску: после поиска (release) записанные места
-    снова нули, и таблицу берёт следующее множество, если она не меньше нужной. Новую память система отдаёт
-    по страницам (4 КБ) при первой записи в каждую, и это дорого: короткий поиск на поле 30 x 30 тратил на это
-    до 90% времени"""
+    биты. Хеши ищутся и добавляются сразу пачками, массивами numpy. Таблиц две - поколения: новые хеши идут
+    в нынешнее, а каждые BEAM_SEEN_GENERATION ходов (level) прошлое поколение забывается, и его таблица, снова
+    из нулей, становится нынешней. Размер таблиц - под width хешей на ход (заполнено не больше 60%). Таблицы
+    переходят от поиска к поиску того же размера (release)"""
     LOAD = 0.6
-    CLEAR_ALL = 16      # записей больше 1/16 таблицы - после поиска обнуляется вся таблица, иначе - только они
-    REHASH_CHUNK = 1 << 22
-    MAX_BITS = 28       # таблица не больше 2 ГБ (add)
-    spare = None        # обнулённая таблица прошлого поиска
+    spare = None        # обнулённые таблицы прошлого поиска
 
-    def __init__(self, expected):
-        self.bits = 16
-        while (1 << self.bits) * self.LOAD < expected:
-            self.bits += 1
-        table, _CodeSet.spare = _CodeSet.spare, None
-        if table is None or len(table) < 1 << self.bits:
-            table = None
-            table = np.zeros(1 << self.bits, np.uint64)
-        self.table, self.bits = table, len(table).bit_length() - 1
-        self.count = 0
-        self.written, self.marks = [], 0      # места записей, пока их не больше len(table) / CLEAR_ALL
+    def __init__(self, width):
+        bits = 16
+        while (1 << bits) * self.LOAD < (BEAM_SEEN_GENERATION + 1) * width:
+            bits += 1
+        tables, _CodeSet.spare = _CodeSet.spare, None
+        if tables is None or tables.shape[1] != 1 << bits:
+            tables = None
+            tables = np.zeros((2, 1 << bits), np.uint64)
+        self.tables, self.bits, self.cur = tables, bits, 0
 
     def release(self):
-        """Множество больше не нужно: таблица, снова из нулей, - следующему"""
-        if self.written is None:
-            self.table.fill(0)
-        elif self.written:
-            self.table[np.concatenate(self.written)] = 0
-        _CodeSet.spare, self.table = self.table, None
+        """Множество больше не нужно: таблицы, снова из нулей, - следующему"""
+        self.tables.fill(0)
+        _CodeSet.spare, self.tables = self.tables, None
+
+    def level(self, done):
+        """Начинается ход done + 1: через каждые BEAM_SEEN_GENERATION ходов - новое поколение"""
+        if done and done % BEAM_SEEN_GENERATION == 0:
+            self.cur = 1 - self.cur
+            self.tables[self.cur].fill(0)
 
     @staticmethod
     def _mix(codes):
@@ -2335,54 +2453,26 @@ class _CodeSet:
         return k ^ (k >> np.uint64(33))
 
     def contains(self, codes):
-        """Для каждого хеша из codes - есть ли он в множестве"""
+        """Для каждого хеша из codes - есть ли он в множестве (в одном из поколений)"""
         keys = self._mix(codes)
-        table = self.table
-        mask = len(table) - 1
-        idx = (keys >> np.uint64(64 - self.bits)).astype(np.int64)
         res = np.zeros(len(keys), bool)
-        act = np.arange(len(keys))
-        while len(act):
-            t = table[idx[act]]
-            hit = t == keys[act]
-            res[act[hit]] = True
-            act = act[~hit & (t != 0)]      # на месте другой хеш - дальше, до пустого места
-            idx[act] = (idx[act] + 1) & mask
+        for g in (self.cur, 1 - self.cur):
+            table = self.tables[g]
+            mask = len(table) - 1
+            act = np.nonzero(~res)[0]
+            idx = (keys[act] >> np.uint64(64 - self.bits)).astype(np.int64)
+            while len(act):
+                t = table[idx]
+                hit = t == keys[act]
+                res[act[hit]] = True
+                more = ~hit & (t != 0)      # на месте другой хеш - дальше, до пустого места
+                act, idx = act[more], (idx[more] + 1) & mask
         return res
 
     def add(self, codes):
-        """Добавление разных хешей, которых в множестве нет; если места мало - таблица вдвое больше.
-        Прежние хеши переносятся в неё частями по REHASH_CHUNK: у _put на каждый хеш - несколько временных
-        чисел, и перенос 80 млн хешей сразу занимал ещё 4-5 ГБ (поиск по очереди с лучом в 12 раз шире
-        на области 35 x 35 - до 7 ГБ на процесс). Больше 2^MAX_BITS мест таблица не растёт: она очищается,
-        и поиск забывает давние расположения (к ним он почти не возвращается - оценка у них хуже нынешних).
-        Так бывает только у долгих лучей с разнообразием на полях от 50 x 50 (160 млн расположений)"""
-        if self.count + len(codes) > len(self.table) * self.LOAD:
-            bits = self.bits
-            while (1 << bits) * self.LOAD < self.count + len(codes):
-                bits += 1
-            if bits > self.MAX_BITS:
-                if self.bits < self.MAX_BITS:
-                    self.table = None
-                    self.table = np.zeros(1 << self.MAX_BITS, np.uint64)
-                    self.bits = self.MAX_BITS
-                else:
-                    self.table.fill(0)
-                self.count, self.written, self.marks = 0, [], 0
-            else:
-                old = self.table[self.table != 0]
-                self.bits = bits
-                self.table = None
-                self.table = np.zeros(1 << self.bits, np.uint64)
-                self.written, self.marks = [], 0
-                for i in range(0, len(old), self.REHASH_CHUNK):
-                    self._put(old[i:i + self.REHASH_CHUNK])
-                old = None
-        self._put(self._mix(codes))
-        self.count += len(codes)
-
-    def _put(self, keys):
-        table = self.table
+        """Добавление в нынешнее поколение разных хешей, которых в множестве нет"""
+        keys = self._mix(codes)
+        table = self.tables[self.cur]
         mask = len(table) - 1
         idx = (keys >> np.uint64(64 - self.bits)).astype(np.int64)
         act = np.arange(len(keys))
@@ -2391,12 +2481,6 @@ class _CodeSet:
             f = act[free]
             pos = idx[f]
             table[pos] = keys[f]            # из нескольких хешей на одно место записывается один
-            if self.written is not None:
-                self.marks += len(pos)
-                if self.marks * self.CLEAR_ALL > len(table):
-                    self.written = None
-                else:
-                    self.written.append(pos)
             placed = np.zeros(len(act), bool)
             placed[free] = table[pos] == keys[f]
             act = act[~placed]
@@ -2677,9 +2761,11 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     np.bitwise_xor.at(CK[0], cell_c[a], zs[a])
     memo = _LineMemo()
     BACK = np.array([-1], np.int64)
-    seen = _CodeSet(width * min(2*md + 10 + BEAM_STALL, BEAM_SEEN_LEVELS))
+    seen = _CodeSet(width)
     seen.add(C)
     parents = []    # по ходам: номер родителя в прошлом уровне * 4 + направление хода свободной клетки
+    common = bytearray()    # направления первых ходов, общих для всех путей (их уровни в parents - None)
+    commit_at = BEAM_COMMIT_LEVELS
     best = (h0, 0, 0, 0)    # (оценка, стоимость, номер хода, номер в уровне)
     if spread:
         zone_of = cell_r // BEAM_ZONE * ((cols + BEAM_ZONE - 1) // BEAM_ZONE) + cell_c // BEAM_ZONE
@@ -2705,10 +2791,11 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         return out
 
     if fast:    # те же ходы в машинном коде
-        best = _fast_levels(seen, parents, best, S, LR, LC, RK, CK, Z, H, G, C, (SX, SY, M) if pull else None,
+        best = _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, (SX, SY, M) if pull else None,
                             offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of if spread else None,
                             cap if spread else 0, (c_up, c_down, c_left, c_right), far, unit, pull, even)
     while not fast and best[0] > 0 and len(parents) - best[2] <= BEAM_STALL and not _late():
+        seen.level(len(parents))
         J = Z[:, None] + offs[None, :]
         P, D = np.nonzero(valid[Z] & (J != BACK[:, None]))    # по родителям, у каждого - по направлениям
         if not len(P):
@@ -2835,25 +2922,50 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
             i = int(np.lexsort((G, H))[0])     # лучшее по оценке без добавки
         if (int(H[i]), int(G[i])) < best[:2]:
             best = (int(H[i]), int(G[i]), len(parents), i)
+        if len(parents) >= commit_at:
+            lag = len(parents) - _commit_parents(parents, common, best, len(sel))
+            commit_at = len(parents) + max(BEAM_COMMIT_LEVELS, lag)
     seen.release()
     path, depth, i = [], best[2], best[3]
-    while depth > 0:
+    while depth > len(common):
         v = int(parents[depth-1][i])
         path.append(v & 3)
         i = v >> 2
         depth -= 1
     z = board.blank
-    for d in reversed(path):
+    for d in list(common) + path[::-1]:
         z += int(offs[d])
         board.step_blank(z)
 
 
-def _fast_levels(seen, parents, best, S, LR, LC, RK, CK, Z, H, G, C, sums, offs, valid, step, home_r, home_c,
+def _commit_parents(parents, common, best, size):
+    """Общее начало путей beam: от size расположений последнего уровня и лучшего расположения best (оценка, стоимость,
+    номер хода, номер в уровне) назад по родителям, пока не останется один предок; ходы до него дописываются в common
+    (там - ходы от начала поиска), а родители их уровней в parents забываются (None). Возвращает число ходов в common"""
+    depth, live = len(parents), np.arange(size)
+    while depth > len(common):
+        if depth == best[2]:
+            live = np.union1d(live, [best[3]])
+        if len(live) == 1 and depth <= best[2]:
+            break
+        live = np.unique(parents[depth-1][live] >> 2)
+        depth -= 1
+    steps, i = bytearray(), int(live[0])
+    for d in range(depth, len(common), -1):
+        v = int(parents[d-1][i])
+        steps.append(v & 3)
+        i = v >> 2
+        parents[d-1] = None
+    common += steps[::-1]
+    return len(common)
+
+
+def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sums, offs, valid, step, home_r, home_c,
                  cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even):
     """Ходы beam в машинном коде (fastbeam.levels) пачками, между пачками - проверка предела времени (_late); пачка
-    растёт, пока идёт меньше 5 мс. Родители и направления ходов добавляются в parents, расположения - в множество
-    seen (таблица растёт здесь, до пачки, а очищается, как в _CodeSet.add, в fastbeam). Возвращает лучшее
-    (оценка, стоимость, номер хода, номер в уровне)"""
+    растёт, пока идёт меньше 5 мс. Родители и направления ходов добавляются в parents (общее начало путей - в common,
+    _commit_parents), расположения - в множество seen (поколения сменяются, как в _CodeSet.level, в fastbeam).
+    Возвращает лучшее (оценка, стоимость, номер хода, номер в уровне)"""
     width = len(S)
 
     def full(a, dtype=np.int64):
@@ -2863,53 +2975,45 @@ def _fast_levels(seen, parents, best, S, LR, LC, RK, CK, Z, H, G, C, sums, offs,
 
     Z, H, G, C = full(Z), full(H), full(G), full(C, np.uint64)
     BACK, row = np.full(width, -1, np.int64), np.zeros(width, np.int64)
+    # строка S потомка, кроме первого, - строка первого потомка PEND с тремя заменами, пока у него нет потомков
+    # (fastbeam.levels); -1 - своя строка
+    PEND = np.full(width, -1, np.int64)
+    PK, PF, PFK = (np.zeros(width, np.int64) for _ in range(3))
     SX, SY, M = (full(a) for a in sums) if sums is not None else (np.zeros(0, np.int64),) * 3
     zone_of = np.zeros(1, np.int64) if zone_of is None else zone_of
     info = np.zeros(fastbeam.INFO, np.int64)
     info[fastbeam.SIZE] = 1
     info[fastbeam.BEST_H:fastbeam.BEST_I + 1] = best
-    info[fastbeam.COUNT] = seen.count
-    info[fastbeam.SHIFT] = 64 - seen.bits
-    log = np.empty(len(seen.table) // _CodeSet.CLEAR_ALL + 1, np.int64)
-    clear_at = max(len(seen.table), 1 << _CodeSet.MAX_BITS) * _CodeSet.LOAD
+    info[fastbeam.CUR], info[fastbeam.SHIFT] = seen.cur, 64 - seen.bits
     cu, cd, cl, cr = (int(c) for c in costs)
     rows, cols = LR.shape[1], LC.shape[1]
     memo_keys, memo_vals = np.zeros(1 << fastbeam.MEMO_BITS, np.uint64), np.zeros(1 << fastbeam.MEMO_BITS, np.int8)
+    sieve = np.zeros((2, seen.tables.shape[1] // 8), np.uint64)     # по 8 битов на место таблиц seen (fastbeam._maybe)
+    fastbeam.sift(seen.tables, sieve)
     # номер родителя * 4 + ход: при ширине до 2^14 - два байта (на долгом поиске родители занимают сотни МБ)
     kind = np.uint16 if width <= 1 << 14 else np.uint32
-    batch = 1
+    batch, commit_at = 1, BEAM_COMMIT_LEVELS
     while not _late():
-        need = int(info[fastbeam.COUNT]) + batch * width
-        if need > len(seen.table) * _CodeSet.LOAD and seen.bits < _CodeSet.MAX_BITS:
-            bits = seen.bits
-            while (1 << bits) * _CodeSet.LOAD < need and bits < _CodeSet.MAX_BITS:
-                bits += 1
-            old = seen.table[seen.table != 0]
-            seen.table = None
-            seen.table, seen.bits, seen.written = np.zeros(1 << bits, np.uint64), bits, []
-            log = np.empty(len(seen.table) // _CodeSet.CLEAR_ALL + 1, np.int64)
-            info[fastbeam.SHIFT], info[fastbeam.WRITTEN] = 64 - bits, 0
-            fastbeam.rehash(old, seen.table, np.uint64(64 - bits), log, info)
-            old = None
         par, plen = np.empty((batch, width), np.uint32), np.zeros(batch, np.int64)
         t = time.perf_counter()
         fastbeam.levels(
-            S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, seen.table, log, memo_keys, memo_vals, info,
-            offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of, rows, cols, cu, cd, cl, cr,
-            float(far), float(far * unit), int(unit), float(pull * unit), bool(even), float(pull), int(cap), BEAM_STALL,
-            float(clear_at))
+            S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PFK, par, plen, seen.tables, sieve,
+            memo_keys, memo_vals, info, offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of, rows,
+            cols, cu, cd, cl, cr, float(far), float(far * unit), int(unit), float(pull * unit), bool(even), float(pull),
+            int(cap), BEAM_STALL, BEAM_SEEN_GENERATION)
         t = time.perf_counter() - t
         parents.extend(par[i, :plen[i]].astype(kind) for i in range(int(info[fastbeam.STEPS])))
         if info[fastbeam.DONE]:
             break
+        if len(parents) >= commit_at:
+            best = tuple(int(v) for v in info[fastbeam.BEST_H:fastbeam.BEST_I + 1])
+            lag = len(parents) - _commit_parents(parents, common, best, int(info[fastbeam.SIZE]))
+            commit_at = len(parents) + max(BEAM_COMMIT_LEVELS, lag)
         if t < 0.005:
             batch = min(2 * batch, FAST_BEAM_BATCH, max(1, (1 << 22) // width))
         elif t > 0.02:
             batch = max(1, batch // 2)
-    seen.count = int(info[fastbeam.COUNT])
-    if seen.written is not None:
-        w = int(info[fastbeam.WRITTEN])
-        seen.written = None if w < 0 else seen.written + [log[:w]]
+    seen.cur = int(info[fastbeam.CUR])
     return tuple(int(v) for v in info[fastbeam.BEST_H:fastbeam.BEST_I + 1])
 
 

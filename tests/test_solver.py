@@ -474,8 +474,8 @@ class TestBeam(unittest.TestCase):
     @unittest.skipIf(sv.fastbeam is None, 'нет numba')
     def test_fast_beam(self):
         """Лучевой поиск в машинном коде (fastbeam) делает те же ходы, что на numpy: разные цены, far, pull, even,
-        нерешаемое поле, закреплённые клетки, разнообразие лучей, строки длиннее 62 клеток, очистка множества
-        бывших расположений (таблица с самого начала мала)"""
+        нерешаемое поле, закреплённые клетки, разнообразие лучей, строки длиннее 62 клеток, частая смена поколений
+        множества бывших расположений"""
         rng = random.Random(1)
 
         def field_of(rows, cols, solvable=True, solved_rows=0):
@@ -495,27 +495,55 @@ class TestBeam(unittest.TestCase):
                  (field_of(9, 9, solved_rows=2), [1, 1, 1, 1], 2, {}),
                  (field_of(17, 17), [1, 1, 1, 1], 0, spread),
                  (field_of(4, 70), [1, 1, 1, 1], 0, {}),
-                 (field_of(10, 10), [1, 1, 1, 1], 0, dict(seen_bits=16)),
-                 (field_of(16, 16), [1, 1, 1, 1], 0, dict(spread, seen_bits=16))]
+                 (field_of(10, 10), [1, 1, 1, 1], 0, dict(generation=3)),
+                 (field_of(16, 16), [1, 1, 1, 1], 0, dict(spread, generation=3))]
         for field, costs, locked, kw in cases:
             costs = np.array(costs)
             shown = {k: v for k, v in kw.items() if k != 'defect'}
             with self.subTest(shape=field.shape, costs=costs.tolist(), **shown):
                 kw = dict(kw)
-                bits = kw.pop('seen_bits', sv._CodeSet.MAX_BITS)
+                generation = kw.pop('generation', sv.BEAM_SEEN_GENERATION)
                 runs = []
                 for fast in (False, True):
                     board = sv.Board(field, costs)
                     for x in range(locked * field.shape[1]):
                         board.locked[x] = 1
-                    small = bits < sv._CodeSet.MAX_BITS
-                    with mock.patch.object(sv, 'FAST_BEAM', fast), mock.patch.object(sv._CodeSet, 'MAX_BITS', bits), \
-                            mock.patch.object(sv._CodeSet, 'spare', None if small else sv._CodeSet.spare), \
-                            mock.patch.object(sv, 'BEAM_SEEN_LEVELS', 10 if small else sv.BEAM_SEEN_LEVELS):
+                    with mock.patch.object(sv, 'FAST_BEAM', fast), \
+                            mock.patch.object(sv, 'BEAM_SEEN_GENERATION', generation):
                         sv.beam(board, **kw)
                     runs.append(board.moves)
                 self.assertGreater(len(runs[0]), 0)
                 self.assertEqual(runs[1], runs[0])
+
+    def test_beam_commit(self):
+        """Общее начало путей beam, записанное ходами (_commit_parents, здесь - после каждой пачки ходов), не меняет
+        ходов: на numpy и в машинном коде, с разнообразием и с pull (лучшее - не на последнем уровне)"""
+        rng = random.Random(3)
+        cases = [((10, 10), dict(far=0.2, pull=0.5, even=True)),
+                 ((17, 17), dict(spread=64, far=0.1, pull=1.0, even=True, max_width=2500)),
+                 ((12, 12), {})]
+        commit = sv._commit_parents
+        for (rows, cols), kw in cases:
+            while True:
+                rest = list(range(1, rows * cols)) + [E]
+                rng.shuffle(rest)
+                field = np.array(rest).reshape(rows, cols)
+                if ch.is_solvable(field):
+                    break
+            for fast in (False, True):
+                with self.subTest(shape=field.shape, fast=fast, **kw):
+                    runs, committed = [], []
+                    for levels in (10 ** 9, 1):
+                        board = sv.Board(field, np.array([1, 1, 1, 1]))
+                        with mock.patch.object(sv, 'FAST_BEAM', fast), \
+                                mock.patch.object(sv, 'BEAM_COMMIT_LEVELS', levels), \
+                                mock.patch.object(sv, '_commit_parents',
+                                                  lambda *a: committed.append(commit(*a)) or committed[-1]):
+                            sv.beam(board, **kw)
+                        runs.append(board.moves)
+                    self.assertGreater(len(runs[0]), 100)
+                    self.assertGreater(max(committed), 0)
+                    self.assertEqual(runs[1], runs[0])
 
     def test_out_of_line(self):
         """Сколько своих фишек выйдут из линии (все, кроме самой длинной возрастающей цепочки) - как простым
@@ -556,39 +584,34 @@ class TestBeam(unittest.TestCase):
         self.assertFalse(known[len(codes) + 1:].any())
 
     def test_code_set(self):
-        """Множество хешей расположений: находятся все добавленные и после нескольких ростов таблицы (прежние
-        хеши переносятся в новую частями), других нет; после release таблица снова из нулей"""
+        """Множество хешей расположений: находятся все добавленные в нынешнем и прошлом поколении, других нет;
+        через BEAM_SEEN_GENERATION ходов (level) забывается позапрошлое поколение; после release таблицы снова
+        из нулей и переходят к следующему множеству того же размера"""
         rng = np.random.default_rng(7)
-        codes = np.unique(rng.integers(1, 2**63, 300_000, dtype=np.int64).astype(np.uint64))
-        other = rng.integers(1, 2**63, 1000, dtype=np.int64).astype(np.uint64)
-        with mock.patch.object(sv._CodeSet, 'REHASH_CHUNK', 5000), mock.patch.object(sv._CodeSet, 'spare', None):
-            seen = sv._CodeSet(1000)
-            for part in np.array_split(codes, 30):
-                self.assertFalse(seen.contains(part).any())
-                seen.add(part)
-            self.assertGreaterEqual(len(seen.table), 2**19)    # таблица росла: начиналась с 2^16 мест
-            self.assertTrue(seen.contains(codes).all())
-            self.assertFalse(seen.contains(np.setdiff1d(other, codes)).any())
+        codes = np.unique(rng.integers(1, 2**63, 40_000, dtype=np.int64).astype(np.uint64))
+        other = np.setdiff1d(rng.integers(1, 2**63, 1000, dtype=np.int64).astype(np.uint64), codes)
+        parts = np.array_split(codes, 4)
+        with mock.patch.object(sv, 'BEAM_SEEN_GENERATION', 4), mock.patch.object(sv._CodeSet, 'spare', None):
+            seen = sv._CodeSet(2000)
+            self.assertGreaterEqual(seen.tables.shape[1] * seen.LOAD, 5 * 2000)
+            for done in range(16):
+                seen.level(done)
+                if done % 4 == 0:
+                    self.assertFalse(seen.contains(parts[done // 4]).any())
+                    seen.add(parts[done // 4][:5000])
+                    seen.add(parts[done // 4][5000:])
+                generation = done // 4
+                self.assertTrue(seen.contains(parts[generation]).all())
+                if generation:
+                    self.assertTrue(seen.contains(parts[generation - 1]).all())
+                if generation > 1:
+                    self.assertFalse(seen.contains(parts[generation - 2]).any())
+                self.assertFalse(seen.contains(other).any())
+            tables = seen.tables
             seen.release()
-            self.assertFalse(sv._CodeSet.spare.any())
-
-    def test_code_set_limit(self):
-        """Больше 2^MAX_BITS мест таблица множества не растёт: когда хеши не помещаются, она очищается
-        (прежних хешей в множестве нет, новые есть)"""
-        rng = np.random.default_rng(8)
-        codes = np.unique(rng.integers(1, 2**63, 200_000, dtype=np.int64).astype(np.uint64))
-        with mock.patch.object(sv._CodeSet, 'MAX_BITS', 17), mock.patch.object(sv._CodeSet, 'spare', None):
-            seen = sv._CodeSet(1000)
-            first, second = codes[:70_000], codes[70_000:120_000]
-            seen.add(first)
-            self.assertEqual(len(seen.table), 2**17)
-            self.assertTrue(seen.contains(first).all())
-            seen.add(second)    # 120 000 хешей не помещаются в 0,6 * 2^17
-            self.assertEqual((len(seen.table), seen.count), (2**17, len(second)))
-            self.assertFalse(seen.contains(first).any())
-            self.assertTrue(seen.contains(second).all())
-            seen.release()
-            self.assertFalse(sv._CodeSet.spare.any())
+            self.assertIs(sv._CodeSet.spare, tables)
+            self.assertFalse(tables.any())
+            self.assertIs(sv._CodeSet(2000).tables, tables)
 
 
 class TestMiddle(unittest.TestCase):
@@ -735,7 +758,7 @@ class TestBigVariants(unittest.TestCase):
         и 3 x 40 - нет; на поле 50 x 50, где полная сборка не окупилась, поиски по очереди ROUNDS_EDGE_RUNS идут,
         только если они могут обогнать ответ (edge); поиски по очереди с разнообразием лучей (spread) и с широким
         первым поиском (first) - в конце плана перед жадными установками (в процессах первыми начинаются жадные
-        установки, за ними - они)"""
+        установки, за ними - они, с самого широкого первого поиска)"""
         rng = random.Random(8)
         small = next(f for f in (random_field(rng, 2, 9) for _ in range(20)) if ch.is_solvable(f))
         costs = np.array([1, 1, 1, 1])
@@ -768,7 +791,8 @@ class TestBigVariants(unittest.TestCase):
                [(k, cells, sv.ROUNDS_SWEEPS, True, s) for k, s in sv.ROUNDS_MID_SPREAD_RUNS] for cells in (125, 224)]
         edge = [(k, start, sv.ROUNDS_SWEEPS, True, 0) for k, start in sv.ROUNDS_EDGE_RUNS]
         spread = [(k, 2500, sv.ROUNDS_SWEEPS, True, s) for k, s in sv.ROUNDS_SPREAD_RUNS]
-        first = [(k, 2500, sv.ROUNDS_SWEEPS, True, s, f) for k, s, f in sv._first_runs(2500)]
+        first = [(k, 2500, sv.ROUNDS_SWEEPS, True, s, f)
+                 for k, s, f in sv._first_runs(2500) + sv._wide_first_runs(2500)[::-1]]
         self.assertEqual(rounds, mid + [[]] * 3 + [edge, [], spread, spread + first])
         greedy = [('greedy', seed) for seed in range(1, sv.GREEDY_ORDERS + 1)]
         self.assertEqual(plans[-2], [('rounds', p) for p in spread] + greedy)
@@ -777,11 +801,24 @@ class TestBigVariants(unittest.TestCase):
     def test_first_runs(self):
         """Ширина первого поиска - по размеру области (ROUNDS_FIRST_RUNS): на 58 x 58 луч первого поиска в 5 и 6 раз
         шире обычного, на 70 x 70 - в 7 и 8 раз, spread - ROUNDS_FIRST_ZONES на единицу ширины; одинаковые варианты
-        не повторяются (на 50 x 50 оба - в 4 раза), луч не уже обычного"""
+        не повторяются (на 50 x 50 оба - в 4 раза), луч не уже обычного; first * клеток не больше ROUNDS_FIRST_WORK
+        (на 82 x 82 - в 10 и 11 раз, на 85 x 85 вместо 10 и 12 - только в 10)"""
         zones = sv.ROUNDS_FIRST_ZONES
-        for cells, firsts in ((58 * 58, (5, 6)), (70 * 70, (7, 8)), (50 * 50, (4,)), (10, (1,))):
+        for cells, firsts in ((58 * 58, (5, 6)), (70 * 70, (7, 8)), (50 * 50, (4,)), (10, (1,)), (82 * 82, (10, 11)),
+                              (85 * 85, (10,))):
             with self.subTest(cells=cells):
                 self.assertEqual(sv._first_runs(cells), [(1, zones * f, f) for f in firsts])
+
+    def test_wide_first_runs(self):
+        """Первый поиск шире (ROUNDS_WIDE_FIRST_RUNS): first - наибольший, при котором first * клеток не больше
+        заданного, но не больше наибольшего (58 x 58 и 70 x 70 - в 16, 14 и 12 раз шире обычного, 75 x 75 - в 14, 12
+        и 10); вариант идёт, только если его первый поиск шире, чем у ROUNDS_FIRST_RUNS (на 79 x 79 там в 10 раз -
+        третий, в 9 раз, не идёт, на 80 x 80 - в 11 раз: идёт только первый, в 12 раз)"""
+        zones = sv.ROUNDS_WIDE_FIRST_ZONES
+        for cells, firsts in ((58 * 58, (16, 14, 12)), (70 * 70, (16, 14, 12)), (75 * 75, (14, 12, 10)),
+                              (79 * 79, (12, 11)), (80 * 80, (12,))):
+            with self.subTest(cells=cells):
+                self.assertEqual(sv._wide_first_runs(cells), [(1, zones * f, f) for f in firsts])
 
     def test_method_name(self):
         """Названия способов для вывода (answer_method): у поисков по очереди - ширина луча, разнообразие или
@@ -833,14 +870,16 @@ class TestBigVariants(unittest.TestCase):
 
     def test_anytime(self):
         """С пределом времени долгие поиски кончаются к сроку: вариант поисков по очереди с разнообразием лучей
-        на поле 30 x 30 (без предела - минуты) к пределу через 20 с даёт полное решение (остаток - сборкой);
-        задача процесса, не начатая к сроку, даёт None"""
+        на поле 30 x 30 (без предела - минуты) к пределу через 20 с даёт полное решение (остаток - сборкой;
+        его лучший префикс best_prefix бывает и короче: хвост сборки после обрыва дороже фишек, которые он ставит,
+        поэтому проверяется само решение); задача процесса, не начатая к сроку, даёт None"""
         field, costs = random_field(random.Random(4), 30, 30), np.array([1, 1, 1, 1])
         most = field.size - (1 if ch.is_solvable(field) else 2)
         try:
             sv.deadline, sv.reserve = time.monotonic() + 20, 3.0
             start = time.monotonic()
-            found = sv._candidates(field, costs, 'rounds', (3, field.size, sv.ROUNDS_SWEEPS, True, 64))
+            with mock.patch.object(sv, 'best_prefix', side_effect=lambda field, costs, moves: moves):
+                found = sv._candidates(field, costs, 'rounds', (3, field.size, sv.ROUNDS_SWEEPS, True, 64))
             spent = time.monotonic() - start
             # решение и по одному с окнами на поздней стадии (None - окон не было)
             self.assertEqual(len(found), 1 + len(sv.ROUNDS_WINDOWS))
@@ -903,17 +942,36 @@ class TestBigVariants(unittest.TestCase):
             sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
 
     def test_worker_count(self):
-        """Процессов хотя бы один и не больше, чем ядер (и MAX_WORKERS); если доступной памяти мало -
-        по WORKER_MEMORY на процесс"""
-        cores = min(os.cpu_count() or 1, sv.MAX_WORKERS)
+        """Процессов хотя бы один и не больше, чем ядер (физических, если их число известно, и MAX_WORKERS); если
+        доступной памяти мало - по WORKER_MEMORY на процесс"""
+        cores = min(sv._physical_cores() or os.cpu_count() or 1, sv.MAX_WORKERS)
         self.assertTrue(1 <= sv.worker_count() <= cores)
         for memory, want in ((3 * sv.WORKER_MEMORY + 1, min(3, cores)), (0, 1), (None, cores)):
             with mock.patch.object(sv, '_available_memory', return_value=memory):
                 self.assertEqual(sv.worker_count(), want)
-        with mock.patch.object(os, 'cpu_count', return_value=128), \
-                mock.patch.object(sv, '_available_memory', return_value=None):
-            self.assertEqual(sv.worker_count(), sv.MAX_WORKERS)
+        for physical, want in ((None, sv.MAX_WORKERS), (4, 4)):     # 4 ядра - 128 логических процессоров не в счёт
+            with mock.patch.object(os, 'cpu_count', return_value=128), \
+                    mock.patch.object(sv, '_physical_cores', return_value=physical), \
+                    mock.patch.object(sv, '_available_memory', return_value=None):
+                self.assertEqual(sv.worker_count(), want)
         self.assertGreater(sv._available_memory(), 0)
+
+    def test_physical_cores(self):
+        """Физических ядер не больше логических процессоров; в Linux логические процессоры одного ядра (общий список
+        thread_siblings_list) считаются одним ядром"""
+        physical = sv._physical_cores()
+        self.assertTrue(physical is None or 1 <= physical <= (os.cpu_count() or 1))
+        siblings = {0: '0,2\n', 1: '1,3\n', 2: '0,2\n', 3: '1,3\n', 4: '4\n'}
+
+        def topology(path, *args, **kwargs):
+            return io.StringIO(siblings[int(path.split('/cpu/cpu')[1].split('/')[0])])
+
+        with mock.patch.object(sv.sys, 'platform', 'linux'), \
+                mock.patch.object(sv, 'open', topology, create=True), \
+                mock.patch.object(os, 'sched_getaffinity', create=True) as affinity:
+            for cpus, want in (({0, 1, 2, 3}, 2), ({0, 2}, 1), ({0, 1, 2, 3, 4}, 3)):
+                affinity.return_value = cpus
+                self.assertEqual(sv._physical_cores(), want)
 
 
 class TestExactSearch(unittest.TestCase):

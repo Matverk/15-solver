@@ -7,11 +7,10 @@ from numba import njit
 # вклад «номер t в клетке q» в хеш расположения (как zob в solver.beam) и перемешивание битов хеша (как _CodeSet._mix)
 _M1, _A1, _M2 = np.uint64(0x9E3779B97F4A7C15), np.uint64(0x632BE59BD9B4E019), np.uint64(0xBF58476D1CE4E5B9)
 _X1, _X2, _S33 = np.uint64(0xFF51AFD7ED558CCD), np.uint64(0xC4CEB9FE1A85EC53), np.uint64(33)
-# поля info: размер уровня, сделано ходов, лучшие (оценка, стоимость, номер хода, номер в уровне), хешей в множестве,
-# записано мест таблицы (-1 - больше, чем помещается в журнал), сдвиг до места в таблице, поиск кончился,
-# ходов за вызов
-SIZE, LEVEL, BEST_H, BEST_G, BEST_LEVEL, BEST_I, COUNT, WRITTEN, SHIFT, DONE, STEPS = range(11)
-INFO = 11
+# поля info: размер уровня, сделано ходов, лучшие (оценка, стоимость, номер хода, номер в уровне), нынешнее поколение
+# множества бывших расположений (номер таблицы), сдвиг до места в таблице, поиск кончился, ходов за вызов
+SIZE, LEVEL, BEST_H, BEST_G, BEST_LEVEL, BEST_I, CUR, SHIFT, DONE, STEPS = range(10)
+INFO = 10
 MEMO_BITS = 16      # память на 2^16 линий (с ней всё нужное в кэше процессора)
 
 
@@ -42,11 +41,12 @@ def _dist(k, q, home_r, home_c, cell_r, cell_c, cu, cd, cl, cr, far, fu, unit):
 
 
 @njit(inline='always')
-def _contains(table, shift, key):
-    mask = len(table) - 1
+def _contains(tables, g, shift, key):
+    """Перемешанный хеш key - в таблице поколения g множества бывших расположений (как _CodeSet.contains)"""
+    mask = tables.shape[1] - 1
     i = np.int64(key >> shift)
     while True:
-        t = table[i]
+        t = tables[g, i]
         if t == key:
             return True
         if t == 0:
@@ -55,46 +55,55 @@ def _contains(table, shift, key):
 
 
 @njit(inline='always')
-def _put(table, shift, key, log, info):
+def _put(tables, g, shift, key):
     if key == 0:
         return
-    mask = len(table) - 1
+    mask = tables.shape[1] - 1
     i = np.int64(key >> shift)
-    while table[i] != 0:
-        if table[i] == key:
+    while tables[g, i] != 0:
+        if tables[g, i] == key:
             return
         i = (i + 1) & mask
-    table[i] = key
-    w = info[WRITTEN]
-    if w >= 0:
-        if w < len(log):
-            log[w] = i
-            info[WRITTEN] = w + 1
-        else:
-            info[WRITTEN] = -1
+    tables[g, i] = key
+
+
+@njit(inline='always')
+def _bit(sieve, key):
+    """Бит хеша key в решете (_maybe) - по младшим битам хеша (место в таблице - по старшим)"""
+    return np.int64(key & np.uint64(sieve.shape[1] * 64 - 1))
+
+
+@njit(inline='always')
+def _maybe(sieve, g, key):
+    """Хеш key может быть в таблице поколения g: поднят его бит в решете sieve[g]. Решето - по 8 битов на место
+    таблицы (в 8 раз меньше её) и чаще в кэше процессора, а у большинства новых расположений бит не поднят - в таблицу
+    и смотреть не нужно"""
+    b = _bit(sieve, key)
+    return (sieve[g, b >> 6] >> np.uint64(b & 63)) & np.uint64(1) != 0
+
+
+@njit(inline='always')
+def _sow(sieve, g, key):
+    b = _bit(sieve, key)
+    sieve[g, b >> 6] |= np.uint64(1) << np.uint64(b & 63)
 
 
 @njit(cache=True)
-def rehash(keys, table, shift, log, info):
-    """Перемешанные хеши keys - в новую (пустую) таблицу"""
-    for key in keys:
-        _put(table, shift, key, log, info)
+def sift(tables, sieve):
+    """Решето (_maybe) по хешам таблиц"""
+    sieve[:] = 0
+    for g in range(2):
+        for i in range(tables.shape[1]):
+            if tables[g, i] != 0:
+                _sow(sieve, g, tables[g, i])
 
 
 @njit(cache=True)
-def _settle(table, shift, log, info, mixed, sel, k0, k1, clear_at):
-    """В множество - хеши потомков sel[k0:k1] (как один вызов _CodeSet.add): если с ними в нём больше, чем помещается
-    в самую большую таблицу, она сначала очищается. True - очищена"""
-    k = k1 - k0
-    cleared = info[COUNT] + k > clear_at
-    if cleared:
-        table[:] = 0
-        info[WRITTEN] = 0
-        info[COUNT] = 0
-    for s in range(k0, k1):
-        _put(table, shift, mixed[sel[s]], log, info)
-    info[COUNT] += k
-    return cleared
+def _settle(tables, sieve, g, shift, mixed, sel, taken):
+    """В множество (поколение g) и его решето - хеши взятых на уровне потомков sel[:taken], как _CodeSet.add"""
+    for s in range(taken):
+        _put(tables, g, shift, mixed[sel[s]])
+        _sow(sieve, g, mixed[sel[s]])
 
 
 @njit(inline='always')
@@ -112,13 +121,24 @@ def _taken(keys, marks, mark, key):
 
 
 @njit(cache=True)
-def _out_of_line(S, rp, base, stride, length, line, pos, put, home_line, home_pos, tails, blank):
+def _out_of_line(S, rp, base, stride, length, line, pos, put, home_line, home_pos, tails, blank, swap):
     """Сколько своих фишек выйдут из линии (все, кроме самой длинной возрастающей цепочки их мест) в расположении
-    S[rp], где на позиции pos линии - put (_out_of_line в solver): клетки линии - base + x * stride"""
+    S[rp] с заменами swap (клетка, номер; клетка -1 - нет замены), где на позиции pos линии - put (_out_of_line
+    в solver): клетки линии - base + x * stride"""
     own = 0
     size = 0
     for x in range(length):
-        t = put if x == pos else np.int64(S[rp, base + x * stride])
+        q = base + x * stride
+        if x == pos:
+            t = put
+        elif q == swap[0]:
+            t = swap[1]
+        elif q == swap[2]:
+            t = swap[3]
+        elif q == swap[4]:
+            t = swap[5]
+        else:
+            t = np.int64(S[rp, q])
         if t != blank and home_line[t] == line:
             own += 1
             v = home_pos[t]
@@ -263,12 +283,17 @@ def _sorted_to(order, q, done, cnt, R, G, C, tmp):
 
 
 @njit(cache=True)
-def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table, log, memo_keys, memo_vals, info,
-           offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of,
-           rows, cols, cu, cd, cl, cr, far, fu, unit, pu, even, pull, cap, stall, clear_at):
+def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PFK, par, plen, tables, sieve,
+           memo_keys, memo_vals, info, offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of,
+           rows, cols, cu, cd, cl, cr, far, fu, unit, pu, even, pull, cap, stall, generation):
     """До len(plen) ходов лучевого поиска solver.beam (уровень - в первых info[SIZE] строках Z, H, G, C, BACK, SX, SY,
-    M; расположения - в строках row таблиц S, LR, LC, RK, CK); родители и направления ходов - в par[ход], их число -
-    в plen. Кончается, как solver.beam (кроме предела времени - его проверяет solver между вызовами): info[DONE] = 1"""
+    M, PEND, PK, PF, PFK; расположения - в строках row таблиц S, LR, LC, RK, CK, но строка S потомка, кроме первого,
+    заполняется, только когда у него самого будут потомки, а до того его расположение - строка PEND первого потомка
+    с тремя заменами: в клетке BACK - его фишка PK, в его свободной клетке Z - свободная клетка, в свободной клетке
+    первого потомка PF - фишка того PFK); родители и направления ходов - в par[ход], их число - в plen. Бывшие
+    расположения - в таблицах tables двух поколений (нынешнее - info[CUR]) и их решете sieve (_maybe), новое
+    поколение - каждые generation ходов, как в _CodeSet.level. Кончается, как solver.beam (кроме предела времени -
+    его проверяет solver между вызовами): info[DONE] = 1"""
     n = S.shape[1]
     width = S.shape[0]
     nu = np.uint64(n)
@@ -299,6 +324,10 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
     merged = np.empty(big, np.int64)
     sel = np.empty(width, np.int64)
     new_row = np.empty(width, np.int64)
+    base = np.empty(width, np.int64)
+    fj = np.empty(width, np.int64)
+    fk = np.empty(width, np.int64)
+    swap = np.full(6, -1, np.int64)
     first = np.full(width, -1, np.int64)
     used = np.zeros(width, np.bool_)
     zone_cnt = np.zeros(zone_of.max() + 1 if cap > 0 else 0, np.int64)
@@ -319,6 +348,11 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
         if info[BEST_H] <= 0 or info[LEVEL] - info[BEST_LEVEL] > stall:
             info[DONE] = 1
             break
+        if info[LEVEL] > 0 and info[LEVEL] % generation == 0:
+            info[CUR] = 1 - info[CUR]
+            tables[info[CUR], :] = 0
+            sieve[info[CUR], :] = 0
+        cur = info[CUR]
         cnt = 0
         for p in range(m):
             z = Z[p]
@@ -337,7 +371,8 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
             z = Z[p]
             j = z + offs[d]
             rp = row[p]
-            k = np.int64(S[rp, j])
+            sp = rp if PEND[p] < 0 else PEND[p]     # соседи свободной клетки не среди замен (PEND)
+            k = np.int64(S[sp, j])
             NZ[i], NJ[i], NK[i] = z, j, k
             zJ, zZ = _zob(j, k, nu), _zob(z, k, nu)
             NC[i] = C[p] ^ zJ ^ zZ ^ zob_blank[z] ^ zob_blank[j]
@@ -367,12 +402,16 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
                     conf = np.int64(memo_vals[at])
                 else:
                     put = k if (line == cell_r[z] if d < 2 else line == cell_c[z]) else blank
-                    if d < 2:
-                        conf = _out_of_line(S, rp, line * cols, 1, cols, line, cell_c[z], put, home_r, home_c,
-                                            tails, blank)
+                    if PEND[p] >= 0:
+                        swap[0], swap[1], swap[2], swap[3], swap[4], swap[5] = BACK[p], PK[p], z, blank, PF[p], PFK[p]
                     else:
-                        conf = _out_of_line(S, rp, line, cols, rows, line, cell_r[z], put, home_c, home_r,
-                                            tails, blank)
+                        swap[0], swap[2], swap[4] = -1, -1, -1
+                    if d < 2:
+                        conf = _out_of_line(S, sp, line * cols, 1, cols, line, cell_c[z], put, home_r, home_c,
+                                            tails, blank, swap)
+                    else:
+                        conf = _out_of_line(S, sp, line, cols, rows, line, cell_r[z], put, home_c, home_r,
+                                            tails, blank, swap)
                     memo_keys[at] = key
                     memo_vals[at] = conf
                 if d < 2:
@@ -396,10 +435,12 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
         for i in range(cnt):
             mixed[i] = _mix(NC[i])
         for i in range(cnt):
-            seen[i] = _contains(table, shift, mixed[i])
+            key = mixed[i]
+            seen[i] = ((_maybe(sieve, cur, key) and _contains(tables, cur, shift, key))
+                       or (_maybe(sieve, 1 - cur, key) and _contains(tables, 1 - cur, shift, key)))
         # порядок по (NR, NG, NC, номер), как np.lexsort((NC, NG, NR)): по NR - сразу, одинаковые NR - по мере
         # надобности (до done). Отбор по порядку от лучших: ещё не бывшие и не взятые на этом уровне расположения,
-        # с разнообразием - не больше cap в зоне; без него хеши добавляются в множество частями, как в solver.beam
+        # с разнообразием - не больше cap в зоне
         order = _by_rank(NR, cnt, idx, tmp, keys, spare_keys, count)
         done = 0
         taken = 0
@@ -423,7 +464,6 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
                 taken += 1
             for s in range(taken):
                 zone_cnt[zone_of[NJ[sel[s]]]] = 0
-            _settle(table, shift, log, info, mixed, sel, 0, taken, clear_at)
         else:
             head = cnt
             spare = width + width // 16 + 16
@@ -440,53 +480,56 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
                     while head < cnt and NR[order[head]] == NR[a] and NG[order[head]] == NG[a]:
                         head += 1
             q = 0
-            fresh = True    # seen - по множеству до уровня (после его очистки - нет)
             while taken < width and q < cnt:
                 end = min(q + width - taken + 16, head if q < head else cnt)
-                k0 = taken
                 while q < end and taken < width:
                     if q >= done:
                         done = _sorted_to(order, q + 64, done, cnt, NR, NG, NC, merged)
                     i = order[q]
                     q += 1
-                    if (fresh and seen[i]) or mixed[i] == 0:
+                    if seen[i]:
                         continue
                     if _taken(level_keys, level_marks, mark, mixed[i]):
                         continue
                     sel[taken] = i
                     taken += 1
                 q = end
-                if _settle(table, shift, log, info, mixed, sel, k0, taken, clear_at):
-                    # во множестве остались только хеши этой части: взятые раньше на уровне снова не бывшие
-                    fresh = False
-                    mark += 1
-                    for s in range(k0, taken):
-                        _taken(level_keys, level_marks, mark, mixed[sel[s]])
+        _settle(tables, sieve, cur, shift, mixed, sel, taken)
         if taken == 0:
             info[DONE] = 1
             break
-        # первый потомок расположения берёт его строку, остальные - копии в свободных строках
+        # первый потомок расположения берёт его строку (строка S отложенного расположения - сначала заполняется),
+        # остальные - копии LR, LC, RK, CK в свободных строках, а S - отложенная (PEND): строка первого потомка
         for s in range(taken):
             p = NP[sel[s]]
             if first[p] < 0:
                 first[p] = s
                 new_row[s] = row[p]
                 used[row[p]] = True
+                if PEND[p] >= 0:
+                    S[row[p]] = S[PEND[p]]
+                    S[row[p], BACK[p]] = PK[p]
+                    S[row[p], Z[p]] = blank
+                    S[row[p], PF[p]] = PFK[p]
             else:
                 new_row[s] = -1
         free = 0
         for s in range(taken):
-            if new_row[s] < 0:
-                while used[free]:
-                    free += 1
-                src = row[NP[sel[s]]]
-                S[free] = S[src]
-                LR[free] = LR[src]
-                LC[free] = LC[src]
-                RK[free] = RK[src]
-                CK[free] = CK[src]
-                new_row[s] = free
+            f = first[NP[sel[s]]]
+            if f == s:
+                base[s] = -1
+                continue
+            while used[free]:
                 free += 1
+            src = row[NP[sel[s]]]
+            LR[free] = LR[src]
+            LC[free] = LC[src]
+            RK[free] = RK[src]
+            CK[free] = CK[src]
+            new_row[s] = free
+            free += 1
+            base[s] = new_row[f]
+            fj[s], fk[s] = NJ[sel[f]], NK[sel[f]]
         for p in range(m):
             first[p] = -1
         used[:] = False
@@ -494,8 +537,10 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, par, plen, table
             i = sel[s]
             rw = new_row[s]
             k, z, j = NK[i], NZ[i], NJ[i]
-            S[rw, z] = k
-            S[rw, j] = blank
+            if base[s] < 0:
+                S[rw, z] = k
+                S[rw, j] = blank
+            PEND[s], PK[s], PF[s], PFK[s] = base[s], k, fj[s], fk[s]
             r, c = home_r[k], home_c[k]
             if CF[i] >= 0:
                 if ND[i] < 2:
