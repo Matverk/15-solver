@@ -758,7 +758,7 @@ class TestBigVariants(unittest.TestCase):
         и 3 x 40 - нет; на поле 50 x 50, где полная сборка не окупилась, поиски по очереди ROUNDS_EDGE_RUNS идут,
         только если они могут обогнать ответ (edge); поиски по очереди с разнообразием лучей (spread) и с широким
         первым поиском (first) - в конце плана перед жадными установками (в процессах первыми начинаются жадные
-        установки, за ними - они)"""
+        установки, за ними - они, с самого широкого первого поиска)"""
         rng = random.Random(8)
         small = next(f for f in (random_field(rng, 2, 9) for _ in range(20)) if ch.is_solvable(f))
         costs = np.array([1, 1, 1, 1])
@@ -792,7 +792,7 @@ class TestBigVariants(unittest.TestCase):
         edge = [(k, start, sv.ROUNDS_SWEEPS, True, 0) for k, start in sv.ROUNDS_EDGE_RUNS]
         spread = [(k, 2500, sv.ROUNDS_SWEEPS, True, s) for k, s in sv.ROUNDS_SPREAD_RUNS]
         first = [(k, 2500, sv.ROUNDS_SWEEPS, True, s, f)
-                 for k, s, f in sv._wide_first_runs(2500) + sv._first_runs(2500)]
+                 for k, s, f in sv._first_runs(2500) + sv._wide_first_runs(2500)[::-1]]
         self.assertEqual(rounds, mid + [[]] * 3 + [edge, [], spread, spread + first])
         greedy = [('greedy', seed) for seed in range(1, sv.GREEDY_ORDERS + 1)]
         self.assertEqual(plans[-2], [('rounds', p) for p in spread] + greedy)
@@ -809,11 +809,12 @@ class TestBigVariants(unittest.TestCase):
 
     def test_wide_first_runs(self):
         """Первый поиск шире (ROUNDS_WIDE_FIRST_RUNS): first - наибольший, при котором first * клеток не больше
-        заданного, но не больше наибольшего (58 x 58 и 70 x 70 - в 14 и 12 раз шире обычного, 75 x 75 - в 12 и 10);
-        вариант идёт, только если его первый поиск шире, чем у ROUNDS_FIRST_RUNS (на 80 x 80 там в 11 раз - нет)"""
+        заданного, но не больше наибольшего (58 x 58 и 70 x 70 - в 16, 14 и 12 раз шире обычного, 75 x 75 - в 14, 12
+        и 10); вариант идёт, только если его первый поиск шире, чем у ROUNDS_FIRST_RUNS (на 79 x 79 там в 10 раз -
+        третий, в 9 раз, не идёт, на 80 x 80 - в 11 раз: идёт только первый, в 12 раз)"""
         zones = sv.ROUNDS_WIDE_FIRST_ZONES
-        for cells, firsts in ((58 * 58, (14, 12)), (70 * 70, (14, 12)), (75 * 75, (12, 10)), (79 * 79, (11,)),
-                              (80 * 80, ())):
+        for cells, firsts in ((58 * 58, (16, 14, 12)), (70 * 70, (16, 14, 12)), (75 * 75, (14, 12, 10)),
+                              (79 * 79, (12, 11)), (80 * 80, (12,))):
             with self.subTest(cells=cells):
                 self.assertEqual(sv._wide_first_runs(cells), [(1, zones * f, f) for f in firsts])
 
@@ -867,14 +868,16 @@ class TestBigVariants(unittest.TestCase):
 
     def test_anytime(self):
         """С пределом времени долгие поиски кончаются к сроку: вариант поисков по очереди с разнообразием лучей
-        на поле 30 x 30 (без предела - минуты) к пределу через 20 с даёт полное решение (остаток - сборкой);
-        задача процесса, не начатая к сроку, даёт None"""
+        на поле 30 x 30 (без предела - минуты) к пределу через 20 с даёт полное решение (остаток - сборкой;
+        его лучший префикс best_prefix бывает и короче: хвост сборки после обрыва дороже фишек, которые он ставит,
+        поэтому проверяется само решение); задача процесса, не начатая к сроку, даёт None"""
         field, costs = random_field(random.Random(4), 30, 30), np.array([1, 1, 1, 1])
         most = field.size - (1 if ch.is_solvable(field) else 2)
         try:
             sv.deadline, sv.reserve = time.monotonic() + 20, 3.0
             start = time.monotonic()
-            found = sv._candidates(field, costs, 'rounds', (3, field.size, sv.ROUNDS_SWEEPS, True, 64))
+            with mock.patch.object(sv, 'best_prefix', side_effect=lambda field, costs, moves: moves):
+                found = sv._candidates(field, costs, 'rounds', (3, field.size, sv.ROUNDS_SWEEPS, True, 64))
             spent = time.monotonic() - start
             # решение и по одному с окнами на поздней стадии (None - окон не было)
             self.assertEqual(len(found), 1 + len(sv.ROUNDS_WINDOWS))
