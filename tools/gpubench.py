@@ -8,7 +8,7 @@ speed - первый поиск варианта «поиски по очере�
     python tools/gpubench.py speed in70.txt [--secs 60] [--scales 1,2,4,8,16,32]
 
 f - весь вариант (_big_variant) с пределом времени, как в main.py: F лучшего его решения. --scale - во сколько раз
-шире первый поиск на видеокарте (0 - на процессоре, как сейчас). Вариант на процессоре и на видеокарте можно
+шире первый поиск на видеокарте (0 - на процессоре, как сейчас; с --cpu - шире, но на процессоре). Вариант на процессоре и на видеокарте можно
 запускать одновременно (в двух окнах): на видеокарте процессу нужно одно ядро.
     python tools/gpubench.py f in70.txt --scale 8 [--minutes 30]"""
 import argparse
@@ -117,7 +117,7 @@ def speed(args):
 def f_run(args):
     field, costs, _ = main.process_input_data(args.board)
     k, spread, first = first_run(field)
-    sv.GPU_BEAM = args.scale > 0
+    sv.GPU_BEAM = args.scale > 0 and not args.cpu
     if sv.GPU_BEAM:
         print(gpu_info(), flush=True)
         warm_up()
@@ -152,6 +152,7 @@ if __name__ == '__main__':
     ap.add_argument('--gpu-only', action='store_true', help='speed: без замера на процессоре')
     ap.add_argument('--scale-spread', action='store_true', help='speed: spread тоже шире (зон больше, в зоне - столько же)')
     ap.add_argument('--scale', type=int, default=0, help='f: во сколько раз шире первый поиск на видеокарте; 0 - процессор')
+    ap.add_argument('--cpu', action='store_true', help='f: первый поиск шире в --scale раз, но на процессоре')
     ap.add_argument('--minutes', type=float, default=30)
     ap.add_argument('--reserve', type=float, default=40, help='f: запас на доделку, с (как reserve в solver)')
     ap.add_argument('--min-width', type=int, default=sv.GPU_BEAM_MIN_WIDTH, help='f: луч уже - на процессоре')
