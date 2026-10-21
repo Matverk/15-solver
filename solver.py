@@ -71,7 +71,9 @@
    с разнообразием лучей (ROUNDS_FIRST_RUNS, ROUNDS_WIDE_FIRST_RUNS; поле до 86 x 86 - со всего поля, больше -
    с области 86 x 86): обычный луч на таком поле застревает, а этот собирает почти всё поле (70 x 70: F 130 664,
    у остальных способов - до 35 806). Они идут, если полная сборка окупается или по сумме расстояний фишек
-   видно, что окупится (до 85 x 85 - 86 x 86).
+   видно, что окупится (до 85 x 85 - 86 x 86). С пределом времени на полях от 20 x 20 до 92 x 92 есть ещё вариант,
+   где первый поиск шире, насколько успевает по замеренной скорости компьютера (ROUNDS_AUTO): ширина его луча
+   меняется на ходу, чтобы вариант кончился к сроку.
    Все эти способы решения друг от друга не зависят, и main.py решает их одновременно в отдельных процессах
    (workers), самые долгие и выгодные - первыми. С пределом времени (deadline, в main.py - константа
    defines.TIME_LIMIT или ключ -t) долгие поиски кончаются к сроку, остаток решения доделывается сборкой,
@@ -464,6 +466,23 @@ ROUNDS_AUTO_STATE = 1.1e-6
 ROUNDS_AUTO_GAIN = 1.25
 ROUNDS_AUTO_MAX_CELLS = 92 * 92
 ROUNDS_AUTO_RATIO = 1.56
+# На полях от ROUNDS_AUTO_MID_MIN_CELLS до ROUNDS_FIRST_MIN_CELLS клеток, где идут варианты ROUNDS_SPREAD_RUNS (ответ
+# в e2e на 20 x 20 - 50 x 50 - всегда вариант с лучом в 6 раз шире), процессы тоже простаивают (здесь на 4 ядрах
+# решение 20 x 20 кончается за 4 минуты из 30), а чем шире первый поиск, тем больше F: у того варианта с первым
+# поиском в 24 раза шире (без предела времени, 4 варианта одновременно) 20 x 20 +56, 25 x 25 +570, 30 x 30 +818,
+# 35 x 35 +758, 40 x 40 +816, 50 x 50 +2 808, в 48 раз - 20 x 20 +212, 30 x 30 +1 200, 40 x 40 +922. С лучом всех
+# поисков в 24 раза шире - 25 x 25 +570, 30 x 30 +604, 35 x 35 +364, 40 x 40 +1 220, но в 2,6-3 раза дольше, чем
+# с одним первым поиском в 24 раза шире. Поэтому там тоже есть вариант ROUNDS_AUTO - самый широкий
+# из ROUNDS_SPREAD_RUNS с первым поиском по скорости, как выше, но least - в ROUNDS_AUTO_MID_GAIN раз шире его луча,
+# а секунд на ход после первого поиска - ROUNDS_AUTO_MID_REST[1] (здесь на 20 x 20 - 50 x 50 при 4 вариантах
+# одновременно поздняя стадия идёт 0,011-0,012 с на единицу суммы расстояний фишек до мест, пробный поиск -
+# 0,4-0,6 мкс на расположение). Если с такими поисками первый поиск не успевает стать самым широким
+# (ROUNDS_AUTO_MOST, луч - до BEAM_MAX_WIDTH), остальные поиски - с обычным лучом (ROUNDS_AUTO_MID_REST[0];
+# 30 x 30 - 50 x 50: 0,0032-0,0048 с): первый поиск шире важнее, на 50 x 50 с первым поиском в 24 раза шире
+# и обычным лучом остальных - 118 801 за 16 минут, с лучом в 6 раз шире - 119 007 за 26
+ROUNDS_AUTO_MID_MIN_CELLS = 20 * 20
+ROUNDS_AUTO_MID_GAIN = 2.0
+ROUNDS_AUTO_MID_REST = (5.8e-3, 1.5e-2)
 # способы решения (распутывание, лучевые поиски, варианты большого поля) друг от друга не зависят: если
 # workers > 1, на поле от PARALLEL_MIN_CELLS клеток они решаются одновременно в отдельных процессах
 # (не больше workers), ответ тот же, что по очереди. main.py ставит worker_count(): по числу физических ядер
@@ -1448,8 +1467,10 @@ def solve(field, costs, rounds=True):
         full or _spread_rounds_pay(field, costs, score(best), ROUNDS_SPREAD_RATIO))
     first = rounds and field.size >= ROUNDS_FIRST_MIN_CELLS and (
         spread or _spread_rounds_pay(field, costs, score(best), ROUNDS_FIRST_RATIO))
-    auto = rounds and deadline is not None and ROUNDS_FIRST_MIN_CELLS <= field.size <= ROUNDS_AUTO_MAX_CELLS and (
-        first or _spread_rounds_pay(field, costs, score(best), ROUNDS_AUTO_RATIO))
+    auto = rounds and deadline is not None and (
+        ROUNDS_FIRST_MIN_CELLS <= field.size <= ROUNDS_AUTO_MAX_CELLS and (
+            first or _spread_rounds_pay(field, costs, score(best), ROUNDS_AUTO_RATIO))
+        or spread and ROUNDS_AUTO_MID_MIN_CELLS <= field.size < ROUNDS_FIRST_MIN_CELLS)
     # запас на доделку - по этому полю, если решение не идёт внутри способа решения большего поля (solve_middle)
     outer = reserve
     reserve = max(reserve, RESERVE_BASE + RESERVE_FACTOR * spent)
@@ -1557,9 +1578,14 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         plan += [('Поиски по очереди с разнообразием лучей', 'rounds', (k, start, ROUNDS_SWEEPS, True, s, f))
                  for k, s, f in _first_runs(start) + _wide_first_runs(start)[::-1]]
     if auto:
-        # ширина первого поиска - по замеренной скорости (_auto_first): если он шире, чем у тех, начинается до них
-        plan.append(('Поиски по очереди с разнообразием лучей', 'rounds',
-                     (1, field.size, ROUNDS_SWEEPS, True, _auto_spread(field.size), ROUNDS_AUTO)))
+        # ширина первого поиска - по замеренной скорости (_auto_first): если он шире, чем у тех, начинается до них.
+        # На поле меньше ROUNDS_FIRST_MIN_CELLS клеток - самый широкий вариант ROUNDS_SPREAD_RUNS
+        if field.size >= ROUNDS_FIRST_MIN_CELLS:
+            param = (1, field.size, ROUNDS_SWEEPS, True, _auto_spread(field.size), ROUNDS_AUTO)
+        else:
+            k, s = max(ROUNDS_SPREAD_RUNS)
+            param = (k, min(field.size, ROUNDS_SPREAD_MAX_CELLS), ROUNDS_SWEEPS, True, s, ROUNDS_AUTO)
+        plan.append(('Поиски по очереди с разнообразием лучей', 'rounds', param))
     if not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
     found = _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool)
@@ -1579,6 +1605,8 @@ def _method_name(title, kind, param, index=0):
 
         parts = ['обычный луч' if k == 1 else f'луч {times(k)}']
         if first == [ROUNDS_AUTO]:
+            if k > 1:   # если с ним первый поиск не успевает стать самым широким - обычный (_auto_first)
+                parts[0] += ' или обычный'
             parts.append('первый поиск шире - по скорости компьютера')
         elif first:
             parts.append(f'первый поиск {times(first[0])}')
@@ -1643,43 +1671,66 @@ def _unit_width(field):
     return max(1, min(ROUNDS_MAX_WIDTH, BEAM_STATES_PER_CELL * field.size // (2*max(1, _manhattan(field)) + 10)))
 
 
-def _auto_first(field, costs):
-    """Первый поиск варианта ROUNDS_AUTO на поле field: (во сколько раз шире обычного луч в начале, срок первого
-    поиска) - срок такой, чтобы вариант по замеренной скорости кончился за долю ROUNDS_AUTO_SHARE времени до предела
-    без запаса на доделку, first - при этой скорости успевает к сроку (до ROUNDS_AUTO_MOST, ширина луча - до
-    BEAM_MAX_WIDTH); дальше ширина подстраивается на ходу (beam(..., until)). None - нет предела времени или first
-    меньше least = ROUNDS_AUTO_GAIN * first самого широкого из вариантов _first_runs и _wide_first_runs. Скорость -
-    секунд на расположение луча у пробных поисков ROUNDS_AUTO_PROBE ходов лучом в least раз шире обычного, самого
-    быстрого из тех, что идут ROUNDS_AUTO_PROBE_SECONDS (до них - такой же поиск на ход: numba компилирует или
-    загружает шаги луча); если пробный поиск кончился раньше (время вышло, поле собрано), тоже None"""
+def _auto_first(field, costs, scale, spread):
+    """Первый поиск варианта ROUNDS_AUTO на поле field (луч остальных поисков - в scale раз шире обычного,
+    разнообразие spread): (во сколько раз шире обычного луч в начале, срок первого поиска, во сколько раз шире
+    обычного луч остальных поисков) - срок такой, чтобы вариант по замеренной скорости кончился за долю
+    ROUNDS_AUTO_SHARE времени до предела без запаса на доделку, first - при этой скорости успевает к сроку
+    (до most = ROUNDS_AUTO_MOST, ширина луча - до BEAM_MAX_WIDTH); дальше ширина подстраивается на ходу
+    (beam(..., until)). Секунд на ход после первого поиска - ROUNDS_AUTO_REST, а на поле меньше ROUNDS_FIRST_MIN_CELLS
+    клеток - ROUNDS_AUTO_MID_REST: если с лучом остальных поисков в scale раз шире first меньше most, они идут
+    с обычным лучом. None - нет предела времени или first меньше least = ROUNDS_AUTO_GAIN * first самого широкого
+    из вариантов _first_runs и _wide_first_runs (на поле меньше ROUNDS_FIRST_MIN_CELLS клеток - ROUNDS_AUTO_MID_GAIN *
+    ширина луча самого широкого из ROUNDS_SPREAD_RUNS). Скорость - у пробных поисков лучом в least раз шире обычного
+    (_probe_state); если пробный поиск кончился раньше (время вышло, поле собрано), тоже None"""
     if deadline is None:
         return None
     n = field.size
     distance = max(1, _manhattan(field))
     unit = _unit_width(field)
     most = max(1, min(ROUNDS_AUTO_MOST, BEAM_MAX_WIDTH // unit))
-    least = math.ceil(ROUNDS_AUTO_GAIN * max(f for _, _, f in _first_runs(n) + _wide_first_runs(n)))
+    if n >= ROUNDS_FIRST_MIN_CELLS:
+        least = math.ceil(ROUNDS_AUTO_GAIN * max(f for _, _, f in _first_runs(n) + _wide_first_runs(n)))
+        rests = [(scale, ROUNDS_AUTO_REST)]
+    else:
+        least = math.ceil(ROUNDS_AUTO_MID_GAIN * max(k for k, _ in ROUNDS_SPREAD_RUNS))
+        rests = [(scale, ROUNDS_AUTO_MID_REST[1]), (1, ROUNDS_AUTO_MID_REST[0])]
     if least > most:
         return None
+    state = _probe_state(field, costs, least, spread)     # секунд на расположение луча
+    if state is None:
+        return None
+    moves = ROUNDS_AUTO_MOVES * distance
+    for scale, rest in rests:
+        budget = (ROUNDS_AUTO_SHARE * (deadline - time.monotonic() - reserve)
+                  - rest * moves * state / ROUNDS_AUTO_STATE)     # секунд на первый поиск
+        first = budget / (moves * unit * state)
+        if first >= most:
+            break
+    if first < least:
+        return None
+    return min(most, int(first)), time.monotonic() + budget, scale
+
+
+def _probe_state(field, costs, k, spread):
+    """Секунд на расположение луча в k раз шире обычного (с разнообразием spread, как у первого поиска поисков
+    по очереди) у пробных поисков ROUNDS_AUTO_PROBE ходов, самого быстрого из тех, что идут ROUNDS_AUTO_PROBE_SECONDS
+    (до них - такой же поиск на ход: numba компилирует или загружает шаги луча); None - пробный поиск кончился
+    раньше (время вышло, поле собрано)"""
     far, pull = ROUNDS_VARIANTS[0]
-    probe = dict(states=least * BEAM_STATES_PER_CELL * n, far=far, pull=pull, even=True,
-                 max_width=least * ROUNDS_MAX_WIDTH, spread=_auto_spread(n))
+    width = k * _unit_width(field)
+    probe = dict(states=k * BEAM_STATES_PER_CELL * field.size, far=far, pull=pull, even=True,
+                 max_width=k * ROUNDS_MAX_WIDTH, spread=spread)
     beam(Board(field, costs), levels=1, **probe)
-    state, begun = None, time.monotonic()     # секунд на расположение луча
+    state, begun = None, time.monotonic()
     while state is None or time.monotonic() - begun < ROUNDS_AUTO_PROBE_SECONDS:
         start = time.monotonic()
         levels = beam(Board(field, costs), levels=ROUNDS_AUTO_PROBE, **probe)
         if levels < ROUNDS_AUTO_PROBE:      # время вышло или поле собрано
             return None
-        took = (time.monotonic() - start) / (levels * least * unit)
+        took = (time.monotonic() - start) / (levels * width)
         state = took if state is None else min(state, took)
-    moves = ROUNDS_AUTO_MOVES * distance
-    budget = (ROUNDS_AUTO_SHARE * (deadline - time.monotonic() - reserve)
-              - ROUNDS_AUTO_REST * moves * state / ROUNDS_AUTO_STATE)     # секунд на первый поиск
-    first = budget / (moves * unit * state)
-    if first < least:
-        return None
-    return min(most, int(first)), time.monotonic() + budget
+    return state
 
 
 def _manhattan(field):
@@ -1897,7 +1948,7 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
     spread - разнообразие лучей (beam) всех поисков, и в окнах: с ним поиски идут и на свежей большой области.
     first - во сколько раз шире обычного луч самого первого поиска (по свежей области, где начинаются поиски);
     0 - как у остальных (scale). until - срок первого поиска (time.monotonic()): тогда first - ширина в начале,
-    а дальше она меняется на ходу (beam(..., until)) от обычной до ROUNDS_AUTO_MOST раз шире"""
+    а дальше она меняется на ходу (beam(..., until)) от scale до ROUNDS_AUTO_MOST раз шире обычной"""
     most = field.size - (1 if ch.is_solvable(field) else 2)
     fails = 0   # области подряд, где возврат свободной клетки не окупился
     wide = [first]  # луч первого поиска (0 - первый поиск уже был)
@@ -2066,16 +2117,17 @@ def _big_variant(kind, field, costs, param):
     со сборкой линий, param = (во сколько раз луч шире обычного, с области скольких клеток начинать поиски,
     сколько раз возвращать свободную клетку, возвращать ли её к центру беспорядка, разнообразие лучей spread
     и, если есть, во сколько раз шире луч первого поиска; ROUNDS_AUTO - по скорости, _auto_first: ширина и срок
-    первого поиска, а если там None, вариант не идёт) (solve_rounds), и решения с окнами на поздней стадии
-    по одному на пару из ROUNDS_WINDOWS (None - не было или совпало бы с другим)"""
+    первого поиска и луч остальных поисков, а если там None, вариант не идёт) (solve_rounds), и решения с окнами
+    на поздней стадии по одному на пару из ROUNDS_WINDOWS (None - не было или совпало бы с другим)"""
     if kind == 'middle':
         found = [solve_middle(field, costs, param)]
     else:
         scale, start, sweeps, center, spread, *first = param
         if first == [ROUNDS_AUTO]:
-            first = _auto_first(field, costs)
-            if first is None:
+            auto = _auto_first(field, costs, scale, spread)
+            if auto is None:
                 return [None] * (1 + len(ROUNDS_WINDOWS))
+            *first, scale = auto
         found = solve_rounds(field, costs, start, scale, sweeps, ROUNDS_WINDOWS, center, spread, *first)
     return [None if moves is None else polish(field, costs, moves) for moves in found]
 
