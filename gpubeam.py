@@ -572,6 +572,7 @@ class Beam:
         self.WI = xp.zeros((NWI, W), np.int64)
         self.par = xp.zeros((batch_max, W), np.uint32)
         self.plen = xp.zeros(batch_max, np.int64)
+        self.mark = None
         self.level_no = 0       # ходов запущено (как info[LEVEL], пока поиск не кончился)
         self.cur = 0
         self.d = {name: _dev(getattr(self, name)) for name in (
@@ -582,49 +583,77 @@ class Beam:
 
     def _level(self, slot):
         W, L, d = self.width, 4 * self.width, self.d
+        mark = self.mark     # замер по шагам (tools/gpuprofile.py), обычно None
         A, B = self.level_no % 2, 1 - self.level_no % 2
         SI, SI2, SC, SC2 = self.dSI[A], self.dSI[B], self.dSC[A], self.dSC[B]
         info, CI, CU, CB, WI = d['info'], d['CI'], d['CU'], d['CB'], d['WI']
         k_begin[1, 1](info, self.stall, self.generation)
+        if mark: mark('begin')
         if self.level_no > 0 and self.level_no % self.generation == 0:
             # новое поколение (k_begin): то же, что info[CUR], пока поиск не кончился
             self.cur = 1 - self.cur
             self.tables[self.cur].fill(0)
+            if mark: mark('generation')
         k_expand[_grid(L), TPB](d['S'], d['LR'], d['LC'], d['RK'], d['CK'], SI, SC, d['tables'], d['memo'], info,
                                 d['valid'], d['geo'], d['zob_blank'], d['prm'], d['fprm'], CI, CU, CB)
+        if mark: mark('expand')
         # порядок отбора - по (оценка, стоимость, хеш, номер); до него - по (хеш, стоимость, номер): первые
         # из одинаковых хешей
         ci, cu = self.CI, self.CU
         order = _argsort(ci[C_G])
+        if mark: mark('sort G')
         order = order[_argsort(cu[U_C][order])]
+        if mark: mark('sort C')
         ci[C_ORD] = order
+        if mark: mark('store order')
         k_group_first[_grid(L), TPB](CI, CU, CB)
+        if mark: mark('group_first')
         order = order[_argsort(ci[C_G][order])]
+        if mark: mark('sort G 2')
         ci[C_ORD] = order[_argsort(ci[C_R][order])]
+        if mark: mark('sort R')
         k_ok[_grid(L), TPB](CI, CB, d['geo'])
+        if mark: mark('ok')
         if self.cap > 0:
             ci[C_BYZ] = _argsort(ci[C_ZK])
+            if mark: mark('sort zones')
             k_zone_start[_grid(L), TPB](CI, d['zstart'])
+            if mark: mark('zone_start')
             k_zone_cap[_grid(L), TPB](CI, d['zstart'], self.cap)
+            if mark: mark('zone_cap')
         xp.cumsum(ci[C_OK], out=ci[C_CUM])
+        if mark: mark('cumsum ok')
         k_select[_grid(L), TPB](CI, WI, info)
+        if mark: mark('select')
         k_settle[_grid(W), TPB](WI, CU, d['tables'], info, self.shift)
+        if mark: mark('settle')
         # строки потомков: первый берёт строку родителя, остальные - копии в свободных строках
         k_first_init[_grid(W), TPB](WI)
+        if mark: mark('first_init')
         k_first[_grid(W), TPB](WI, info)
+        if mark: mark('first')
         k_used[_grid(W), TPB](WI, SI, info)
+        if mark: mark('used')
         wi = self.WI
         xp.cumsum(wi[W_USED], out=wi[W_FREE_CUM])     # занятых строк до этой и с ней
+        if mark: mark('cumsum used')
         xp.cumsum(wi[W_COPY], out=wi[W_COPY_CUM])
+        if mark: mark('cumsum copy')
         k_free_rows[_grid(W), TPB](WI)
+        if mark: mark('free_rows')
         k_new_rows[_grid(W), TPB](WI, SI, info)
+        if mark: mark('new_rows')
         ys = min(W, 4 if SIM else 65535)
         k_copy_cells[(_grid(self.n), ys), (TPB, 1)](WI, SI, d['S'], info)
+        if mark: mark('copy_cells')
         k_copy_lines[(_grid(self.LR.shape[1] + self.LC.shape[1]), ys), (TPB, 1)](
             WI, SI, d['LR'], d['LC'], d['RK'], d['CK'], info)
+        if mark: mark('copy_lines')
         k_apply[_grid(W), TPB](WI, d['S'], d['LR'], d['LC'], d['RK'], d['CK'], CI, CU, d['geo'], d['prm'], SI2, SC2,
                                d['par'], slot, info)
+        if mark: mark('apply')
         k_best[1, BEST_TPB](SI2, info, d['plen'], slot, self.pull)
+        if mark: mark('best')
         self.level_no += 1
 
     def run(self, batch):
