@@ -285,7 +285,7 @@ def _sorted_to(order, q, done, cnt, R, G, C, tmp):
 @njit(cache=True)
 def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PFK, par, plen, tables, sieve,
            memo_keys, memo_vals, info, offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of,
-           rows, cols, cu, cd, cl, cr, far, fu, unit, pu, even, pull, cap, stall, generation):
+           rows, cols, cu, cd, cl, cr, far, fu, unit, pu, even, pull, cap, stall, generation, limit):
     """До len(plen) ходов лучевого поиска solver.beam (уровень - в первых info[SIZE] строках Z, H, G, C, BACK, SX, SY,
     M, PEND, PK, PF, PFK; расположения - в строках row таблиц S, LR, LC, RK, CK, но строка S потомка, кроме первого,
     заполняется, только когда у него самого будут потомки, а до того его расположение - строка PEND первого потомка
@@ -293,9 +293,11 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PF
     первого потомка PF - фишка того PFK); родители и направления ходов - в par[ход], их число - в plen. Бывшие
     расположения - в таблицах tables двух поколений (нынешнее - info[CUR]) и их решете sieve (_maybe), новое
     поколение - каждые generation ходов, как в _CodeSet.level. Кончается, как solver.beam (кроме предела времени -
-    его проверяет solver между вызовами): info[DONE] = 1"""
+    его проверяет solver между вызовами): info[DONE] = 1. Ширина луча - limit, но не больше строк S
+    (limit 0 - строк S)"""
     n = S.shape[1]
     width = S.shape[0]
+    lim = width if limit <= 0 else min(limit, width)
     nu = np.uint64(n)
     blank = n - 1
     shift = np.uint64(info[SHIFT])
@@ -447,7 +449,7 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PF
         mark += 1
         if cap > 0:
             for q in range(cnt):
-                if taken == width:
+                if taken == lim:
                     break
                 if q >= done:   # сразу на 64 вперёд: вызов функции с массивами недёшев
                     done = _sorted_to(order, q + 64, done, cnt, NR, NG, NC, merged)
@@ -466,7 +468,7 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PF
                 zone_cnt[zone_of[NJ[sel[s]]]] = 0
         else:
             head = cnt
-            spare = width + width // 16 + 16
+            spare = lim + lim // 16 + 16
             if cnt > 2 * spare:
                 gmax, rmax = NG[0], NR[0]
                 for i in range(1, cnt):
@@ -480,9 +482,9 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PF
                     while head < cnt and NR[order[head]] == NR[a] and NG[order[head]] == NG[a]:
                         head += 1
             q = 0
-            while taken < width and q < cnt:
-                end = min(q + width - taken + 16, head if q < head else cnt)
-                while q < end and taken < width:
+            while taken < lim and q < cnt:
+                end = min(q + lim - taken + 16, head if q < head else cnt)
+                while q < end and taken < lim:
                     if q >= done:
                         done = _sorted_to(order, q + 64, done, cnt, NR, NG, NC, merged)
                     i = order[q]
