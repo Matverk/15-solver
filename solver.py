@@ -483,6 +483,11 @@ ROUNDS_AUTO_RATIO = 1.56
 ROUNDS_AUTO_MID_MIN_CELLS = 20 * 20
 ROUNDS_AUTO_MID_GAIN = 2.0
 ROUNDS_AUTO_MID_REST = (5.8e-3, 1.5e-2)
+# с ценами ходов выше 1 варианты ROUNDS_SPREAD_RUNS часто не идут: при ROUNDS_SPREAD_RATIO ходов на единицу суммы
+# расстояний фишек до мест они не обогнали бы жадную установку, и ответ давала она за секунды (40 x 40 с ценами 2 -
+# 6 726, 30 x 30 с ценами 3 - 3 512). Вариант ROUNDS_AUTO тратит 1,57-1,67 хода на эту единицу (e2e на 20 x 20 -
+# 50 x 50), поэтому он идёт и там, где обгонит ответ при ROUNDS_AUTO_MID_RATIO: на тех полях 27 158 и 6 634
+ROUNDS_AUTO_MID_RATIO = 1.6
 # способы решения (распутывание, лучевые поиски, варианты большого поля) друг от друга не зависят: если
 # workers > 1, на поле от PARALLEL_MIN_CELLS клеток они решаются одновременно в отдельных процессах
 # (не больше workers), ответ тот же, что по очереди. main.py ставит worker_count(): по числу физических ядер
@@ -1470,7 +1475,8 @@ def solve(field, costs, rounds=True):
     auto = rounds and deadline is not None and (
         ROUNDS_FIRST_MIN_CELLS <= field.size <= ROUNDS_AUTO_MAX_CELLS and (
             first or _spread_rounds_pay(field, costs, score(best), ROUNDS_AUTO_RATIO))
-        or spread and ROUNDS_AUTO_MID_MIN_CELLS <= field.size < ROUNDS_FIRST_MIN_CELLS)
+        or ROUNDS_AUTO_MID_MIN_CELLS <= field.size < ROUNDS_FIRST_MIN_CELLS and (
+            spread or _spread_rounds_pay(field, costs, score(best), ROUNDS_AUTO_MID_RATIO)))
     # запас на доделку - по этому полю, если решение не идёт внутри способа решения большего поля (solve_middle)
     outer = reserve
     reserve = max(reserve, RESERVE_BASE + RESERVE_FACTOR * spent)

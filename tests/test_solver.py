@@ -936,6 +936,26 @@ class TestBigVariants(unittest.TestCase):
         finally:
             sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
 
+    def test_auto_mid_costs(self):
+        """С пределом времени вариант ROUNDS_AUTO идёт и на поле 40 x 40 с ценами 2, где разнообразие лучей
+        не окупается (spread): по сумме расстояний фишек при ROUNDS_AUTO_MID_RATIO ходов на её единицу он обгонит
+        жадную установку; с ценами 4 - нет, без предела времени - тоже нет"""
+        field = random_field(random.Random(3), 40, 40)
+        flags = []
+
+        def capture(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False):
+            flags.append((spread, auto))
+            return []
+
+        try:
+            with mock.patch.object(sv, '_solve_candidates', side_effect=capture):
+                for cost, limit in ((2, 1800), (4, 1800), (2, None)):
+                    sv.deadline = None if limit is None else time.monotonic() + limit
+                    sv.solve(field, np.array([cost] * 4))
+        finally:
+            sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
+        self.assertEqual(flags, [(False, True), (False, False), (False, False)])
+
     def test_auto_variant(self):
         """Вариант ROUNDS_AUTO идёт с шириной и сроком первого поиска и лучом остальных поисков из _auto_first
         (по лучу и spread из плана), а если там None, не идёт: все решения None"""
