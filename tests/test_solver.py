@@ -801,9 +801,11 @@ class TestBigVariants(unittest.TestCase):
     def test_first_runs(self):
         """Ширина первого поиска - по размеру области (ROUNDS_FIRST_RUNS): на 58 x 58 луч первого поиска в 5 и 6 раз
         шире обычного, на 70 x 70 - в 7 и 8 раз, spread - ROUNDS_FIRST_ZONES на единицу ширины; одинаковые варианты
-        не повторяются (на 50 x 50 оба - в 4 раза), луч не уже обычного"""
+        не повторяются (на 50 x 50 оба - в 4 раза), луч не уже обычного; first * клеток не больше ROUNDS_FIRST_WORK
+        (на 82 x 82 - в 10 и 11 раз, на 85 x 85 вместо 10 и 12 - только в 10)"""
         zones = sv.ROUNDS_FIRST_ZONES
-        for cells, firsts in ((58 * 58, (5, 6)), (70 * 70, (7, 8)), (50 * 50, (4,)), (10, (1,))):
+        for cells, firsts in ((58 * 58, (5, 6)), (70 * 70, (7, 8)), (50 * 50, (4,)), (10, (1,)), (82 * 82, (10, 11)),
+                              (85 * 85, (10,))):
             with self.subTest(cells=cells):
                 self.assertEqual(sv._first_runs(cells), [(1, zones * f, f) for f in firsts])
 
