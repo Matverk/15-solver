@@ -36,10 +36,11 @@ SIZE, LEVEL, BEST_H, BEST_G, BEST_LEVEL, BEST_I, CUR, DONE, STEPS, TAKEN, NCOPY,
 INFO = 12
 # числа prm: строк, столбцов, цены вверх, вниз, влево, вправо, самый дешёвый ход, even, сдвиг до места в таблице
 # бывших расположений, сдвиг до места в памяти линий, есть pull, свободная клетка, наибольшая доля зоны (cap),
-# смещения соседних клеток (4), цены ходов свободной клетки по направлениям (4), клеток
+# смещения соседних клеток (4), цены ходов свободной клетки по направлениям (4), клеток, расстояние фишки в оценке
+# не больше (0 - без этого, solver.beam(..., reach))
 (P_ROWS, P_COLS, P_CU, P_CD, P_CL, P_CR, P_UNIT, P_EVEN, P_SHIFT, P_MEMO_SHIFT, P_PULL, P_BLANK, P_CAP, P_OFFS,
- P_STEP, P_N) = 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 17, 21
-PRM = 22
+ P_STEP, P_N, P_REACH) = 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 17, 21, 22
+PRM = 23
 # строки geo: место фишки (строка, столбец; у свободной клетки -1), клетка (строка, столбец), зона клетки
 G_HOME_R, G_HOME_C, G_CELL_R, G_CELL_C, G_ZONE = range(5)
 # строки CI (кандидаты, int64): свободная клетка, куда она идёт, фишка, оценка, стоимость, порядок отбора, сколько
@@ -126,11 +127,14 @@ def _rint(v):
 
 
 @cuda.jit(device=True, inline=True)
-def _dist(k, q, geo, cu, cd, cl, cr, far, fu, unit):
+def _dist(k, q, geo, cu, cd, cl, cr, far, fu, unit, reach):
     dr = geo[G_HOME_R, k] - geo[G_CELL_R, q]
     dc = geo[G_HOME_C, k] - geo[G_CELL_C, q]
     d = (dr * cd if dr > 0 else -dr * cu) + (dc * cr if dc > 0 else -dc * cl)
-    if far != 0.0:
+    if reach > 0:
+        if d > reach:
+            d = reach
+    elif far != 0.0:
         x = d / unit
         d += _rint(fu * (x * x))
     return d
@@ -222,8 +226,9 @@ def k_expand(S, LR, LC, RK, CK, SI, SC, tables, memo, info, valid, geo, zob_blan
     CU[U_C, t] = nc
     g = SI[S_G, p] + prm[P_STEP + d]
     CI[C_G, t] = g
-    dJ = _dist(k, j, geo, cu, cd, cl, cr, far, fu, unit)
-    dZ = _dist(k, z, geo, cu, cd, cl, cr, far, fu, unit)
+    reach = prm[P_REACH]
+    dJ = _dist(k, j, geo, cu, cd, cl, cr, far, fu, unit, reach)
+    dZ = _dist(k, z, geo, cu, cd, cl, cr, far, fu, unit, reach)
     h = SI[S_H, p] - dJ + dZ
     hr, hc = geo[G_HOME_R, k], geo[G_HOME_C, k]
     zr, zc = geo[G_CELL_R, z], geo[G_CELL_C, z]
@@ -578,7 +583,7 @@ class Beam:
 
     def __init__(self, start, LR0, LC0, RK0, CK0, z0, h0, c0, sums0, width, offs, valid, step, home_r, home_c,
                  cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even, stall, generation, best,
-                 table_bits, batch_max):
+                 table_bits, batch_max, reach=0):
         _blocking_sync()
         n, rows, cols = len(start), len(LR0), len(LC0)
         self.width, self.n, self.cap, self.stall, self.generation = width, n, cap, stall, generation
@@ -617,6 +622,7 @@ class Beam:
         prm[[P_ROWS, P_COLS, P_CU, P_CD, P_CL, P_CR, P_UNIT, P_EVEN, P_SHIFT, P_MEMO_SHIFT, P_PULL, P_BLANK, P_CAP]] = (
             rows, cols, cu, cd, cl, cr, unit, 1 if even else 0, 64 - table_bits, 64 - MEMO_BITS, self.pull, n - 1, cap)
         prm[P_N] = n
+        prm[P_REACH] = reach
         prm[P_OFFS:P_OFFS + 4] = offs
         prm[P_STEP:P_STEP + 4] = step
         self.prm = a(prm)
