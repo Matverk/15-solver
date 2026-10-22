@@ -3004,7 +3004,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
             adapt = (when, begin, low, max(1, int(ROUNDS_AUTO_MOVES * md)), spread)
         else:
             width = begin
-    gpu = gpu and width >= GPU_BEAM_MIN_WIDTH and adapt is None and levels is None
+    gpu = gpu and width >= GPU_BEAM_MIN_WIDTH and levels is None
     # расположения уровня - в строках row таблицы S на ширину луча: первый выбранный потомок расположения
     # берёт его строку, остальные - копии в свободных строках (копировать весь уровень дорого на больших полях)
     # (в fastbeam - всегда по два байта на номер: один вид таблицы - одна компиляция)
@@ -3067,7 +3067,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     if gpu:     # те же ходы на видеокарте
         best = _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, (SX, SY, M) if pull else None,
                            offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of if spread else None,
-                           cap if spread else 0, (c_up, c_down, c_left, c_right), far, unit, pull, even, width)
+                           cap if spread else 0, (c_up, c_down, c_left, c_right), far, unit, pull, even, width, adapt)
     elif fast:  # те же ходы в машинном коде
         best = _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, (SX, SY, M) if pull else None,
                             offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of if spread else None,
@@ -3253,13 +3253,8 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
     ширина / spread), а срок прошёл - наименьшая.
     Возвращает лучшее (оценка, стоимость, номер хода, номер в уровне)"""
     width = len(S)
-    limit = width
-    if adapt:
-        until, limit, low, plan, spread = adapt
-        mark, counted = None, 0     # с прошлого пересчёта ширины: когда, сколько расположений
-        # замеры секунд на расположение (_adapt_speed), а до них - скорость, при которой начальная ширина
-        # как раз успевает к сроку
-        speeds = [max(until - time.monotonic(), 0.0) / (plan * limit)]
+    adapt = _WidthAdapt(adapt, width) if adapt else None
+    limit = adapt.limit if adapt else width
 
     def full(a, dtype=np.int64):
         b = np.zeros(width, dtype)
@@ -3290,8 +3285,8 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
     while not _late() and (levels is None or len(parents) < levels):
         if levels is not None:
             batch = min(batch, levels - len(parents))
-        if adapt and spread:
-            cap = max(1, limit // spread)
+        if adapt:
+            cap = adapt.cap(cap)
         par, plen = np.empty((batch, width), np.uint32), np.zeros(batch, np.int64)
         t = time.perf_counter()
         fastbeam.levels(
@@ -3305,19 +3300,7 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
         if info[fastbeam.DONE]:
             break
         if adapt:
-            now = time.monotonic()
-            if now >= until:    # срок прошёл - наименьшая ширина
-                limit = low
-            elif mark is None or len(parents) < BEAM_ADAPT_SKIP:
-                mark = now      # первый вызов (numba могла компилировать или загружать шаги луча) и первые ходы
-            else:
-                counted += int(plen[:steps].sum())
-                if now - mark >= BEAM_ADAPT_SECONDS and counted:
-                    per = max(now - mark, 1e-9) / counted    # секунд на расположение
-                    speed = _adapt_speed(speeds, per)
-                    left = max(plan - len(parents), plan // 20, 1)
-                    limit = int(min(width, max(low, (until - now) / (left * speed))))
-                    mark, counted = now, 0
+            limit = adapt.step(len(parents), int(plen[:steps].sum()))
         if len(parents) >= commit_at:
             best = tuple(int(v) for v in info[fastbeam.BEST_H:fastbeam.BEST_I + 1])
             lag = len(parents) - _commit_parents(parents, common, best, int(info[fastbeam.SIZE]))
@@ -3331,9 +3314,10 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
 
 
 def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, sums, offs, valid, step, home_r, home_c,
-                cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even, width):
+                cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even, width, adapt=None):
     """Ходы beam на видеокарте (gpubeam.Beam) пачками, как _fast_levels: между пачками - проверка предела времени
-    (_late), пачка растёт, пока идёт меньше 20 мс. Возвращает лучшее (оценка, стоимость, номер хода, номер в уровне)"""
+    (_late), пачка растёт, пока идёт меньше 20 мс; память - на ширину width, а если adapt (beam(..., until)) - ширина
+    меняется, как у _fast_levels (_WidthAdapt). Возвращает лучшее (оценка, стоимость, номер хода, номер в уровне)"""
     bits = 16
     while (1 << bits) * _CodeSet.LOAD < (BEAM_SEEN_GENERATION + 1) * width:
         bits += 1
@@ -3344,13 +3328,18 @@ def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, sums, 
     kind = np.uint16 if width <= 1 << 14 else np.uint32
     every = max(1, min(GPU_COMMIT_LEVELS, BEAM_COMMIT_STATES // width))     # ходов между записями родителей
     batch, commit_at = 1, every
+    adapt = _WidthAdapt(adapt, width) if adapt else None
     while not _late():
+        if adapt:
+            run.set_limit(adapt.limit, adapt.cap(cap))
         t = time.perf_counter()
         steps, done, par, plen = run.run(batch)
         t = time.perf_counter() - t
         parents.extend(par[i, :plen[i]].astype(kind) for i in range(steps))
         if done:
             break
+        if adapt:
+            adapt.step(len(parents), int(plen[:steps].sum()))
         if len(parents) >= commit_at:
             lag = len(parents) - _commit_parents(parents, common, run.best(), int(plen[-1]))
             commit_at = len(parents) + max(every, lag)
@@ -3359,6 +3348,42 @@ def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, sums, 
         elif t > 0.1:
             batch = max(1, batch // 2)
     return run.best()
+
+
+class _WidthAdapt:
+    """Ширина луча к сроку (beam(..., until); _fast_levels, _gpu_levels): adapt - (срок по time.monotonic(),
+    начальная ширина, наименьшая, ходов по плану, spread), width - наибольшая. Через каждые BEAM_ADAPT_SECONDS
+    секунд ширина (limit) - столько, чтобы оставшиеся по плану ходы при замеренных секундах на расположение
+    (_adapt_speed) кончились к сроку, а срок прошёл - наименьшая; в зоне - не больше ширина / spread расположений"""
+
+    def __init__(self, adapt, width):
+        self.until, self.limit, self.low, self.plan, self.spread = adapt
+        self.width = width
+        self.mark, self.counted = None, 0   # с прошлого пересчёта ширины: когда, сколько расположений
+        # замеры секунд на расположение (_adapt_speed), а до них - скорость, при которой начальная ширина
+        # как раз успевает к сроку
+        self.speeds = [max(self.until - time.monotonic(), 0.0) / (self.plan * self.limit)]
+
+    def cap(self, cap):
+        """Наибольшее число расположений в зоне при нынешней ширине (cap - без spread)"""
+        return max(1, self.limit // self.spread) if self.spread else cap
+
+    def step(self, done, states):
+        """После пачки ходов (всего done ходов, в пачке - states расположений): ширина для следующей"""
+        now = time.monotonic()
+        if now >= self.until:   # срок прошёл - наименьшая ширина
+            self.limit = self.low
+        elif self.mark is None or done < BEAM_ADAPT_SKIP:
+            self.mark = now     # первый вызов (numba могла компилировать или загружать шаги луча) и первые ходы
+        else:
+            self.counted += states
+            if now - self.mark >= BEAM_ADAPT_SECONDS and self.counted:
+                per = max(now - self.mark, 1e-9) / self.counted    # секунд на расположение
+                speed = _adapt_speed(self.speeds, per)
+                left = max(self.plan - done, self.plan // 20, 1)
+                self.limit = int(min(self.width, max(self.low, (self.until - now) / (left * speed))))
+                self.mark, self.counted = now, 0
+        return self.limit
 
 
 def _adapt_speed(speeds, per):

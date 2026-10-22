@@ -560,6 +560,35 @@ class TestBeam(unittest.TestCase):
                 self.assertGreater(len(runs[0]), 0)
                 self.assertEqual(runs[1], runs[0])
 
+    @unittest.skipUnless(sv.gpubeam is not None and sv.gpubeam.available(), 'нет видеокарты (numba-cuda, cupy)')
+    def test_gpu_beam_adapt(self):
+        """Луч с шириной к сроку (beam(..., until)) на видеокарте делает те же ходы, что в машинном коде, когда ширина
+        меняется одинаково (здесь - по числу ходов, после каждого хода): уже и шире начальной, с разнообразием
+        (в зоне - ширина / spread) и без него"""
+        rng = random.Random(11)
+        schedule = [24, 9, 17, 3, 32, 12]
+
+        def step(self, done, states):
+            self.limit = min(self.width, schedule[done // 5 % len(schedule)])
+            return self.limit
+
+        cases = [((6, 6), [1, 1, 1, 1], dict(max_width=32)),
+                 ((8, 8), [2, 1, 1, 3], dict(spread=4, far=0.1, pull=0.5, even=True, max_width=32))]
+        for (rows, cols), costs, kw in cases:
+            field = random_field(rng, rows, cols)
+            costs = np.array(costs)
+            with self.subTest(shape=field.shape, **kw):
+                runs = []
+                for gpu in (False, True):
+                    board = sv.Board(field, costs)
+                    with mock.patch.object(sv, 'GPU_BEAM', gpu), mock.patch.object(sv, 'GPU_BEAM_MIN_WIDTH', 0), \
+                            mock.patch.object(sv, 'FAST_BEAM_BATCH', 1), mock.patch.object(sv, 'GPU_BEAM_BATCH', 1), \
+                            mock.patch.object(sv._WidthAdapt, 'step', step):
+                        sv.beam(board, gpu=gpu, states=10**9, until=(time.monotonic() + 10**6, 20, 2), **kw)
+                    runs.append(board.moves)
+                self.assertGreater(len(runs[0]), 0)
+                self.assertEqual(runs[1], runs[0])
+
     def test_beam_commit(self):
         """Общее начало путей beam, записанное ходами (_commit_parents, здесь - после каждой пачки ходов: по
         BEAM_COMMIT_LEVELS или по BEAM_COMMIT_STATES), не меняет ходов: на numpy и в машинном коде, с разнообразием

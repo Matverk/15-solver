@@ -30,9 +30,10 @@ _X1, _X2, _S33 = np.uint64(0xFF51AFD7ED558CCD), np.uint64(0xC4CEB9FE1A85EC53), n
 _LOW8 = np.uint64(0xFF)
 _HIGH56 = np.uint64(0xFFFFFFFFFFFFFF00)
 # поля info: размер уровня, сделано ходов, лучшие (оценка, стоимость, номер хода, номер в уровне), нынешнее поколение
-# множества бывших расположений, поиск кончился, ходов за вызов run, взято на уровне, взятых с копией строки
-SIZE, LEVEL, BEST_H, BEST_G, BEST_LEVEL, BEST_I, CUR, DONE, STEPS, TAKEN, NCOPY = range(11)
-INFO = 11
+# множества бывших расположений, поиск кончился, ходов за вызов run, взято на уровне, взятых с копией строки,
+# ширина луча сейчас (не больше той, на которую отведена память; Beam.set_limit)
+SIZE, LEVEL, BEST_H, BEST_G, BEST_LEVEL, BEST_I, CUR, DONE, STEPS, TAKEN, NCOPY, LIMIT = range(12)
+INFO = 12
 # числа prm: строк, столбцов, цены вверх, вниз, влево, вправо, самый дешёвый ход, even, сдвиг до места в таблице
 # бывших расположений, сдвиг до места в памяти линий, есть pull, свободная клетка, наибольшая доля зоны (cap),
 # смещения соседних клеток (4), цены ходов свободной клетки по направлениям (4), клеток
@@ -188,10 +189,10 @@ def k_begin(info, stall, generation):
 
 
 @cuda.jit(cache=not SIM)
-def k_expand(S, LR, LC, RK, CK, SI, SC, tables, memo, info, valid, geo, zob_blank, prm, fprm, CI, CU, CB):
-    """Кандидат t: расположение t // 4, ход свободной клетки t % 4"""
+def k_expand(S, LR, LC, RK, CK, SI, SC, tables, memo, info, valid, geo, zob_blank, prm, fprm, CI, CU, CB, n):
+    """Кандидат t (из первых n): расположение t // 4, ход свободной клетки t % 4"""
     t = cuda.grid(1)
-    if t >= CI.shape[1]:
+    if t >= n:
         return
     CI[C_R, t] = BIG
     CI[C_G, t] = BIG
@@ -279,43 +280,43 @@ def k_expand(S, LR, LC, RK, CK, SI, SC, tables, memo, info, valid, geo, zob_blan
 
 
 @cuda.jit(cache=not SIM)
-def k_copy_key(src, dst):
+def k_copy_key(src, dst, n):
     i = cuda.grid(1)
-    if i < dst.shape[0]:
+    if i < n:
         dst[i] = src[i]
 
 
 @cuda.jit(cache=not SIM)
-def k_gather(src, order, dst):
-    """Ключи сортировки в порядке order"""
+def k_gather(src, order, dst, n):
+    """Ключи сортировки в порядке order (первые n)"""
     i = cuda.grid(1)
-    if i < dst.shape[0]:
+    if i < n:
         dst[i] = src[order[i]]
 
 
 @cuda.jit(cache=not SIM)
-def k_compose(order, idx, out):
-    """Порядок order, переставленный сортировкой (idx)"""
+def k_compose(order, idx, out, n):
+    """Порядок order, переставленный сортировкой (idx; первые n)"""
     i = cuda.grid(1)
-    if i < out.shape[0]:
+    if i < n:
         out[i] = order[idx[i]]
 
 
 @cuda.jit(cache=not SIM)
-def k_group_first(order, CU, CB):
+def k_group_first(order, CU, CB, n):
     """order - по (хеш, стоимость, номер): первый из одинаковых хешей - лучший из одинаковых расположений"""
     i = cuda.grid(1)
-    if i < order.shape[0]:
+    if i < n:
         c = order[i]
         CB[B_KEEP, c] = 1 if i == 0 or CU[U_C, c] != CU[U_C, order[i - 1]] else 0
 
 
 @cuda.jit(cache=not SIM)
-def k_ok(order, CI, CB, geo):
+def k_ok(order, CI, CB, geo, n):
     """CI[C_OK, i] - i-й по порядку отбора кандидат годится: ход есть, расположение не бывшее и первое
     из одинаковых; CI[C_ZK, i] - зона годного кандидата (свободной клетки после хода)"""
     i = cuda.grid(1)
-    if i < order.shape[0]:
+    if i < n:
         c = order[i]
         ok = CB[B_FLAG, c] == 1 and CB[B_KEEP, c] != 0
         CI[C_OK, i] = 1 if ok else 0
@@ -323,20 +324,20 @@ def k_ok(order, CI, CB, geo):
 
 
 @cuda.jit(cache=not SIM)
-def k_zone_start(by_zone, CI, zstart):
+def k_zone_start(by_zone, CI, zstart, n):
     """by_zone - по зонам годных кандидатов (в зоне - по порядку отбора): начало каждой зоны"""
     j = cuda.grid(1)
-    if j < by_zone.shape[0]:
+    if j < n:
         z = CI[C_ZK, by_zone[j]]
         if z != BIG and (j == 0 or CI[C_ZK, by_zone[j - 1]] != z):
             zstart[z] = j
 
 
 @cuda.jit(cache=not SIM)
-def k_zone_cap(by_zone, CI, zstart, cap):
+def k_zone_cap(by_zone, CI, zstart, cap, n):
     """В каждой зоне - первые cap годных по порядку отбора"""
     j = cuda.grid(1)
-    if j < by_zone.shape[0]:
+    if j < n:
         i = by_zone[j]
         z = CI[C_ZK, i]
         if z != BIG and j - zstart[z] >= cap:
@@ -344,17 +345,16 @@ def k_zone_cap(by_zone, CI, zstart, cap):
 
 
 @cuda.jit(cache=not SIM)
-def k_select(order, CI, WI, info):
-    """Первые width годных по порядку - в WI[W_SEL]; сколько взято - info[TAKEN]; ничего - поиск кончился.
-    Заодно - чистые W_FIRST, W_USED для k_settle и k_used"""
+def k_select(order, CI, WI, info, n):
+    """Первые info[LIMIT] годных по порядку (из n кандидатов) - в WI[W_SEL]; сколько взято - info[TAKEN]; ничего -
+    поиск кончился. Заодно - чистые W_FIRST, W_USED для k_settle и k_used (потоков - не меньше строк WI)"""
     i = cuda.grid(1)
-    n = CI.shape[1]
-    width = WI.shape[1]
-    if i >= n:
-        return
-    if i < width:
+    width = info[LIMIT]
+    if i < WI.shape[1]:
         WI[W_FIRST, i] = BIG
         WI[W_USED, i] = 0
+    if i >= n:
+        return
     cum = CI[C_CUM, i]
     if CI[C_OK, i] != 0 and cum <= width:
         WI[W_SEL, cum - 1] = order[i]
@@ -608,6 +608,9 @@ class Beam:
         self.memo = xp.zeros(1 << MEMO_BITS, np.uint64)
         self.info = xp.zeros(INFO, np.int64)
         self.info[SIZE] = 1
+        self.info[LIMIT] = width
+        # ширина луча сейчас; до какой ширины бывает нынешний уровень (по ней - сколько кандидатов)
+        self.limit = self.span = width
         self.info[BEST_H], self.info[BEST_G], self.info[BEST_LEVEL], self.info[BEST_I] = best
         cu, cd, cl, cr = costs
         prm = np.zeros(PRM, np.int64)
@@ -636,6 +639,7 @@ class Beam:
         self.par = xp.zeros((batch_max, W), np.uint32)
         self.plen = xp.zeros(batch_max, np.int64)
         self.mark = None
+        self._view_cache = {}
         self.level_no = 0       # ходов запущено (как info[LEVEL], пока поиск не кончился)
         self.cur = 0
         self.d = {name: _dev(getattr(self, name)) for name in (
@@ -648,8 +652,27 @@ class Beam:
         self.dSI = [_dev(x) for x in self.SI]
         self.dSC = [_dev(x) for x in self.SC]
 
+    def set_limit(self, limit, cap):
+        """Ширина луча со следующего хода - limit (не больше той, на которую отведена память), в зоне - не больше cap
+        расположений: как fastbeam.levels(..., cap, ..., limit). Кандидатов (и сортировок) - по нынешней ширине,
+        поэтому узкий луч идёт быстрее"""
+        limit = max(1, min(int(limit), self.width))
+        if limit != self.limit:
+            self.span = max(self.span, limit)   # нынешний уровень - ещё по прежней ширине
+            self.limit = limit
+            self.info[LIMIT] = limit
+        self.cap = cap
+
+    def _views(self, L):
+        """Первые L кандидатов: строки C_OK и C_CUM для cumsum"""
+        v = self._view_cache.get(L)
+        if v is None:
+            v = self._view_cache[L] = (self.CI[C_OK, :L], self.CI[C_CUM, :L])
+        return v
+
     def _level(self, slot):
-        W, L, d = self.width, 4 * self.width, self.d
+        W, L, d = self.width, 4 * self.span, self.d
+        self.span = self.limit
         mark = self.mark     # замер по шагам (tools/gpuprofile.py), обычно None
         A, B = self.level_no % 2, 1 - self.level_no % 2
         SI, SI2, SC, SC2 = self.dSI[A], self.dSI[B], self.dSC[A], self.dSC[B]
@@ -662,39 +685,39 @@ class Beam:
             self.tables[self.cur].fill(0)
             if mark: mark('generation')
         k_expand[_grid(L), TPB](d['S'], d['LR'], d['LC'], d['RK'], d['CK'], SI, SC, d['tables'], d['memo'], info,
-                                d['valid'], d['geo'], d['zob_blank'], d['prm'], d['fprm'], CI, CU, CB)
+                                d['valid'], d['geo'], d['zob_blank'], d['prm'], d['fprm'], CI, CU, CB, L)
         if mark: mark('expand')
         # порядок отбора - по (оценка, стоимость, хеш, номер); до него - по (хеш, стоимость, номер): первые
         # из одинаковых хешей. Если стоимость у всех одна, по ней не сортируется
         rw = self.rows
         if self.same_g:
-            self._sort('C', None, 'O1')
+            self._sort('C', None, 'O1', L)
             if mark: mark('sort C')
-            k_group_first[_grid(L), TPB](rw['O1'][1], CU, CB)
+            k_group_first[_grid(L), TPB](rw['O1'][1], CU, CB, L)
             if mark: mark('group_first')
-            self._sort('R', 'O1', 'ORD')
+            self._sort('R', 'O1', 'ORD', L)
             if mark: mark('sort R')
         else:
-            self._sort('G', None, 'O1')
-            self._sort('C', 'O1', 'ORD')
+            self._sort('G', None, 'O1', L)
+            self._sort('C', 'O1', 'ORD', L)
             if mark: mark('sort G, C')
-            k_group_first[_grid(L), TPB](rw['ORD'][1], CU, CB)
+            k_group_first[_grid(L), TPB](rw['ORD'][1], CU, CB, L)
             if mark: mark('group_first')
-            self._sort('G', 'ORD', 'O1')
-            self._sort('R', 'O1', 'ORD')
+            self._sort('G', 'ORD', 'O1', L)
+            self._sort('R', 'O1', 'ORD', L)
             if mark: mark('sort G, R')
         order = rw['ORD'][1]
-        k_ok[_grid(L), TPB](order, CI, CB, d['geo'])
+        k_ok[_grid(L), TPB](order, CI, CB, d['geo'], L)
         if mark: mark('ok')
         if self.cap > 0:
-            self._sort('ZK', None, 'BYZ')
-            k_zone_start[_grid(L), TPB](rw['BYZ'][1], CI, d['zstart'])
-            k_zone_cap[_grid(L), TPB](rw['BYZ'][1], CI, d['zstart'], self.cap)
+            self._sort('ZK', None, 'BYZ', L)
+            k_zone_start[_grid(L), TPB](rw['BYZ'][1], CI, d['zstart'], L)
+            k_zone_cap[_grid(L), TPB](rw['BYZ'][1], CI, d['zstart'], self.cap, L)
             if mark: mark('zones')
-        ci = self.CI
-        xp.cumsum(ci[C_OK], out=ci[C_CUM])
+        ok, cum = self._views(L)
+        xp.cumsum(ok, out=cum)
         if mark: mark('cumsum ok')
-        k_select[_grid(L), TPB](order, CI, WI, info)
+        k_select[_grid(max(L, W)), TPB](order, CI, WI, info, L)
         if mark: mark('select')
         k_settle[_grid(W), TPB](WI, CU, d['tables'], info, self.shift)
         if mark: mark('settle')
@@ -714,24 +737,24 @@ class Beam:
         if mark: mark('best')
         self.level_no += 1
 
-    def _sort(self, key, order, out):
-        """out - устойчивый порядок по ключу key (строка из self.rows), продолжающий порядок order (None - номера)"""
-        L = 4 * self.width
+    def _sort(self, key, order, out, L):
+        """Первые L из out - устойчивый порядок первых L кандидатов по ключу key (строка из self.rows), продолжающий
+        порядок order (None - номера)"""
         k, dk = self.rows[key]
         o, do = self.rows[out]
         if SIM:
-            src = self.rows[order][0] if order is not None else None
-            idx = np.argsort(k if src is None else k[src], kind='stable')
-            o[:] = idx if src is None else src[idx]
+            src = self.rows[order][0][:L] if order is not None else None
+            idx = np.argsort(k[:L] if src is None else k[src], kind='stable')
+            o[:L] = idx if src is None else src[idx]
             return
         tmp, dtmp = (self.TKU, self.d['TKU']) if k.dtype == np.uint64 else (self.TKI, self.d['TKI'])
         if order is None:
-            k_copy_key[_grid(L), TPB](dk, dtmp)
+            k_copy_key[_grid(L), TPB](dk, dtmp, L)
             thrust.argsort(tmp.dtype, o.data.ptr, tmp.data.ptr, 0, [L])
         else:
-            k_gather[_grid(L), TPB](dk, self.rows[order][1], dtmp)
+            k_gather[_grid(L), TPB](dk, self.rows[order][1], dtmp, L)
             thrust.argsort(tmp.dtype, self.IDX.data.ptr, tmp.data.ptr, 0, [L])
-            k_compose[_grid(L), TPB](self.rows[order][1], self.d['IDX'], do)
+            k_compose[_grid(L), TPB](self.rows[order][1], self.d['IDX'], do, L)
 
     def run(self, batch):
         """До batch ходов (не больше batch_max). Возвращает (сделано ходов, поиск кончился, родители * 4 + ходы
