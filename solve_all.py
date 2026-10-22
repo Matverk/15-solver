@@ -30,8 +30,13 @@ OVERHEAD_SECONDS = 15
 # запуск, который идёт дольше своего срока в GRACE раз + GRACE_SECONDS, останавливается (без ответа; в первом круге
 # такой тест идёт ещё раз во втором). Общее решение (сборка, жадная установка) - нижняя граница времени ответа:
 # 100 x 100 отвечает за 25-27 с и при -t 5
+# Но сборка по линиям не обрывается пределом (оборванная почти ничего не даёт), и где дешёвая полная сборка окупается,
+# у ответа есть нижняя граница времени при любом -t: 100 x 100 с ценами 1 1 0 0 - 309 с на 4 ядрах облака (F 216 618),
+# на ПК около 80-100 с. Поэтому запуск останавливается не раньше GRACE_FLOOR секунд на 100 x 100 клеток (по числу
+# клеток), если на это хватает общего предела
 GRACE = 1.2
 GRACE_SECONDS = 60
+GRACE_FLOOR = 300
 KILLED_MARK = '(остановлен: идёт намного дольше своего предела)'
 INTERRUPTED_MARK = 'Предел времени: часть способов'     # main.py пишет это, если упёрся в предел
 F_LINE = re.compile(r'Значение целевой функции:\s*(-?\d+)')
@@ -85,8 +90,8 @@ def _kill(proc):
     proc.wait()
 
 
-def run(test, out, seconds, extra, log):
-    """Один запуск main.py с пределом seconds. Возвращает (секунд по часам, упёрся ли в предел, что вывел main.py)"""
+def run(test, out, seconds, extra, log, left=None):
+    """Один запуск main.py с пределом seconds (left - сколько осталось общего предела). Возвращает (секунд по часам, упёрся ли в предел, что вывел main.py)"""
     cmd = [sys.executable, os.path.join(HERE, 'main.py'), test, out, '-t', f'{seconds:.0f}'] + extra
     env = dict(os.environ, PYTHONIOENCODING='utf-8')
     kw = dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt' else dict(start_new_session=True)
@@ -95,7 +100,11 @@ def run(test, out, seconds, extra, log):
     start = time.monotonic()
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=HERE, **kw)
     try:
-        text, _ = proc.communicate(timeout=GRACE * seconds + GRACE_SECONDS)
+        grace = GRACE * seconds + GRACE_SECONDS
+        floor = GRACE_FLOOR * cells_of(test) / 10000
+        if left is not None:
+            floor = min(floor, left)
+        text, _ = proc.communicate(timeout=max(grace, floor))
     except subprocess.TimeoutExpired:
         _kill(proc)
         text = (KILLED_MARK + '\n').encode('utf-8')
@@ -171,7 +180,7 @@ def main(args):
             out = test + ud.DEFAULT_OUT_FNAME_SUFFIX
             share = min(QUICK_SECONDS, (quick_budget - (time.monotonic() - start)) / (len(tests) - i) - overhead)
             seconds = max(5.0, share)
-            spent, cut, text = run(test, out, seconds, extra, log)
+            spent, cut, text = run(test, out, seconds, extra, log, left())
             overhead = max(overhead, spent - seconds) if cut and KILLED_MARK not in text else overhead
             f = answer_f(out)
             first[test] = f
@@ -191,7 +200,7 @@ def main(args):
                 continue
             out = test + ud.DEFAULT_OUT_FNAME_SUFFIX
             part = test + '.part.txt'
-            spent, cut, text = run(test, part, seconds, extra, log)
+            spent, cut, text = run(test, part, seconds, extra, log, left())
             f = answer_f(part)
             if f is not None and (best.get(test) is None or f > best[test]):
                 os.replace(part, out)
