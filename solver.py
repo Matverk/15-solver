@@ -1645,7 +1645,7 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         if not first:
             start = field.size
             runs = _first_runs(start) + _wide_first_runs(start)
-        k, s, f = max(runs, key=lambda r: r[2])
+        k, s, f = max(runs, key=lambda r: r[2] if first else (r[1], r[2]))    # опыт: со всего поля - больше разнообразие
         plan.append(('Поиски по очереди с разнообразием лучей', 'rounds',
                      (k, start, ROUNDS_SWEEPS, True, s, f * GPU_FIRST_SCALE, True)))
     if not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
