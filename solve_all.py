@@ -7,15 +7,16 @@
 2. Тесты, где main.py сообщил, что упёрся в предел, решаются ещё раз: оставшееся время делится между ними
    по числу клеток, от больших полей к малым. Время, которое запуск не потратил, достаётся следующим. В ответе
    остаётся лучшая F из двух кругов.
-Тесты решаются по очереди, а не одновременно: каждому достаются все ядра и видеокарта. Файлы с ORDER (режим
+Перед первым кругом - пробный запуск на малом случайном поле: компиляция numba. Тесты решаются по очереди, а не одновременно: каждому достаются все ядра и видеокарта. Файлы с ORDER (режим
 проверки) и файлы с ошибками тоже проходят через main.py, их вывод - в журнале. Журнал всех запусков -
 solve_all.log в папке тестов, итог - таблица в конце"""
-import math
 import os
+import random
 import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import defines as ud
 
@@ -35,6 +36,11 @@ KILLED_MARK = '(остановлен: идёт намного дольше св�
 INTERRUPTED_MARK = 'Предел времени: часть способов'     # main.py пишет это, если упёрся в предел
 F_LINE = re.compile(r'Значение целевой функции:\s*(-?\d+)')
 HERE = os.path.dirname(os.path.abspath(__file__))
+# перед первым кругом - пробный запуск на случайном поле WARMUP_SIDE x WARMUP_SIDE с пределом WARMUP_SECONDS: numba
+# компилирует машинный код при первом запуске в новой папке (или после правки файлов) - 10-20 с, и иначе это время
+# ушло бы из предела первого теста, где идут лучевые поиски
+WARMUP_SIDE = 12
+WARMUP_SECONDS = 20
 
 
 def tests_in(folder):
@@ -100,6 +106,20 @@ def run(test, out, seconds, extra, log):
     return spent, INTERRUPTED_MARK in text or KILLED_MARK in text, text
 
 
+def warm_up(extra, log):
+    """Пробный запуск main.py на случайном поле (компиляция numba), секунд по часам"""
+    cells = [str(t) for t in range(1, WARMUP_SIDE ** 2)] + [ud.EMPTY_CELL_KW[-1]]
+    random.Random(WARMUP_SIDE).shuffle(cells)
+    rows = [' '.join(cells[r * WARMUP_SIDE:(r + 1) * WARMUP_SIDE]) for r in range(WARMUP_SIDE)]
+    with tempfile.TemporaryDirectory() as folder:
+        test = os.path.join(folder, 'warmup.txt')
+        with open(test, 'wt', encoding='utf-8') as f:
+            f.write(f'{ud.DATA_BLOCK_KW}\n{ud.SIZE_LINE_KW} {WARMUP_SIDE} {WARMUP_SIDE}\n' + '\n'.join(rows)
+                    + f'\n{ud.BLOCK_END}\n')
+        spent, _, _ = run(test, test + ud.DEFAULT_OUT_FNAME_SUFFIX, WARMUP_SECONDS, extra, log)
+    return spent
+
+
 def status(f, text):
     """Итог запуска для вывода: F ответа, а без ответа - что сообщил main.py"""
     if f is not None:
@@ -143,6 +163,8 @@ def main(args):
     again = []      # тесты, где первый круг упёрся в предел
     overhead = OVERHEAD_SECONDS
     with open(os.path.join(folder, 'solve_all.log'), 'at', encoding='utf-8') as log:
+        if WARMUP_SECONDS and total > 10 * WARMUP_SECONDS:
+            print(f'[{time.monotonic() - start:6.0f} с] пробный запуск (компиляция numba) за {warm_up(extra, log):.0f} с')
         # первый круг: от малых полей к большим, у каждого - доля ещё не потраченного первым кругом времени
         quick_budget = QUICK_SHARE * total
         for i, test in enumerate(tests):
