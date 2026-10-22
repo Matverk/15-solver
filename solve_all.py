@@ -41,11 +41,16 @@ KILLED_MARK = '(остановлен: идёт намного дольше св�
 INTERRUPTED_MARK = 'Предел времени: часть способов'     # main.py пишет это, если упёрся в предел
 F_LINE = re.compile(r'Значение целевой функции:\s*(-?\d+)')
 HERE = os.path.dirname(os.path.abspath(__file__))
-# перед первым кругом - пробный запуск на случайном поле WARMUP_SIDE x WARMUP_SIDE с пределом WARMUP_SECONDS: numba
-# компилирует машинный код при первом запуске в новой папке (или после правки файлов) - 10-20 с, и иначе это время
-# ушло бы из предела первого теста, где идут лучевые поиски
-WARMUP_SIDE = 12
-WARMUP_SECONDS = 20
+# перед первым кругом - пробный запуск на случайном поле WARMUP_SIDE x WARMUP_SIDE без предела времени: numba
+# компилирует машинный код при первом запуске в новой папке (или после правки файлов), и иначе компиляция ушла бы
+# в предел первых тестов: она идёт внутри общего решения, запас на доделку растёт с его временем, и способы
+# не начинаются (30 x 30 при -t 60 на свежей копии: F 56 125 вместо 59 431). 15 x 15 - единственный размер, где идут
+# и лучевые поиски по всему полю (до BEAM_MAX_CELLS), и поиски по очереди (от ROUNDS_MIN_CELLS), и луч шире 16 384
+# (оба вида таблиц), а без предела начинаются все способы. На ПК - около минуты. Пробного запуска нет, если машинный
+# код уже есть (файлы *.nbi в __pycache__ новее fastbeam.py и fastpolish.py) или общий предел меньше WARMUP_MIN_TOTAL
+WARMUP_SIDE = 15
+WARMUP_TIMEOUT = 600
+WARMUP_MIN_TOTAL = 600
 
 
 def tests_in(folder):
@@ -90,7 +95,7 @@ def _kill(proc):
     proc.wait()
 
 
-def run(test, out, seconds, extra, log, left=None):
+def run(test, out, seconds, extra, log, left=None, timeout=None):
     """Один запуск main.py с пределом seconds (left - сколько осталось общего предела). Возвращает (секунд по часам, упёрся ли в предел, что вывел main.py)"""
     cmd = [sys.executable, os.path.join(HERE, 'main.py'), test, out, '-t', f'{seconds:.0f}'] + extra
     env = dict(os.environ, PYTHONIOENCODING='utf-8')
@@ -104,7 +109,7 @@ def run(test, out, seconds, extra, log, left=None):
         floor = GRACE_FLOOR * cells_of(test) / 10000
         if left is not None:
             floor = min(floor, left)
-        text, _ = proc.communicate(timeout=max(grace, floor))
+        text, _ = proc.communicate(timeout=timeout or max(grace, floor))
     except subprocess.TimeoutExpired:
         _kill(proc)
         text = (KILLED_MARK + '\n').encode('utf-8')
@@ -115,8 +120,23 @@ def run(test, out, seconds, extra, log, left=None):
     return spent, INTERRUPTED_MARK in text or KILLED_MARK in text, text
 
 
+def compiled():
+    """Машинный код numba уже есть: в __pycache__ файлы *.nbi fastbeam и fastpolish новее самих модулей"""
+    cache = os.path.join(HERE, '__pycache__')
+    for module in ('fastbeam', 'fastpolish'):
+        try:
+            source = os.path.getmtime(os.path.join(HERE, module + '.py'))
+            if not any(n.startswith(module + '.') and n.endswith('.nbi')
+                       and os.path.getmtime(os.path.join(cache, n)) >= source for n in os.listdir(cache)):
+                return False
+        except OSError:
+            return False
+    return True
+
+
 def warm_up(extra, log):
-    """Пробный запуск main.py на случайном поле (компиляция numba), секунд по часам"""
+    """Пробный запуск main.py этой папки без предела времени на случайном поле (компиляция numba в её __pycache__),
+    секунд по часам"""
     cells = [str(t) for t in range(1, WARMUP_SIDE ** 2)] + [ud.EMPTY_CELL_KW[-1]]
     random.Random(WARMUP_SIDE).shuffle(cells)
     rows = [' '.join(cells[r * WARMUP_SIDE:(r + 1) * WARMUP_SIDE]) for r in range(WARMUP_SIDE)]
@@ -125,7 +145,7 @@ def warm_up(extra, log):
         with open(test, 'wt', encoding='utf-8') as f:
             f.write(f'{ud.DATA_BLOCK_KW}\n{ud.SIZE_LINE_KW} {WARMUP_SIDE} {WARMUP_SIDE}\n' + '\n'.join(rows)
                     + f'\n{ud.BLOCK_END}\n')
-        spent, _, _ = run(test, test + ud.DEFAULT_OUT_FNAME_SUFFIX, WARMUP_SECONDS, extra, log)
+        spent, _, _ = run(test, test + ud.DEFAULT_OUT_FNAME_SUFFIX, 0, extra, log, timeout=WARMUP_TIMEOUT)
     return spent
 
 
@@ -172,7 +192,7 @@ def main(args):
     again = []      # тесты, где первый круг упёрся в предел
     overhead = OVERHEAD_SECONDS
     with open(os.path.join(folder, 'solve_all.log'), 'at', encoding='utf-8') as log:
-        if WARMUP_SECONDS and total > 10 * WARMUP_SECONDS:
+        if total >= WARMUP_MIN_TOTAL and not compiled():
             print(f'[{time.monotonic() - start:6.0f} с] пробный запуск (компиляция numba) за {warm_up(extra, log):.0f} с')
         # первый круг: от малых полей к большим, у каждого - доля ещё не потраченного первым кругом времени
         quick_budget = QUICK_SHARE * total
