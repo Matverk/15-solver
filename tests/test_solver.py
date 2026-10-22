@@ -1169,7 +1169,9 @@ class TestBigVariants(unittest.TestCase):
                     self.assertEqual(plans[1], plans[0])
                     continue
                 start = min(big.size, sv.ROUNDS_FIRST_MAX_CELLS) if first else big.size
-                k, s, f = max(sv._first_runs(start) + sv._wide_first_runs(start), key=lambda r: r[2])
+                # со всего поля - с самым большим разнообразием
+                k, s, f = max(sv._first_runs(start) + sv._wide_first_runs(start),
+                              key=lambda r: r[2] if first else (r[1], r[2]))
                 added = [p for p in plans[1] if p not in plans[0]]
                 self.assertEqual(added, [('rounds', (k, start, sv.ROUNDS_SWEEPS, True, s, f * sv.GPU_FIRST_SCALE,
                                                       True))])
