@@ -1,7 +1,7 @@
 """main.py с выводом F каждого способа решения (не только лучшего): какие способы что дали в пределе времени.
 Аргументы - те же, что у main.py, и ещё --trace ФАЙЛ: в файл - когда каждая задача в процессах началась и кончилась,
 пробные поиски варианта по скорости (_probe_state: секунд на расположение), что выбрал _auto_first и сколько шли
-первые поиски на видеокарте и по скорости.
+первые поиски на видеокарте и по скорости (и сколько времени процессора заняли).
     python tools/methods.py in88.txt out88.txt [--cpu] [-t 1800] [--trace trace88.txt]"""
 import os
 import runpy
@@ -40,9 +40,9 @@ def traced(gpu):
     def _task(until, share, begin, func, field, costs, *args):
         what = repr(args)[:120]
         trace(f'начало {what}')
-        t = time.monotonic()
+        t, cpu = time.monotonic(), time.process_time()
         result = task(until, share, begin, func, field, costs, *args)
-        trace(f'конец за {time.monotonic() - t:.0f} с {what}')
+        trace(f'конец за {time.monotonic() - t:.0f} с (процессора {time.process_time() - cpu:.0f} с) {what}')
         return result
 
     def _probe_state(*args, **kwargs):
@@ -60,11 +60,12 @@ def traced(gpu):
 
     def _beam(board, *args, **kwargs):
         first = kwargs.get('gpu') or kwargs.get('until') is not None    # первый поиск на видеокарте или по скорости
-        t = time.monotonic()
+        t, cpu = time.monotonic(), time.process_time()
         levels = beam(board, *args, **kwargs)
         if first:
             trace(f'первый поиск {"на видеокарте" if kwargs.get("gpu") else "по скорости"} {board.rows} x '
-                  f'{board.cols}: {levels} ходов за {time.monotonic() - t:.0f} с')
+                  f'{board.cols}: {levels} ходов за {time.monotonic() - t:.0f} с (процессора '
+                  f'{time.process_time() - cpu:.0f} с)')
         return levels
 
     sv._task, sv._probe_state, sv.beam = _task, _probe_state, _beam
