@@ -1,6 +1,8 @@
 """main.py с выводом F каждого способа решения (не только лучшего): какие способы что дали в пределе времени.
-Аргументы - те же, что у main.py.
-    python tools/methods.py in88.txt out88.txt [--cpu] [-t 1800]"""
+Аргументы - те же, что у main.py, и ещё --trace ФАЙЛ: в файл - когда каждая задача в процессах началась и кончилась,
+пробные поиски варианта по скорости (_probe_state: секунд на расположение), что выбрал _auto_first и сколько шли
+первые поиски на видеокарте и по скорости.
+    python tools/methods.py in88.txt out88.txt [--cpu] [-t 1800] [--trace trace88.txt]"""
 import os
 import runpy
 import sys
@@ -23,7 +25,69 @@ def report(field, costs, *args, **kwargs):
     return found
 
 
+def trace(text):
+    """Строка в файл METHODS_TRACE: секунды от начала (METHODS_T0, по time.time() - общие часы процессов), номер
+    процесса, текст"""
+    with open(os.environ['METHODS_TRACE'], 'a', encoding='utf-8') as f:
+        f.write(f'{time.time() - float(os.environ["METHODS_T0"]):8.1f} {os.getpid():6d} {text}\n')
+
+
+def traced(gpu):
+    """Начало процесса для способов решения (как solver._quiet) с записью задач и выбора варианта по скорости"""
+    sv._quiet(gpu)
+    task, probe, auto, beam = sv._task, sv._probe_state, getattr(sv, '_auto_first', None), sv.beam
+
+    def _task(until, share, begin, func, field, costs, *args):
+        what = repr(args)[:120]
+        trace(f'начало {what}')
+        t = time.monotonic()
+        result = task(until, share, begin, func, field, costs, *args)
+        trace(f'конец за {time.monotonic() - t:.0f} с {what}')
+        return result
+
+    def _probe_state(*args, **kwargs):
+        t = time.monotonic()
+        state = probe(*args, **kwargs)
+        trace(f'проба за {time.monotonic() - t:.1f} с: {state} с на расположение')
+        return state
+
+    def _auto_first(*args, **kwargs):
+        chosen = auto(*args, **kwargs)
+        if chosen is not None:
+            chosen = tuple(round(v - time.monotonic(), 1) if isinstance(v, float) else v for v in chosen)
+        trace(f'_auto_first (срок - секунд от сейчас): {chosen}')
+        return chosen
+
+    def _beam(board, *args, **kwargs):
+        first = kwargs.get('gpu') or kwargs.get('until') is not None    # первый поиск на видеокарте или по скорости
+        t = time.monotonic()
+        levels = beam(board, *args, **kwargs)
+        if first:
+            trace(f'первый поиск {"на видеокарте" if kwargs.get("gpu") else "по скорости"} {board.rows} x '
+                  f'{board.cols}: {levels} ходов за {time.monotonic() - t:.0f} с')
+        return levels
+
+    sv._task, sv._probe_state, sv.beam = _task, _probe_state, _beam
+    if auto is not None:
+        sv._auto_first = _auto_first
+
+
+def pool(n):
+    return sv.ProcessPoolExecutor(n, sv.multiprocessing.get_context('spawn'), initializer=traced,
+                                  initargs=(sv.GPU_BEAM,))
+
+
 if __name__ == '__main__':   # процессы способов решения (spawn) загружают этот файл не как __main__
     sv._solve_candidates = report
-    sys.argv = [os.path.join(root, 'main.py')] + sys.argv[1:]
+    args = sys.argv[1:]
+    if '--trace' in args:
+        k = args.index('--trace')
+        os.environ['METHODS_TRACE'], os.environ['METHODS_T0'] = os.path.abspath(args[k + 1]), str(time.time())
+        del args[k:k + 2]
+        # задачи процессам передаются по имени функции: initializer - из модуля methods, а не __main__ (его на время
+        # main.py подменяет runpy)
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import methods
+        sv._pool = methods.pool
+    sys.argv = [os.path.join(root, 'main.py')] + args
     runpy.run_path(sys.argv[0], run_name='__main__')
