@@ -73,10 +73,10 @@
    у остальных способов - до 35 806). Они идут, если полная сборка окупается или по сумме расстояний фишек
    видно, что окупится (до 85 x 85 - 86 x 86). С пределом времени на полях от 20 x 20 до 92 x 92 есть ещё вариант,
    где первый поиск шире, насколько успевает по замеренной скорости компьютера (ROUNDS_AUTO): ширина его луча
-   меняется на ходу, чтобы вариант кончился к сроку.
-    Если есть видеокарта (gpubeam.py, GPU_BEAM), вариант с широким первым поиском идёт ещё и с первым поиском
-    на видеокарте в GPU_FIRST_SCALE раз шире самого широкого из них (70 x 70: F 145 792 за 11 минут, на процессоре
-    в 4 раза уже - 138 498 за 27 минут).
+   меняется на ходу, чтобы вариант кончился к сроку; если он кончился рано (луч упёрся в предел ширины), он идёт
+   ещё раз с первым поиском шире. Если есть видеокарта (gpubeam.py, GPU_BEAM), вариант с широким первым поиском
+   идёт ещё и с первым поиском на видеокарте в GPU_FIRST_SCALE раз шире самого широкого из них (70 x 70: F 145 792
+   за 11 минут, на процессоре в 4 раза уже - 138 498 за 27 минут).
    Все эти способы решения друг от друга не зависят, и main.py решает их одновременно в отдельных процессах
    (workers), самые долгие и выгодные - первыми. С пределом времени (deadline, в main.py - константа
    defines.TIME_LIMIT или ключ -t) долгие поиски кончаются к сроку, остаток решения доделывается сборкой,
@@ -230,6 +230,9 @@ BEAM_SEEN_GENERATION = 128
 # Через каждые BEAM_COMMIT_LEVELS ходов (и не чаще, чем пути сходятся) общее начало путей записывается ходами,
 # а родители его уровней забываются (_commit_parents): ходы те же, а память - на несколько тысяч уровней
 BEAM_COMMIT_LEVELS = 4096
+# у луча шире BEAM_MAX_WIDTH (второй раз варианта ROUNDS_AUTO) - через каждые BEAM_COMMIT_STATES / ширина ходов:
+# родителей между записями - не больше, чем у самого широкого обычного луча
+BEAM_COMMIT_STATES = BEAM_COMMIT_LEVELS * BEAM_MAX_WIDTH
 # лучевой поиск на numpy (без numba): на поле до BEAM_TABLE_CELLS клеток расстояния фишек до мест и вклады в хеш
 # берутся из таблиц n x n, на большем - считаются (таблицы заняли бы на 60 x 60 по 100 МБ); fastbeam считает всегда
 BEAM_TABLE_CELLS = 1024
@@ -258,8 +261,8 @@ GPU_BEAM = False
 GPU_FIRST_SCALE = 16
 GPU_BEAM_MIN_WIDTH = 4096
 GPU_BEAM_BATCH = 64     # ходов за один вызов gpubeam.Beam.run (не больше): между вызовами проверяется предел времени
-# общее начало путей луча на видеокарте записывается ходами чаще (_commit_parents): луч шире, и родители за 4096 ходов
-# заняли бы до 0,7 ГБ
+# общее начало путей луча на видеокарте записывается ходами чаще (_commit_parents): не реже чем через столько ходов
+# (луч шире, и родители за 4096 ходов заняли бы до 0,7 ГБ), а у луча шире - через BEAM_COMMIT_STATES / ширина
 GPU_COMMIT_LEVELS = 1024
 # разнообразие луча (beam(..., spread)): в одной зоне BEAM_ZONE x BEAM_ZONE клеток свободная клетка - не больше
 # чем у ширины луча / spread расположений уровня
@@ -511,6 +514,25 @@ ROUNDS_AUTO_RATIO = 1.56
 ROUNDS_AUTO_MID_MIN_CELLS = 20 * 20
 ROUNDS_AUTO_MID_GAIN = 2.0
 ROUNDS_AUTO_MID_REST = (5.8e-3, 1.5e-2)
+# с ценами ходов выше 1 варианты ROUNDS_SPREAD_RUNS часто не идут: при ROUNDS_SPREAD_RATIO ходов на единицу суммы
+# расстояний фишек до мест они не обогнали бы жадную установку, и ответ давала она за секунды (40 x 40 с ценами 2 -
+# 6 726, 30 x 30 с ценами 3 - 3 512). Вариант ROUNDS_AUTO тратит 1,57-1,67 хода на эту единицу (e2e на 20 x 20 -
+# 50 x 50), поэтому он идёт и там, где обгонит ответ при ROUNDS_AUTO_MID_RATIO: на тех полях 27 158 и 6 634
+ROUNDS_AUTO_MID_RATIO = 1.6
+# Вариант ROUNDS_AUTO кончается раньше срока, если его первый поиск упирается в предел ширины (ROUNDS_AUTO_MOST,
+# луч - до BEAM_MAX_WIDTH): на ПК с 8 ядрами на 20 x 20 - 40 x 40 он кончался за 5-21 минуту до срока, здесь
+# (4 ядра) на 20 x 20 и 25 x 25 - за 18-23. Тогда он идёт ещё раз (_auto_first(..., more=True)), если по скорости
+# успевает первый поиск хотя бы в ROUNDS_AUTO_MORE_GAIN раз шире того предела: до ROUNDS_AUTO_MORE_MOST раз шире
+# обычного, луч - до ROUNDS_AUTO_MORE_WIDTH (память процесса - до 1 ГБ: родители луча записываются чаще,
+# BEAM_COMMIT_STATES). Луч остальных поисков во второй раз - как у варианта (в 6 раз шире), если с ним первый
+# поиск успевает хотя бы в ROUNDS_AUTO_MORE_GAIN раз шире, иначе обычный (на 25 x 25 так второй раз дал 45 551,
+# а с обычным лучом остальных и первым поиском шире - 45 413). Ответ - лучшее из решений обоих раз (у первого -
+# те же ходы, что и без второго). Здесь в e2e: 25 x 25 44 999 -> 45 551, 20 x 20 (второе поле) 30 988 -> 31 348,
+# 12 x 40 33 254 -> 33 660, 10 x 50 32 703 -> 32 975 (на первом 20 x 20, 15 x 45 и 30 x 30 с ценами 3 второй раз
+# дал меньше первого); на ПК 25 x 25 46 048 -> 46 722, 35 x 35 78 010 -> 78 268
+ROUNDS_AUTO_MORE_GAIN = 1.5
+ROUNDS_AUTO_MORE_MOST = 192
+ROUNDS_AUTO_MORE_WIDTH = 64000
 # способы решения (распутывание, лучевые поиски, варианты большого поля) друг от друга не зависят: если
 # workers > 1, на поле от PARALLEL_MIN_CELLS клеток они решаются одновременно в отдельных процессах
 # (не больше workers), ответ тот же, что по очереди. main.py ставит worker_count(): по числу физических ядер
@@ -1498,7 +1520,8 @@ def solve(field, costs, rounds=True):
     auto = rounds and deadline is not None and (
         ROUNDS_FIRST_MIN_CELLS <= field.size <= ROUNDS_AUTO_MAX_CELLS and (
             first or _spread_rounds_pay(field, costs, score(best), ROUNDS_AUTO_RATIO))
-        or spread and ROUNDS_AUTO_MID_MIN_CELLS <= field.size < ROUNDS_FIRST_MIN_CELLS)
+        or ROUNDS_AUTO_MID_MIN_CELLS <= field.size < ROUNDS_FIRST_MIN_CELLS and (
+            spread or _spread_rounds_pay(field, costs, score(best), ROUNDS_AUTO_MID_RATIO)))
     # запас на доделку - по этому полю, если решение не идёт внутри способа решения большего поля (solve_middle)
     outer = reserve
     reserve = max(reserve, RESERVE_BASE + RESERVE_FACTOR * spent)
@@ -1642,6 +1665,9 @@ def _method_name(title, kind, param, index=0):
             if k > 1:   # если с ним первый поиск не успевает стать самым широким - обычный (_auto_first)
                 parts[0] += ' или обычный'
             parts.append('первый поиск шире - по скорости компьютера')
+            if index > len(ROUNDS_WINDOWS):     # решения второго раза (_big_variant)
+                parts.append('второй раз, ещё шире')
+                index -= 1 + len(ROUNDS_WINDOWS)
         elif first:
             parts.append(f'первый поиск {times(first[0])}' + (' на видеокарте' if first[1:] == [True] else ''))
         if spread:
@@ -1705,18 +1731,22 @@ def _unit_width(field):
     return max(1, min(ROUNDS_MAX_WIDTH, BEAM_STATES_PER_CELL * field.size // (2*max(1, _manhattan(field)) + 10)))
 
 
-def _auto_first(field, costs, scale, spread):
+def _auto_first(field, costs, scale, spread, more=False):
     """Первый поиск варианта ROUNDS_AUTO на поле field (луч остальных поисков - в scale раз шире обычного,
-    разнообразие spread): (во сколько раз шире обычного луч в начале, срок первого поиска, во сколько раз шире
-    обычного луч остальных поисков) - срок такой, чтобы вариант по замеренной скорости кончился за долю
+    разнообразие spread): (во сколько раз шире обычного луч в начале, срок первого поиска, наибольшая ширина
+    первого поиска - во сколько раз шире обычного, во сколько раз шире обычного луч остальных поисков) - срок
+    такой, чтобы вариант по замеренной скорости кончился за долю
     ROUNDS_AUTO_SHARE времени до предела без запаса на доделку, first - при этой скорости успевает к сроку
     (до most = ROUNDS_AUTO_MOST, ширина луча - до BEAM_MAX_WIDTH); дальше ширина подстраивается на ходу
     (beam(..., until)). Секунд на ход после первого поиска - ROUNDS_AUTO_REST, а на поле меньше ROUNDS_FIRST_MIN_CELLS
     клеток - ROUNDS_AUTO_MID_REST: если с лучом остальных поисков в scale раз шире first меньше most, они идут
     с обычным лучом. None - нет предела времени или first меньше least = ROUNDS_AUTO_GAIN * first самого широкого
     из вариантов _first_runs и _wide_first_runs (на поле меньше ROUNDS_FIRST_MIN_CELLS клеток - ROUNDS_AUTO_MID_GAIN *
-    ширина луча самого широкого из ROUNDS_SPREAD_RUNS). Скорость - у пробных поисков лучом в least раз шире обычного
-    (_probe_state); если пробный поиск кончился раньше (время вышло, поле собрано), тоже None"""
+    ширина луча самого широкого из ROUNDS_SPREAD_RUNS). more - второй раз варианта: least - в ROUNDS_AUTO_MORE_GAIN
+    раз больше most первого раза, most - ROUNDS_AUTO_MORE_MOST (луч - до ROUNDS_AUTO_MORE_WIDTH), а луч остальных
+    поисков - в scale раз шире обычного, если с ним first не меньше least. Скорость - у пробных поисков лучом
+    в least раз шире обычного (_probe_state); если пробный поиск кончился раньше (время вышло, поле собрано),
+    тоже None"""
     if deadline is None:
         return None
     n = field.size
@@ -1729,6 +1759,9 @@ def _auto_first(field, costs, scale, spread):
     else:
         least = math.ceil(ROUNDS_AUTO_MID_GAIN * max(k for k, _ in ROUNDS_SPREAD_RUNS))
         rests = [(scale, ROUNDS_AUTO_MID_REST[1]), (1, ROUNDS_AUTO_MID_REST[0])]
+    if more:
+        least, most = math.ceil(ROUNDS_AUTO_MORE_GAIN * most), max(1, min(ROUNDS_AUTO_MORE_MOST,
+                                                                     ROUNDS_AUTO_MORE_WIDTH // unit))
     if least > most:
         return None
     state = _probe_state(field, costs, least, spread)     # секунд на расположение луча
@@ -1739,11 +1772,11 @@ def _auto_first(field, costs, scale, spread):
         budget = (ROUNDS_AUTO_SHARE * (deadline - time.monotonic() - reserve)
                   - rest * moves * state / ROUNDS_AUTO_STATE)     # секунд на первый поиск
         first = budget / (moves * unit * state)
-        if first >= most:
+        if first >= (least if more else most):
             break
     if first < least:
         return None
-    return min(most, int(first)), time.monotonic() + budget, scale
+    return min(most, int(first)), time.monotonic() + budget, most, scale
 
 
 def _probe_state(field, costs, k, spread):
@@ -1964,7 +1997,7 @@ def solve_middle(field, costs, stop_cells):
 
 
 def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, windows=(), center=False, spread=0,
-                 first=0, until=None, gpu=False):
+                 first=0, until=None, widest=None, gpu=False):
     """Края поля - сборкой по линиям, пока не собранная область не станет не больше start_cells клеток,
     дальше по очереди: лучевые поиски по области (ROUNDS_VARIANTS, как по отдельному полю), где они застряли -
     одна линия сборкой, и снова поиски в оставшейся области. Поиски на большой области застревают быстро:
@@ -1982,7 +2015,8 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
     spread - разнообразие лучей (beam) всех поисков, и в окнах: с ним поиски идут и на свежей большой области.
     first - во сколько раз шире обычного луч самого первого поиска (по свежей области, где начинаются поиски);
     0 - как у остальных (scale). until - срок первого поиска (time.monotonic()): тогда first - ширина в начале,
-    а дальше она меняется на ходу (beam(..., until)) от scale до ROUNDS_AUTO_MOST раз шире обычной.
+    а дальше она меняется на ходу (beam(..., until)) от scale до widest раз шире обычной (None - ROUNDS_AUTO_MOST,
+    луч - до BEAM_MAX_WIDTH).
     gpu - самый первый поиск на видеокарте (beam(..., gpu))"""
     most = field.size - (1 if ch.is_solvable(field) else 2)
     fails = 0   # области подряд, где возврат свободной клетки не окупился
@@ -2005,7 +2039,8 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
                 k, adapt = wide[0] or scale, None
                 if wide[0] and until is not None:
                     unit = _unit_width(sub)
-                    k, adapt = max(k, min(ROUNDS_AUTO_MOST, BEAM_MAX_WIDTH // unit)), (until, k * unit, scale * unit)
+                    top = widest or min(ROUNDS_AUTO_MOST, BEAM_MAX_WIDTH // unit)
+                    k, adapt = max(k, top), (until, k * unit, scale * unit)
                 on_gpu = gpu and wide[0] != 0
                 wide[0] = 0
                 beam(region, states=k * BEAM_STATES_PER_CELL * region.size, far=far, pull=pull, even=True,
@@ -2155,26 +2190,34 @@ def _big_variant(kind, field, costs, param):
     сколько раз возвращать свободную клетку, возвращать ли её к центру беспорядка, разнообразие лучей spread
     и, если есть, во сколько раз шире луч первого поиска; ROUNDS_AUTO - по скорости, _auto_first: ширина и срок
     первого поиска и луч остальных поисков, а если там None, вариант не идёт) (solve_rounds), и решения с окнами
-    на поздней стадии по одному на пару из ROUNDS_WINDOWS (None - не было или совпало бы с другим)"""
+    на поздней стадии по одному на пару из ROUNDS_WINDOWS (None - не было или совпало бы с другим). Вариант
+    ROUNDS_AUTO, если успевает, идёт ещё раз с первым поиском шире (_auto_first(..., more=True)): его решения -
+    дальше в списке, так же"""
     if kind == 'middle':
         found = [solve_middle(field, costs, param)]
     else:
         scale, start, sweeps, center, spread, *first = param
         gpu = first[1:] == [True]   # первый поиск на видеокарте
         first = first[:1]
-        if first == [ROUNDS_AUTO]:
-            auto = _auto_first(field, costs, scale, spread)
-            if auto is None:
+        if first != [ROUNDS_AUTO]:
+            try:
+                found = solve_rounds(field, costs, start, scale, sweeps, ROUNDS_WINDOWS, center, spread, *first,
+                                     **({'gpu': True} if gpu else {}))
+            except Exception as e:  # ошибка видеокарты (память, драйвер) - без этого варианта, остальные идут
+                if not gpu:
+                    raise
+                _report(f'Видеокарта: {type(e).__name__}: {e}', True)
                 return [None] * (1 + len(ROUNDS_WINDOWS))
-            *first, scale = auto
-        try:
-            found = solve_rounds(field, costs, start, scale, sweeps, ROUNDS_WINDOWS, center, spread, *first,
-                                 **({'gpu': True} if gpu else {}))
-        except Exception as e:  # ошибка видеокарты (память, драйвер) - без этого варианта, остальные идут
-            if not gpu:
-                raise
-            _report(f'Видеокарта: {type(e).__name__}: {e}', True)
-            return [None] * (1 + len(ROUNDS_WINDOWS))
+        else:
+            found = []
+            for more in (False, True):
+                auto = _auto_first(field, costs, scale, spread, more)
+                if auto is None:
+                    break
+                *first, k = auto
+                found += solve_rounds(field, costs, start, k, sweeps, ROUNDS_WINDOWS, center, spread, *first)
+            if not found:
+                return [None] * (1 + len(ROUNDS_WINDOWS))
     return [None if moves is None else polish(field, costs, moves) for moves in found]
 
 
@@ -2973,7 +3016,8 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         seen.add(C)
     parents = []    # по ходам: номер родителя в прошлом уровне * 4 + направление хода свободной клетки
     common = bytearray()    # направления первых ходов, общих для всех путей (их уровни в parents - None)
-    commit_at = BEAM_COMMIT_LEVELS
+    every = max(1, min(BEAM_COMMIT_LEVELS, BEAM_COMMIT_STATES // width))     # ходов между записями родителей
+    commit_at = every
     best = (h0, 0, 0, 0)    # (оценка, стоимость, номер хода, номер в уровне)
     if spread:
         zone_of = cell_r // BEAM_ZONE * ((cols + BEAM_ZONE - 1) // BEAM_ZONE) + cell_c // BEAM_ZONE
@@ -3138,7 +3182,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
             best = (int(H[i]), int(G[i]), len(parents), i)
         if len(parents) >= commit_at:
             lag = len(parents) - _commit_parents(parents, common, best, len(sel))
-            commit_at = len(parents) + max(BEAM_COMMIT_LEVELS, lag)
+            commit_at = len(parents) + max(every, lag)
     if seen:
         seen.release()
     path, depth, i = [], best[2], best[3]
@@ -3216,7 +3260,8 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
     fastbeam.sift(seen.tables, sieve)
     # номер родителя * 4 + ход: при ширине до 2^14 - два байта (на долгом поиске родители занимают сотни МБ)
     kind = np.uint16 if width <= 1 << 14 else np.uint32
-    batch, commit_at = 1, BEAM_COMMIT_LEVELS
+    every = max(1, min(BEAM_COMMIT_LEVELS, BEAM_COMMIT_STATES // width))     # ходов между записями родителей
+    batch, commit_at = 1, every
     while not _late() and (levels is None or len(parents) < levels):
         if levels is not None:
             batch = min(batch, levels - len(parents))
@@ -3249,7 +3294,7 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
         if len(parents) >= commit_at:
             best = tuple(int(v) for v in info[fastbeam.BEST_H:fastbeam.BEST_I + 1])
             lag = len(parents) - _commit_parents(parents, common, best, int(info[fastbeam.SIZE]))
-            commit_at = len(parents) + max(BEAM_COMMIT_LEVELS, lag)
+            commit_at = len(parents) + max(every, lag)
         if t < 0.005:
             batch = min(2 * batch, FAST_BEAM_BATCH, max(1, (1 << 22) // width))
         elif t > 0.02:
@@ -3270,7 +3315,8 @@ def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, sums, 
                        home_c, cell_r, cell_c, zob_blank, zone_of, cap, costs, float(far), int(unit), float(pull),
                        bool(even), BEAM_STALL, BEAM_SEEN_GENERATION, best, bits, GPU_BEAM_BATCH)
     kind = np.uint16 if width <= 1 << 14 else np.uint32
-    batch, commit_at = 1, GPU_COMMIT_LEVELS
+    every = max(1, min(GPU_COMMIT_LEVELS, BEAM_COMMIT_STATES // width))     # ходов между записями родителей
+    batch, commit_at = 1, every
     while not _late():
         t = time.perf_counter()
         steps, done, par, plen = run.run(batch)
@@ -3280,7 +3326,7 @@ def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, sums, 
             break
         if len(parents) >= commit_at:
             lag = len(parents) - _commit_parents(parents, common, run.best(), int(plen[-1]))
-            commit_at = len(parents) + max(GPU_COMMIT_LEVELS, lag)
+            commit_at = len(parents) + max(every, lag)
         if t < 0.02:
             batch = min(2 * batch, GPU_BEAM_BATCH)
         elif t > 0.1:
