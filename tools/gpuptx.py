@@ -48,15 +48,15 @@ for name in dir(gpubeam):
 sv.GPU_BEAM, sv.GPU_BEAM_MIN_WIDTH = True, 0
 
 
-def sort_stub(self, key, order, out):
+def sort_stub(self, key, order, out, n):
     """Сортировка без thrust: только ядра вокруг неё"""
     k, dk = self.rows[key]
     tmp = self.TKU if k.dtype == np.uint64 else self.TKI
     if order is None:
-        gpubeam.k_copy_key[1, 1](dk, tmp)
+        gpubeam.k_copy_key[1, 1](dk, tmp, n)
     else:
-        gpubeam.k_gather[1, 1](dk, self.rows[order][1], tmp)
-        gpubeam.k_compose[1, 1](self.rows[order][1], self.IDX, self.rows[out][1])
+        gpubeam.k_gather[1, 1](dk, self.rows[order][1], tmp, n)
+        gpubeam.k_compose[1, 1](self.rows[order][1], self.IDX, self.rows[out][1], n)
 
 
 gpubeam.Beam._sort = sort_stub
@@ -65,6 +65,7 @@ for spread in (0, 4):
                      np.array((1, 1, 1, 1)))
     sv.deadline = time.monotonic() + 1
     sv.reserve = 0
-    sv.beam(board, max_width=16, states=10**9, far=0.1, pull=1.0, even=True, spread=spread, gpu=True)
+    sv.beam(board, max_width=16, states=10**9, far=0.1, pull=1.0, even=True, spread=spread, gpu=True,
+            until=(time.monotonic() + 1, 8, 2) if spread else None)   # с разнообразием - и ширина к сроку
 missing = [n for n in dir(gpubeam) if n.startswith('k_') and n not in done]
 print('не вызваны:', missing)
