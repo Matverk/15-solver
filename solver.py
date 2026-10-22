@@ -193,6 +193,27 @@ GREEDY_BLOCK = 8    # сторона квадратов, по которым ж�
 GREEDY_ORDERS = 16
 GREEDY_NOISE = 0.1
 GREEDY_ORDERS_MAX_CELLS = 100 * 100
+# поле, где полная сборка не окупается (и от REACH_FULL_MIN_CELLS клеток, где она еле окупается), решается ещё и лучевым
+# поиском по близким фишкам (_reach_beam): расстояние фишки в оценке - не больше REACH_STEPS / средняя цена хода шагов
+# (beam(..., reach)), так что дальние фишки луч двигает свободно, а ставит на места близкие; в ответ - лучший префикс,
+# ещё одно решение - он же, остаток - жадной установкой. Без разнообразия (spread) луч застревает, при BEAM_STALL
+# он кончается, пока свободная клетка идёт по полю дальних фишек (там оценка не меняется), поэтому stall - REACH_STALL.
+# Облако (4 ядра, без видеокарты), цены 1 1 1 1, луч 1000, spread 64: 100 x 100 - F 57 503 за 6 минут
+# (жадная установка - 29 559), 95 x 95 - около 64 000 (29 724), 90 x 90 - около 64 000 (вариант по скорости
+# на процессоре - 49-58 тыс., на видеокарте - 76 788); D 36 лучше, чем 30 и 42; луч 3000 при D 30 - +2 560 к лучу 1000.
+# Ходов - около REACH_MOVES на единицу суммы расстояний фишек ближе reach (100 x 100, 95 x 95 и 90 x 90 - 2,87-2,90):
+# по ней ширина луча подстраивается к сроку (beam(..., until)) - от REACH_MIN_WIDTH до REACH_STATES / клеток, а луч
+# идёт до доли REACH_SHARE оставшегося времени; без предела времени ширина - REACH_WIDTH
+REACH_STEPS = (36, 30)
+REACH_MIN_CELLS = 20 * 20
+REACH_FULL_MIN_CELLS = 88 * 88
+REACH_SPREAD = 64
+REACH_STALL = 1000
+REACH_MOVES = 2.9
+REACH_WIDTH = 1000
+REACH_MIN_WIDTH = 200
+REACH_STATES = 160_000_000
+REACH_SHARE = 0.85
 # распутывание почти собранного поля (unwind): оно пробуется, если фишки смещены от мест в среднем не больше
 # чем на UNWIND_MAX_SHIFT клеток (у поля, перемешанного случайными ходами от собранного, - 1-2 клетки,
 # у случайного поля 10 x 10 - около 6,6) и не больше доли UNWIND_REL_SHIFT от среднего смещения
@@ -1660,6 +1681,8 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         k, s, f = max(runs, key=lambda r: r[2] if first else (r[1], r[2]))
         plan.append(('Поиски по очереди с разнообразием лучей', 'rounds',
                      (k, start, ROUNDS_SWEEPS, True, s, f * GPU_FIRST_SCALE, True)))
+    if field.size >= REACH_MIN_CELLS and (not full or field.size >= REACH_FULL_MIN_CELLS):
+        plan += [('Лучевой поиск по близким фишкам', 'reach', steps) for steps in REACH_STEPS[::-1]]
     if not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
     found = _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool)
@@ -1698,6 +1721,8 @@ def _method_name(title, kind, param, index=0):
         return f'{title} ({", ".join(parts)})'
     if kind == 'greedy':
         return f'{title} (порядок {param})'
+    if kind == 'reach':
+        return f'{title} (до {param} шагов{", остаток - жадной установкой" if index else ""})'
     return title
 
 
@@ -1914,12 +1939,38 @@ def _far_beams(field, costs, defect):
             for moves, rest, unfinished in chosen]
 
 
+def _reach_beam(field, costs, steps):
+    """Лучевой поиск по близким фишкам (REACH_*): расстояние фишки в оценке - не больше steps / средняя цена хода
+    шагов самой дешёвой цены. Два решения: лучший префикс его ходов и он же, остаток - жадной установкой"""
+    board = Board(field, costs)
+    reach = max(1, round(steps / max(1.0, float(np.mean(costs)))))
+    width = max(REACH_MIN_WIDTH, REACH_STATES // field.size)
+    until = None
+    if deadline is not None:
+        until = (time.monotonic() + REACH_SHARE * max(0.0, _time_left() - reserve), REACH_WIDTH, REACH_MIN_WIDTH)
+    else:
+        width = REACH_WIDTH
+    beam(board, states=10**15, max_width=width, even=True, spread=REACH_SPREAD, until=until, reach=reach,
+         stall=REACH_STALL)
+    prefix = best_prefix(field, costs, board.moves)
+    found = [prefix]
+    if not _late():
+        _report('Жадная установка фишек после поиска по близким фишкам', True)
+        rest = Board(field, costs)
+        rest.apply_moves(prefix)
+        for pay_travel in (True, False):
+            rest.place_cheap_tiles(pay_travel)
+        found.append(best_prefix(field, costs, rest.moves))
+    return found
+
+
 def _candidates(field, costs, kind, param):
     """Решения поля одним способом (список; None - решения нет), каждое доведено глубокой переоптимизацией
     и обрезано до лучшего префикса: 'begin' - начало методом, остаток - обычным решением (param - метод
     и параметры для _begin); 'finish' - param - уже найденное решение; 'far' - поиски «сначала дальние фишки»
     (param - клетка для фишки в углу или None, _far_beams); 'greedy' - жадная установка в другом порядке
-    (param - семя, _greedy_order); 'middle', 'rounds' - вариант большого поля (_big_variant)"""
+    (param - семя, _greedy_order); 'reach' - лучевой поиск по близким фишкам (param - шагов, _reach_beam);
+    'middle', 'rounds' - вариант большого поля (_big_variant)"""
     if kind == 'begin':
         found = [_begin(field, costs, *param)]
     elif kind == 'finish':
@@ -1928,6 +1979,8 @@ def _candidates(field, costs, kind, param):
         found = _far_beams(field, costs, param)
     elif kind == 'greedy':
         found = [_greedy_order(field, costs, param)]
+    elif kind == 'reach':
+        found = _reach_beam(field, costs, param)
     else:
         found = _big_variant(kind, field, costs, param)
     done = []
@@ -2882,7 +2935,7 @@ def _out_of_line(keys, tables):
 
 
 def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pull=0.0, even=False, spread=0,
-         levels=None, until=None, gpu=False):
+         levels=None, until=None, gpu=False, reach=0, stall=BEAM_STALL):
     """Лучевой поиск по всему полю: ход за ходом остаются «ширина» лучших расположений по оценке - сумме
     взвешенных расстояний фишек до мест плюс конфликты в линиях (фишки своей строки в обратном порядке: все,
     кроме самой длинной упорядоченной цепочки, выйдут из строки и вернутся - ход вверх и ход вниз; то же
@@ -2916,8 +2969,12 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     кончился к сроку: по замеренным секундам на расположение и оставшимся ходам (ROUNDS_AUTO_MOVES на единицу суммы
     расстояний фишек до мест) - на любом компьютере и при любой загрузке. Без numba ширина - начальная
     (math.inf - вся ширина по states и max_width).
-    gpu - на видеокарте (gpubeam), если она есть, GPU_BEAM, луч не уже GPU_BEAM_MIN_WIDTH и нет levels и until;
+    gpu - на видеокарте (gpubeam), если она есть, GPU_BEAM, луч не уже GPU_BEAM_MIN_WIDTH и нет levels и reach;
     ходы те же.
+    reach - расстояние фишки в оценке не больше reach шагов самой дешёвой цены (вместо far): фишки дальше в оценку
+    не входят, луч двигает их свободно и ставит на места близкие (поле, где полная сборка не окупается, REACH_*);
+    ширина луча и ходы по плану (until) - по сумме расстояний только таких фишек. stall - поиск кончается, если
+    лучшая оценка столько ходов подряд не улучшалась
     Все расположения уровня обрабатываются сразу, массивами numpy: в 5-6 раз быстрее, чем по одному.
     Возвращает, сколько ходов (уровней) прошёл поиск"""
     rows, cols, n = board.rows, board.cols, board.size
@@ -2947,7 +3004,9 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         """Взвешенное расстояние фишек номер K (не свободной клетки) из клеток Q до мест"""
         dr, dc = home_r[K] - cell_r[Q], home_c[K] - cell_c[Q]
         d = np.where(dr > 0, dr * c_down, -dr * c_up) + np.where(dc > 0, dc * c_right, -dc * c_left)
-        if far:
+        if reach:
+            d = np.minimum(d, reach * unit)
+        elif far:
             d += np.rint(far * unit * (d / unit) ** 2).astype(np.int64)
         return d
 
@@ -2994,17 +3053,18 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     d0 = np.zeros(n, np.int64)     # расстояния фишек до мест (у свободной клетки 0)
     d0[tiles] = dist(start[tiles], np.arange(n)[tiles])
     h0 = int(d0.sum()) + v_pen * int(LR.sum()) + h_pen * int(LC.sum())
-    md = int((np.abs(home_r[start] - cell_r) + np.abs(home_c[start] - cell_c))[tiles].sum())   # без цен
+    md = (np.abs(home_r[start] - cell_r) + np.abs(home_c[start] - cell_c))[tiles]     # без цен
+    md = int(md[md <= reach].sum() if reach else md.sum())
     width = max(1, min(max_width, states // (2*md + 10)))
     adapt = None    # подстройка ширины к сроку (until): (срок, начальная, наименьшая ширина, ходов по плану, spread)
     if until is not None:
         when, begin, low = until
         begin, low = max(1, min(width, begin)), max(1, min(width, low))
         if fast:
-            adapt = (when, begin, low, max(1, int(ROUNDS_AUTO_MOVES * md)), spread)
+            adapt = (when, begin, low, max(1, int((REACH_MOVES if reach else ROUNDS_AUTO_MOVES) * md)), spread)
         else:
             width = begin
-    gpu = gpu and width >= GPU_BEAM_MIN_WIDTH and levels is None
+    gpu = gpu and width >= GPU_BEAM_MIN_WIDTH and levels is None and not reach
     # расположения уровня - в строках row таблицы S на ширину луча: первый выбранный потомок расположения
     # берёт его строку, остальные - копии в свободных строках (копировать весь уровень дорого на больших полях)
     # (в fastbeam - всегда по два байта на номер: один вид таблицы - одна компиляция)
@@ -3072,8 +3132,8 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         best = _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, (SX, SY, M) if pull else None,
                             offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of if spread else None,
                             cap if spread else 0, (c_up, c_down, c_left, c_right), far, unit, pull, even, levels,
-                            adapt)
-    while (not fast and best[0] > 0 and len(parents) - best[2] <= BEAM_STALL and not _late()
+                            adapt, reach * unit, stall)
+    while (not fast and best[0] > 0 and len(parents) - best[2] <= stall and not _late()
            and (levels is None or len(parents) < levels)):
         seen.level(len(parents))
         J = Z[:, None] + offs[None, :]
@@ -3243,7 +3303,8 @@ def _commit_parents(parents, common, best, size):
 
 
 def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sums, offs, valid, step, home_r, home_c,
-                 cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even, levels=None, adapt=None):
+                 cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even, levels=None, adapt=None,
+                 reach=0, stall=BEAM_STALL):
     """Ходы beam в машинном коде (fastbeam.levels) пачками, между пачками - проверка предела времени (_late) и числа
     ходов levels (None - без него); пачка растёт, пока идёт меньше 5 мс. Родители и направления ходов добавляются
     в parents (общее начало путей - в common, _commit_parents), расположения - в множество seen (поколения
@@ -3293,7 +3354,7 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
             S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PFK, par, plen, seen.tables, sieve,
             memo_keys, memo_vals, info, offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of, rows,
             cols, cu, cd, cl, cr, float(far), float(far * unit), int(unit), float(pull * unit), bool(even), float(pull),
-            int(cap), BEAM_STALL, BEAM_SEEN_GENERATION, int(limit))
+            int(cap), int(stall), BEAM_SEEN_GENERATION, int(limit), int(reach))
         t = time.perf_counter() - t
         steps = int(info[fastbeam.STEPS])
         parents.extend(par[i, :plen[i]].astype(kind) for i in range(steps))

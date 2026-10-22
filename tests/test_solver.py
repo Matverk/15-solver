@@ -497,7 +497,9 @@ class TestBeam(unittest.TestCase):
                  (field_of(17, 17), [1, 1, 1, 1], 0, spread),
                  (field_of(4, 70), [1, 1, 1, 1], 0, {}),
                  (field_of(10, 10), [1, 1, 1, 1], 0, dict(generation=3)),
-                 (field_of(16, 16), [1, 1, 1, 1], 0, dict(spread, generation=3))]
+                 (field_of(16, 16), [1, 1, 1, 1], 0, dict(spread, generation=3)),
+                 (field_of(20, 20), [2, 1, 1, 1], 0, dict(reach=6, spread=16, even=True, stall=200, max_width=300)),
+                 (field_of(12, 12), [1, 3, 1, 2], 0, dict(reach=4, stall=100))]
         for field, costs, locked, kw in cases:
             costs = np.array(costs)
             shown = {k: v for k, v in kw.items() if k != 'defect'}
@@ -515,6 +517,20 @@ class TestBeam(unittest.TestCase):
                     runs.append(board.moves)
                 self.assertGreater(len(runs[0]), 0)
                 self.assertEqual(runs[1], runs[0])
+
+    def test_reach_beam(self):
+        """Лучевой поиск по близким фишкам (_reach_beam) на поле, где полная сборка не окупается: ходы корректны,
+        ставит больше фишек, чем жадная установка, и F больше"""
+        rng = random.Random(60)
+        cells = list(range(1, 60 * 60)) + [E]
+        rng.shuffle(cells)
+        field, costs = np.array(cells).reshape(60, 60), np.array([2, 2, 2, 2])
+        with mock.patch.object(sv, 'REACH_WIDTH', 300):
+            found = sv._reach_beam(field, costs, 36)
+        greedy = ch.check_order(field, costs, sv._greedy_order(field, costs, 1)).target
+        scores = [ch.check_order(field, costs, moves).target for moves in found]
+        self.assertEqual(len(found), 2)
+        self.assertGreater(max(scores), greedy)
 
     @unittest.skipUnless(sv.gpubeam is not None and sv.gpubeam.available(), 'нет видеокарты (numba-cuda, cupy)')
     def test_gpu_beam(self):
@@ -888,8 +904,11 @@ class TestBigVariants(unittest.TestCase):
         costs = np.array([1, 1, 1, 1])
         plans = []
 
+        reach = []      # варианты 'reach' - отдельно (test_reach_plan), в plans - без них
+
         def capture(field, costs, tasks, pool=None):
-            plans.append([args for _, _, args in tasks])
+            plans.append([args for _, _, args in tasks if args[0] != 'reach'])
+            reach.append([args for _, _, args in tasks if args[0] == 'reach'])
             return [[None] for _ in tasks]
 
         with mock.patch.object(sv, '_run', side_effect=capture):
@@ -927,6 +946,9 @@ class TestBigVariants(unittest.TestCase):
         self.assertEqual(plans[-3], [('rounds', p) for p in spread] + greedy)
         self.assertEqual(plans[-2], [('rounds', p) for p in spread + first] + greedy)
         self.assertEqual(plans[-1], [('rounds', p) for p in spread + first + auto] + greedy)
+        # лучевой поиск по близким фишкам - где полная сборка не окупается и поле от REACH_MIN_CELLS клеток
+        by_steps = [('reach', steps) for steps in sv.REACH_STEPS[::-1]]
+        self.assertEqual(reach, [[]] * 8 + [by_steps] * 6)
 
     def test_first_runs(self):
         """Ширина первого поиска - по размеру области (ROUNDS_FIRST_RUNS): на 58 x 58 луч первого поиска в 5 и 6 раз
@@ -1173,8 +1195,11 @@ class TestBigVariants(unittest.TestCase):
         field = random_field(rng, 50, 50)
         plans = []
 
+        reach = []      # варианты 'reach' - отдельно (test_reach_plan), в plans - без них
+
         def capture(field, costs, tasks, pool=None):
-            plans.append([args for _, _, args in tasks])
+            plans.append([args for _, _, args in tasks if args[0] != 'reach'])
+            reach.append([args for _, _, args in tasks if args[0] == 'reach'])
             return [[None] for _ in tasks]
 
         for ready in (False, True):
