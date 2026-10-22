@@ -32,6 +32,17 @@ def trace(text):
         f.write(f'{time.time() - float(os.environ["METHODS_T0"]):8.1f} {os.getpid():6d} {text}\n')
 
 
+def sync():
+    """Как процесс ждёт видеокарту (флаги контекста: 4 - засыпает, BLOCKING_SYNC; 0 - сам решает драйвер, обычно
+    опрос в цикле)"""
+    try:
+        from cuda.bindings import driver as cd
+        err, flags = cd.cuCtxGetFlags()
+        return f', флаги контекста видеокарты {int(flags) & 7}'
+    except Exception as e:
+        return f', флаги контекста видеокарты не узнать: {type(e).__name__}'
+
+
 def traced(gpu):
     """Начало процесса для способов решения (как solver._quiet) с записью задач и выбора варианта по скорости"""
     sv._quiet(gpu)
@@ -65,7 +76,7 @@ def traced(gpu):
         if first:
             trace(f'первый поиск {"на видеокарте" if kwargs.get("gpu") else "по скорости"} {board.rows} x '
                   f'{board.cols}: {levels} ходов за {time.monotonic() - t:.0f} с (процессора '
-                  f'{time.process_time() - cpu:.0f} с)')
+                  f'{time.process_time() - cpu:.0f} с){sync() if kwargs.get("gpu") else ""}')
         return levels
 
     sv._task, sv._probe_state, sv.beam = _task, _probe_state, _beam

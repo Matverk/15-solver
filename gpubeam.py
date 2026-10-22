@@ -65,6 +65,29 @@ if not SIM and xp is not None:
     from cupy.cuda import thrust
 
 
+def _blocking_sync():
+    """Ожидание видеокарты без занятого ядра процессора: поток засыпает до конца её работы
+    (CU_CTX_SCHED_BLOCKING_SYNC), а не опрашивает её в цикле. Без этого процесс поиска на видеокарте всё время держит
+    ядро (на ПК: 679 с процессора за 772 с поиска), и процессы на процессоре идут медленнее (88 x 88: первый поиск
+    по скорости получил 91% времени процессора вместо 99,6%). Флаг - у основного контекста видеокарты (его берут
+    и numba, и CuPy), ставится до первой работы с ней"""
+    global _blocking_done
+    if _blocking_done or SIM or xp is None:
+        return
+    _blocking_done = True
+    try:
+        from cuda.bindings import driver as cd     # (numba-cuda[cu12] ставит cuda-bindings)
+        cd.cuInit(0)
+        err, dev = cd.cuDeviceGet(xp.cuda.runtime.getDevice())
+        if err == cd.CUresult.CUDA_SUCCESS:
+            cd.cuDevicePrimaryCtxSetFlags(dev, cd.CUctx_flags.CU_CTX_SCHED_BLOCKING_SYNC)
+    except Exception:
+        pass    # нет cuda-bindings: ждать, как без флага
+
+
+_blocking_done = False
+
+
 def available():
     """Можно ли искать на видеокарте"""
     if SIM:
@@ -556,6 +579,7 @@ class Beam:
     def __init__(self, start, LR0, LC0, RK0, CK0, z0, h0, c0, sums0, width, offs, valid, step, home_r, home_c,
                  cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even, stall, generation, best,
                  table_bits, batch_max):
+        _blocking_sync()
         n, rows, cols = len(start), len(LR0), len(LC0)
         self.width, self.n, self.cap, self.stall, self.generation = width, n, cap, stall, generation
         self.pull = 1 if pull else 0
