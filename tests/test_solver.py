@@ -1176,6 +1176,14 @@ class TestBigVariants(unittest.TestCase):
                 self.assertEqual(added, [('rounds', (k, start, sv.ROUNDS_SWEEPS, True, s, f * sv.GPU_FIRST_SCALE,
                                                       True))])
 
+        mid = random_field(rng, 30, 30)    # меньше ROUNDS_FIRST_MIN_CELLS: вариант по скорости есть, на видеокарте - нет
+        del plans[:]
+        for ready in (False, True):
+            with mock.patch.object(sv, '_run', side_effect=capture), mock.patch.object(sv, 'gpu_ready', lambda: ready):
+                sv._solve_candidates(mid, costs, False, True, None, False, True, False, True)
+        self.assertEqual(plans[1], plans[0])
+        self.assertTrue(any(p[1][-1] == sv.ROUNDS_AUTO for p in plans[0] if p[0] == 'rounds'))
+
         def fail(*args, **kw):
             raise MemoryError('нет памяти')
 

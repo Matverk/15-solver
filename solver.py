@@ -1647,12 +1647,13 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
             k, s = max(ROUNDS_SPREAD_RUNS)
             param = (k, min(field.size, ROUNDS_SPREAD_MAX_CELLS), ROUNDS_SWEEPS, True, s, ROUNDS_AUTO)
         plan.append(('Поиски по очереди с разнообразием лучей', 'rounds', param))
-    if (first or auto) and gpu_ready():
+    if (first or auto and field.size >= ROUNDS_FIRST_MIN_CELLS) and gpu_ready():
         # самый широкий из первых поисков, на видеокарте ещё шире; начинается раньше всех. Там, где из них идёт только
         # вариант по скорости (88 x 88 - 92 x 92), - со всего поля, как он (с области 86 x 86 и краями сборкой
         # он слабее: 88 x 88 - 53 558, на 90 x 90 полное решение дороже награды), и с самым большим разнообразием
         # (88 x 88: 288 и луч в 144 раза шире - F 91 592, 160 и в 160 раз - 49 826; 92 x 92: 256 и в 128 раз -
-        # 57 734, 144 и в 144 раза - полное решение дороже награды)
+        # 57 734, 144 и в 144 раза - полное решение дороже награды). На полях меньше ROUNDS_FIRST_MIN_CELLS клеток его
+        # нет: ширина луча там постоянная, а не к сроку, и не замерена
         if not first:
             start = field.size
             runs = _first_runs(start) + _wide_first_runs(start)
