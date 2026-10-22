@@ -1,0 +1,185 @@
+"""Решение всех тестов папки за общий предел времени: python solve_all.py ПАПКА [-T СЕКУНДЫ] [-mp N] [--cpu]
+
+Каждый тест решается отдельным запуском main.py с ключом -t (свой предел времени), ответ - в файле
+<тест>_SOLVED.txt рядом с тестом, как у main.py. Время делится в два круга:
+1. Все тесты по очереди, от малых полей к большим, с коротким пределом (QUICK_SECONDS, а если тестов много -
+   меньше): у каждого теста быстро появляется ответ. Малые поля на этом и кончаются.
+2. Тесты, где main.py сообщил, что упёрся в предел, решаются ещё раз: оставшееся время делится между ними
+   по числу клеток, от больших полей к малым. Время, которое запуск не потратил, достаётся следующим. В ответе
+   остаётся лучшая F из двух кругов.
+Тесты решаются по очереди, а не одновременно: каждому достаются все ядра и видеокарта. Файлы с ORDER (режим
+проверки) и файлы с ошибками тоже проходят через main.py, их вывод - в журнале. Журнал всех запусков -
+solve_all.log в папке тестов, итог - таблица в конце"""
+import math
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+import defines as ud
+
+TOTAL_SECONDS = 50 * 60     # общий предел по умолчанию: час на все тесты, с запасом на отправку ответов
+QUICK_SECONDS = 60          # предел запуска первого круга
+QUICK_SHARE = 0.3           # первый круг берёт не больше этой доли общего предела
+MIN_SECONDS = 20            # меньше этого второй круг не запускается: не успеет ничего, кроме того, что уже есть
+# запуск занимает больше своего предела: импорт numba и CUDA, проверка и запись ответа. Столько секунд
+# отводится на это сверх предела (уточняется по замерам первого круга)
+OVERHEAD_SECONDS = 15
+GRACE = 1.2                 # запуск, который идёт дольше своего срока в GRACE раз + 60 с, останавливается
+INTERRUPTED_MARK = 'Предел времени: часть способов'     # main.py пишет это, если упёрся в предел
+F_LINE = re.compile(r'Значение целевой функции:\s*(-?\d+)')
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def tests_in(folder):
+    """Файлы тестов папки: *.txt, кроме ответов и журнала"""
+    names = sorted(n for n in os.listdir(folder) if n.lower().endswith('.txt')
+                   and not n.endswith(ud.DEFAULT_OUT_FNAME_SUFFIX) and not n.endswith('.part.txt'))
+    return [os.path.join(folder, n) for n in names]
+
+
+def cells_of(path):
+    """Число клеток поля по строке SIZE (0, если не прочитать: такой тест - первым, main.py сообщит ошибку)"""
+    try:
+        with open(path, 'rt', encoding='utf-8-sig', errors='replace') as f:
+            for line in f:
+                words = line.upper().partition(ud.COMMENT)[0].split()
+                if len(words) >= 3 and words[0] == ud.SIZE_LINE_KW:
+                    return int(words[1]) * int(words[2])
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def answer_f(path):
+    """F из первой строки файла ответа main.py, None - ответа нет"""
+    try:
+        with open(path, 'rt', encoding='utf-8') as f:
+            m = F_LINE.search(f.readline())
+        return int(m.group(1)) if m else None
+    except OSError:
+        return None
+
+
+def _kill(proc):
+    """Остановка main.py вместе с его процессами (способы решения идут в дочерних процессах)"""
+    if os.name == 'nt':
+        subprocess.run(['taskkill', '/F', '/T', '/PID', str(proc.pid)], capture_output=True)
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    proc.wait()
+
+
+def run(test, out, seconds, extra, log):
+    """Один запуск main.py с пределом seconds. Возвращает (секунд по часам, упёрся ли в предел, что вывел main.py)"""
+    cmd = [sys.executable, os.path.join(HERE, 'main.py'), test, out, '-t', f'{seconds:.0f}'] + extra
+    env = dict(os.environ, PYTHONIOENCODING='utf-8')
+    kw = dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt' else dict(start_new_session=True)
+    log.write(f'\n===== {os.path.basename(test)}: предел {seconds:.0f} с\n')
+    log.flush()
+    start = time.monotonic()
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=HERE, **kw)
+    try:
+        text, _ = proc.communicate(timeout=GRACE * seconds + 60)
+    except subprocess.TimeoutExpired:
+        _kill(proc)
+        text = '(остановлен: идёт намного дольше своего предела)\n'.encode('utf-8')
+    spent = time.monotonic() - start
+    text = text.decode('utf-8', errors='replace')
+    log.write(text)
+    log.flush()
+    return spent, INTERRUPTED_MARK in text, text
+
+
+def status(f, text):
+    """Итог запуска для вывода: F ответа, а без ответа - что сообщил main.py"""
+    if f is not None:
+        return f'F {f}'
+    if 'ORDER корректен' in text:
+        return 'ORDER проверен, корректен'
+    errors = [line for line in text.splitlines() if 'ОШИБКА' in line]
+    return 'нет ответа' + (': ' + errors[0].split(']', 1)[-1].strip() if errors else '')
+
+
+def main(args):
+    total, extra, folder = TOTAL_SECONDS, [], None
+    k = 0
+    while k < len(args):
+        a = args[k]
+        if a in ('-T', '--total') and k + 1 < len(args):
+            total, k = float(args[k+1]), k + 2
+        elif a in ud.PROC_NUM_ARG and k + 1 < len(args):
+            extra += [a, args[k+1]]
+            k += 2
+        elif a in ud.CPU_SOLVE_ARG:
+            extra.append(a)
+            k += 1
+        elif folder is None and not a.startswith('-'):
+            folder, k = a, k + 1
+        else:
+            sys.exit(f'Неизвестный аргумент: {a}\n{__doc__}')
+    if folder is None or not os.path.isdir(folder):
+        sys.exit(__doc__)
+    start = time.monotonic()
+
+    def left():
+        return total - (time.monotonic() - start)
+
+    tests = sorted(tests_in(folder), key=cells_of)
+    if not tests:
+        sys.exit(f'В папке {folder} нет тестов (*.txt)')
+    print(f'Тестов: {len(tests)}, общий предел: {total:.0f} с')
+    best = {}       # тест -> F лучшего ответа
+    first = {}      # тест -> F первого круга
+    again = []      # тесты, где первый круг упёрся в предел
+    overhead = OVERHEAD_SECONDS
+    with open(os.path.join(folder, 'solve_all.log'), 'at', encoding='utf-8') as log:
+        # первый круг: от малых полей к большим, у каждого - доля ещё не потраченного первым кругом времени
+        quick_budget = QUICK_SHARE * total
+        for i, test in enumerate(tests):
+            out = test + ud.DEFAULT_OUT_FNAME_SUFFIX
+            share = min(QUICK_SECONDS, (quick_budget - (time.monotonic() - start)) / (len(tests) - i) - overhead)
+            seconds = max(5.0, share)
+            spent, cut, text = run(test, out, seconds, extra, log)
+            overhead = max(overhead, spent - seconds) if cut else overhead
+            f = answer_f(out)
+            first[test] = f
+            if f is not None:
+                best[test] = f
+            if cut:
+                again.append(test)
+            print(f'[{time.monotonic() - start:6.0f} с] круг 1: {os.path.basename(test)} - '
+                  f'{status(f, text)}{", упёрся в предел" if cut else ""} за {spent:.0f} с')
+        # второй круг: от больших полей к малым, время - по числу клеток среди ещё не решённых
+        again.sort(key=cells_of, reverse=True)
+        for i, test in enumerate(again):
+            weights = [max(1, cells_of(t)) for t in again[i:]]
+            seconds = left() * weights[0] / sum(weights) - overhead
+            if seconds < MIN_SECONDS:
+                print(f'[{time.monotonic() - start:6.0f} с] круг 2: {os.path.basename(test)} - не хватило времени')
+                continue
+            out = test + ud.DEFAULT_OUT_FNAME_SUFFIX
+            part = test + '.part.txt'
+            spent, cut, text = run(test, part, seconds, extra, log)
+            f = answer_f(part)
+            if f is not None and (best.get(test) is None or f > best[test]):
+                os.replace(part, out)
+                best[test] = f
+            elif os.path.exists(part):
+                os.remove(part)
+            print(f'[{time.monotonic() - start:6.0f} с] круг 2: {os.path.basename(test)} - '
+                  f'{status(f, text)} (предел {seconds:.0f} с, за {spent:.0f} с), в ответе F {best.get(test)}')
+    print(f'\nИтог за {time.monotonic() - start:.0f} с (ответы - <тест>{ud.DEFAULT_OUT_FNAME_SUFFIX}):')
+    for test in sorted(tests, key=cells_of):
+        c = cells_of(test)
+        size = f'{c} клеток' if c else 'поле не прочитано'
+        print(f'  {os.path.basename(test):24s} {size:>14s}  F круг 1: {first.get(test)!s:>8s}  в ответе: {best.get(test)!s:>8s}')
+    print(f'  Сумма F: {sum(best.values())}')
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

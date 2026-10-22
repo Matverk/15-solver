@@ -3,3 +3,5 @@
 "тест" `test_write_rand_field_to_file`, он создаёт файл со случайной задачей, потом запускай `python main.py testgenout.txt`
 
 <img width="435" height="427" alt="image" src="https://github.com/user-attachments/assets/729ba6f5-572e-4040-838d-dd825f3a1dde" />
+
+Все тесты папки за общий предел времени: `python solve_all.py ПАПКА -T 3000` (по умолчанию 50 минут; ключи `-mp N` и `--cpu` передаются в main.py). Сначала каждый тест решается с коротким пределом, потом оставшееся время делится между большими полями по числу клеток; в ответе `<тест>_SOLVED.txt` - лучшая F из двух запусков, журнал - `solve_all.log` в папке тестов.
