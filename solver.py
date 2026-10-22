@@ -1615,8 +1615,13 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
             k, s = max(ROUNDS_SPREAD_RUNS)
             param = (k, min(field.size, ROUNDS_SPREAD_MAX_CELLS), ROUNDS_SWEEPS, True, s, ROUNDS_AUTO)
         plan.append(('Поиски по очереди с разнообразием лучей', 'rounds', param))
-    if first and gpu_ready():
-        # самый широкий из первых поисков, на видеокарте ещё шире; начинается раньше всех
+    if (first or auto) and gpu_ready():
+        # самый широкий из первых поисков, на видеокарте ещё шире; начинается раньше всех. Там, где из них идёт только
+        # вариант по скорости (88 x 88 - 92 x 92), - со всего поля, как он (с области 86 x 86 и краями сборкой
+        # он слабее: 88 x 88 - 53 558, на 90 x 90 полное решение дороже награды)
+        if not first:
+            start = field.size
+            runs = _first_runs(start) + _wide_first_runs(start)
         k, s, f = max(runs, key=lambda r: r[2])
         plan.append(('Поиски по очереди с разнообразием лучей', 'rounds',
                      (k, start, ROUNDS_SWEEPS, True, s, f * GPU_FIRST_SCALE, True)))

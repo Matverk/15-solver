@@ -1046,6 +1046,8 @@ class TestBigVariants(unittest.TestCase):
     def test_gpu_plan(self):
         """С видеокартой (gpu_ready) в плане есть ещё вариант с самым широким из первых поисков - на видеокарте
         в GPU_FIRST_SCALE раз шире, в конце плана перед жадными установками (начинается первым); без неё его нет.
+        Где из таких вариантов идёт только вариант по скорости (auto), он тоже есть - со всего поля (на 88 x 88 первые
+        поиски - с области ROUNDS_FIRST_MAX_CELLS клеток); где не идут и они, его нет.
         Ошибка видеокарты в этом варианте - без его решения (остальные способы идут), в других вариантах - ошибка"""
         rng = random.Random(8)
         costs = np.array([1, 1, 1, 1])
@@ -1065,6 +1067,22 @@ class TestBigVariants(unittest.TestCase):
         greedy = len(range(1, sv.GREEDY_ORDERS + 1))
         self.assertEqual(plans[1][:-greedy], plans[0][:-greedy] + [gpu])
         self.assertEqual(plans[1][-greedy:], plans[0][-greedy:])
+        big = random_field(rng, 88, 88)
+        for first, auto in ((True, False), (False, True), (False, False)):
+            del plans[:]
+            for ready in (False, True):
+                with mock.patch.object(sv, '_run', side_effect=capture), \
+                        mock.patch.object(sv, 'gpu_ready', lambda: ready):
+                    sv._solve_candidates(big, costs, False, True, None, False, True, first, auto)
+            with self.subTest(first=first, auto=auto):
+                if not (first or auto):
+                    self.assertEqual(plans[1], plans[0])
+                    continue
+                start = min(big.size, sv.ROUNDS_FIRST_MAX_CELLS) if first else big.size
+                k, s, f = max(sv._first_runs(start) + sv._wide_first_runs(start), key=lambda r: r[2])
+                added = [p for p in plans[1] if p not in plans[0]]
+                self.assertEqual(added, [('rounds', (k, start, sv.ROUNDS_SWEEPS, True, s, f * sv.GPU_FIRST_SCALE,
+                                                      True))])
 
         def fail(*args, **kw):
             raise MemoryError('нет памяти')
