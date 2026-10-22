@@ -1221,6 +1221,26 @@ class TestBigVariants(unittest.TestCase):
             with self.assertRaises(MemoryError):
                 sv._big_variant('rounds', field, costs, gpu[1][:-1])
 
+        # с пределом времени луч первого поиска на видеокарте - к сроку (_gpu_until): самый широкий - тот же
+        calls = []
+
+        def capture_rounds(*args, **kw):
+            calls.append((args, kw))
+            return [None] * (1 + len(sv.ROUNDS_WINDOWS))
+
+        with mock.patch.object(sv, 'solve_rounds', capture_rounds), \
+                mock.patch.object(sv, '_probe_state', return_value=1e-7):
+            sv._big_variant('rounds', field, costs, gpu[1])
+            with mock.patch.object(sv, 'deadline', time.monotonic() + 600):
+                sv._big_variant('rounds', field, costs, gpu[1])
+                until = sv._gpu_until(field, costs, gpu[1][4])
+        widest = gpu[1][5]
+        self.assertEqual(calls[0][1], dict(until=None, widest=widest, gpu=True))
+        self.assertEqual(calls[1][1]['widest'], widest)
+        self.assertTrue(calls[1][1]['gpu'])
+        self.assertLess(time.monotonic(), calls[1][1]['until'])
+        self.assertLess(abs(calls[1][1]['until'] - until), 5)
+
     def test_edge_rounds_pay(self):
         """Поиски по очереди там, где полная сборка не окупилась: сборка всего поля для оценки делается, только если
         по сумме расстояний фишек поиски могут обогнать ответ, и они идут, если F сборки + ROUNDS_EDGE_GAIN

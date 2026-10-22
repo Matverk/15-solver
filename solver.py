@@ -1796,6 +1796,24 @@ def _auto_first(field, costs, scale, spread, more=False):
     return min(most, int(first)), time.monotonic() + budget, most, scale
 
 
+def _gpu_until(field, costs, spread):
+    """Срок первого поиска варианта с первым поиском на видеокарте (луч - к сроку, beam(..., until)), как
+    у _auto_first: чтобы вариант кончился за долю ROUNDS_AUTO_SHARE времени до предела без запаса на доделку,
+    а после первого поиска - ROUNDS_AUTO_REST секунд на ход при замеренной (_probe_state) скорости процессора
+    (остальные поиски - на нём). None - нет предела времени или пробный поиск кончился раньше (тогда ширина
+    постоянная)"""
+    if deadline is None:
+        return None
+    least = math.ceil(ROUNDS_AUTO_GAIN * max(f for _, _, f in _first_runs(field.size) + _wide_first_runs(field.size)))
+    state = _probe_state(field, costs, least, spread)
+    if state is None:
+        return None
+    moves = ROUNDS_AUTO_MOVES * max(1, _manhattan(field))
+    budget = (ROUNDS_AUTO_SHARE * (deadline - time.monotonic() - reserve)
+              - ROUNDS_AUTO_REST * moves * state / ROUNDS_AUTO_STATE)
+    return time.monotonic() + max(0.0, budget)
+
+
 def _probe_state(field, costs, k, spread):
     """Секунд на расположение луча в k раз шире обычного (с разнообразием spread, как у первого поиска поисков
     по очереди) у пробных поисков ROUNDS_AUTO_PROBE ходов, самого быстрого из тех, что идут ROUNDS_AUTO_PROBE_SECONDS
@@ -2222,8 +2240,10 @@ def _big_variant(kind, field, costs, param):
         first = first[:1]
         if first != [ROUNDS_AUTO]:
             try:
+                # на видеокарте луч первого поиска - сразу самый широкий, но уже, если иначе не успеет к сроку
+                late = dict(until=_gpu_until(field, costs, spread), widest=first[0], gpu=True) if gpu else {}
                 found = solve_rounds(field, costs, start, scale, sweeps, ROUNDS_WINDOWS, center, spread, *first,
-                                     **({'gpu': True} if gpu else {}))
+                                     **late)
             except Exception as e:  # ошибка видеокарты (память, драйвер) - без этого варианта, остальные идут
                 if not gpu:
                     raise
