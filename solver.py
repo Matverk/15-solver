@@ -240,9 +240,15 @@ BEAM_TABLE_CELLS = 1024
 # где луч узкий, поиск в несколько раз быстрее (на numpy каждый ход стоит ещё около 0,5 мс на вызовы numpy)
 FAST_BEAM = True
 FAST_BEAM_BATCH = 256   # ходов в одном вызове fastbeam.levels (не больше): между вызовами проверяется предел времени
-# поиск, который должен кончиться к сроку (beam(..., until)): ширина луча пересчитывается через каждые столько секунд
-# по замеренной скорости
+# поиск, который должен кончиться к сроку (beam(..., until)): ширина луча пересчитывается через каждые
+# BEAM_ADAPT_SECONDS секунд по скорости - медиане BEAM_ADAPT_SAMPLES последних замеров (_adapt_speed), так что
+# один медленный замер ширину не меняет. Замеры - с хода BEAM_ADAPT_SKIP: на первых ходах луч ещё растёт, и секунд
+# на расположение уходит во много раз больше (в e2e первый замер через 0,5 с, после 5-21 хода, давал 1,8-6,7 мкс
+# и даже 2,3 мс на расположение вместо 0,75-1,16 мкс потом, и ширина падала: на 12 x 40 у луча до 63 973
+# расположений - до наименьшей, 2 556, на 15 x 45 - с 18 070 до 9 000)
 BEAM_ADAPT_SECONDS = 0.5
+BEAM_ADAPT_SAMPLES = 3
+BEAM_ADAPT_SKIP = 32
 # видеокарта (gpubeam, нужны numba-cuda и cupy, requirements-gpu.txt): ходы лучевого поиска те же, что у fastbeam,
 # а широкий луч идёт в разы быстрее (70 x 70, RTX 5070 Ti: ход луча в 16 раз шире обычного - 1,2 мс, на процессоре
 # обычный - 0,53 мс). GPU_BEAM - видеокарту можно брать (main.py ставит, если она есть и нет ключа --cpu); тогда
@@ -523,7 +529,7 @@ ROUNDS_AUTO_MID_RATIO = 1.6
 # луч - до BEAM_MAX_WIDTH): на ПК с 8 ядрами на 20 x 20 - 40 x 40 он кончался за 5-21 минуту до срока, здесь
 # (4 ядра) на 20 x 20 и 25 x 25 - за 18-23. Тогда он идёт ещё раз (_auto_first(..., more=True)), если по скорости
 # успевает первый поиск хотя бы в ROUNDS_AUTO_MORE_GAIN раз шире того предела: до ROUNDS_AUTO_MORE_MOST раз шире
-# обычного, луч - до ROUNDS_AUTO_MORE_WIDTH (память процесса - до 1 ГБ: родители луча записываются чаще,
+# обычного, луч - до ROUNDS_AUTO_MORE_WIDTH (процесс занимает до 1,15 ГБ: родители луча записываются чаще,
 # BEAM_COMMIT_STATES). Луч остальных поисков во второй раз - как у варианта (в 6 раз шире), если с ним первый
 # поиск успевает хотя бы в ROUNDS_AUTO_MORE_GAIN раз шире, иначе обычный (на 25 x 25 так второй раз дал 45 551,
 # а с обычным лучом остальных и первым поиском шире - 45 413). Ответ - лучшее из решений обоих раз (у первого -
@@ -574,8 +580,10 @@ NO_MOVES_METHOD = 'Без ходов: ни один способ не дал F �
 # память на процесс способов решения (worker_count). Пик процесса - до 0,95 ГБ: у поисков по очереди на 40 x 40 -
 # 86 x 86 - 0,45-0,95 ГБ (больше всего - 85 x 85 и 86 x 86 со всего поля с первым поиском в 10-11 раз шире),
 # у очень широкого луча (BEAM_HUGE_MAX_WIDTH; поля 5 x 5, 3 x 8) - 0,8 ГБ, на полях 6 x 6 - 20 x 20 - 0,3-0,5 ГБ.
-# Главный процесс занимает 0,15-0,3 ГБ, а пока идёт точный поиск (до процессов) - до 0,9 ГБ. Пока лучевой поиск
-# помнил все бывшие расположения, процессу нужно было до 3-3,5 ГБ
+# Больше - только у варианта ROUNDS_AUTO, когда он идёт второй раз (луч до ROUNDS_AUTO_MORE_WIDTH): до 1,15 ГБ
+# (на ПК на 30 x 30; здесь на 25 x 25 - 0,98 ГБ), но такой вариант в плане один. Главный процесс занимает
+# 0,15-0,3 ГБ, а пока идёт точный поиск (до процессов) - до 0,9 ГБ. Пока лучевой поиск помнил все бывшие
+# расположения, процессу нужно было до 3-3,5 ГБ
 WORKER_MEMORY = 1024**3
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
@@ -2016,7 +2024,7 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
     first - во сколько раз шире обычного луч самого первого поиска (по свежей области, где начинаются поиски);
     0 - как у остальных (scale). until - срок первого поиска (time.monotonic()): тогда first - ширина в начале,
     а дальше она меняется на ходу (beam(..., until)) от scale до widest раз шире обычной (None - ROUNDS_AUTO_MOST,
-    луч - до BEAM_MAX_WIDTH).
+    луч - до BEAM_MAX_WIDTH); first не меньше widest - сразу самая большая.
     gpu - самый первый поиск на видеокарте (beam(..., gpu))"""
     most = field.size - (1 if ch.is_solvable(field) else 2)
     fails = 0   # области подряд, где возврат свободной клетки не окупился
@@ -2040,7 +2048,11 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
                 if wide[0] and until is not None:
                     unit = _unit_width(sub)
                     top = widest or min(ROUNDS_AUTO_MOST, BEAM_MAX_WIDTH // unit)
-                    k, adapt = max(k, top), (until, k * unit, scale * unit)
+                    # с самой большой шириной - сразу вся ширина луча (по states она до top - 1 больше top * unit):
+                    # иначе ширина сменилась бы на неё при первом пересчёте, на разном ходу от раза к разу,
+                    # и ходы были бы разными (5 x 100: F 17 478 и 18 196)
+                    begin = k * unit if k < top else math.inf
+                    k, adapt = max(k, top), (until, begin, scale * unit)
                 on_gpu = gpu and wide[0] != 0
                 wide[0] = 0
                 beam(region, states=k * BEAM_STATES_PER_CELL * region.size, far=far, pull=pull, even=True,
@@ -2893,7 +2905,8 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     until - (срок по time.monotonic(), начальная ширина, наименьшая ширина): ширина луча - не по states, а меняется
     на ходу (через каждые BEAM_ADAPT_SECONDS секунд, от наименьшей до ширины по states и max_width) так, чтобы поиск
     кончился к сроку: по замеренным секундам на расположение и оставшимся ходам (ROUNDS_AUTO_MOVES на единицу суммы
-    расстояний фишек до мест) - на любом компьютере и при любой загрузке. Без numba ширина - начальная.
+    расстояний фишек до мест) - на любом компьютере и при любой загрузке. Без numba ширина - начальная
+    (math.inf - вся ширина по states и max_width).
     gpu - на видеокарте (gpubeam), если она есть, GPU_BEAM, луч не уже GPU_BEAM_MIN_WIDTH и нет levels и until;
     ходы те же.
     Все расположения уровня обрабатываются сразу, массивами numpy: в 5-6 раз быстрее, чем по одному.
@@ -3227,14 +3240,17 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
     в parents (общее начало путей - в common, _commit_parents), расположения - в множество seen (поколения
     сменяются, как в _CodeSet.level, в fastbeam). Ширина луча - строк S, а если adapt (beam(..., until)) - меняется:
     через каждые BEAM_ADAPT_SECONDS секунд - столько, чтобы оставшиеся по плану ходы при замеренных секундах
-    на расположение (среднее с прошлым замером) кончились к сроку (с ней и наибольшее число расположений в зоне cap -
-    ширина / spread).
+    на расположение (_adapt_speed) кончились к сроку (с ней и наибольшее число расположений в зоне cap -
+    ширина / spread), а срок прошёл - наименьшая.
     Возвращает лучшее (оценка, стоимость, номер хода, номер в уровне)"""
     width = len(S)
     limit = width
     if adapt:
         until, limit, low, plan, spread = adapt
-        mark, counted, speed = None, 0, None    # с прошлого пересчёта ширины: когда, сколько расположений; скорость
+        mark, counted = None, 0     # с прошлого пересчёта ширины: когда, сколько расположений
+        # замеры секунд на расположение (_adapt_speed), а до них - скорость, при которой начальная ширина
+        # как раз успевает к сроку
+        speeds = [max(until - time.monotonic(), 0.0) / (plan * limit)]
 
     def full(a, dtype=np.int64):
         b = np.zeros(width, dtype)
@@ -3281,13 +3297,15 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
             break
         if adapt:
             now = time.monotonic()
-            if mark is None:    # первый вызов не в счёт: numba могла компилировать или загружать шаги луча
-                mark = now
+            if now >= until:    # срок прошёл - наименьшая ширина
+                limit = low
+            elif mark is None or len(parents) < BEAM_ADAPT_SKIP:
+                mark = now      # первый вызов (numba могла компилировать или загружать шаги луча) и первые ходы
             else:
                 counted += int(plen[:steps].sum())
                 if now - mark >= BEAM_ADAPT_SECONDS and counted:
                     per = max(now - mark, 1e-9) / counted    # секунд на расположение
-                    speed = per if speed is None else (speed + per) / 2
+                    speed = _adapt_speed(speeds, per)
                     left = max(plan - len(parents), plan // 20, 1)
                     limit = int(min(width, max(low, (until - now) / (left * speed))))
                     mark, counted = now, 0
@@ -3332,6 +3350,14 @@ def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, sums, 
         elif t > 0.1:
             batch = max(1, batch // 2)
     return run.best()
+
+
+def _adapt_speed(speeds, per):
+    """Секунд на расположение для пересчёта ширины луча к сроку (_fast_levels) после замера per: медиана
+    BEAM_ADAPT_SAMPLES последних замеров в speeds (дополняется per). В начале там скорость, при которой начальная
+    ширина как раз успевает к сроку: пока замеров меньше, она тоже в счёт (из двух чисел - меньшее)"""
+    speeds[:] = speeds[1 - BEAM_ADAPT_SAMPLES:] + [per]
+    return sorted(speeds)[(len(speeds) - 1) // 2]
 
 
 def _within_cap(zone, used, cap):

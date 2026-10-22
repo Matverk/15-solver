@@ -1,5 +1,6 @@
 """Тесты решателя. Запуск из корня репозитория: python -m unittest discover tests"""
 import io
+import math
 import multiprocessing
 import os
 import random
@@ -630,6 +631,14 @@ class TestBeam(unittest.TestCase):
             with mock.patch.object(sv, 'FAST_BEAM', False):
                 self.assertEqual(moves(max_width=200, until=(0.0, 120, 50)), moves(max_width=120))
 
+    def test_adapt_speed(self):
+        """Скорость для пересчёта ширины луча к сроку - медиана трёх последних замеров: один медленный замер
+        (в начале луча или посреди поиска) её не меняет, два подряд - меняют; пока замеров меньше трёх, в счёт
+        и скорость, при которой начальная ширина как раз успевает"""
+        speeds = [4.0]
+        self.assertEqual([sv._adapt_speed(speeds, per) for per in (9.0, 1.0, 1.0, 9.0, 1.0, 1.0, 9.0, 9.0)],
+                         [4.0, 4.0, 1.0, 1.0, 1.0, 1.0, 1.0, 9.0])
+
     def test_out_of_line(self):
         """Сколько своих фишек выйдут из линии (все, кроме самой длинной возрастающей цепочки) - как простым
         перебором: в линиях до 16 клеток (по таблице переходов), 17-62 (битами) и длиннее"""
@@ -1061,8 +1070,9 @@ class TestBigVariants(unittest.TestCase):
 
     def test_rounds_until(self):
         """Поиски по очереди со сроком первого поиска (until): первый поиск - со сроком, начальной шириной first
-        и наибольшей widest (по умолчанию ROUNDS_AUTO_MOST, луч - до BEAM_MAX_WIDTH), остальные - без срока; срок
-        прошёл (ширина пересчитывается после каждой пачки ходов) - ходы те же, что у варианта с обычным лучом"""
+        и наибольшей widest (по умолчанию ROUNDS_AUTO_MOST, луч - до BEAM_MAX_WIDTH; first не меньше неё - сразу вся
+        ширина луча, math.inf), остальные - без срока; срок прошёл (ширина пересчитывается после каждой пачки ходов) -
+        ходы те же, что у варианта с обычным лучом"""
         field, costs = random_field(random.Random(11), 12, 12), np.array([1, 1, 1, 1])
         unit = sv._unit_width(field)
         most = min(sv.ROUNDS_AUTO_MOST, sv.BEAM_MAX_WIDTH // unit)
@@ -1078,11 +1088,16 @@ class TestBigVariants(unittest.TestCase):
             first = calls[0]
             calls.clear()
             wide = sv.solve_rounds(field, costs, field.size, 1, 0, (), True, 16, 5, 0.0, 3 * most)
+            second = calls[0]
+            calls.clear()
+            top = sv.solve_rounds(field, costs, field.size, 1, 0, (), True, 16, most, 0.0)
         self.assertEqual(first, (most * sv.ROUNDS_MAX_WIDTH, (0.0, 5 * unit, unit)))
-        self.assertEqual(calls[0], (3 * most * sv.ROUNDS_MAX_WIDTH, (0.0, 5 * unit, unit)))
+        self.assertEqual(second, (3 * most * sv.ROUNDS_MAX_WIDTH, (0.0, 5 * unit, unit)))
+        self.assertEqual(calls[0], (most * sv.ROUNDS_MAX_WIDTH, (0.0, math.inf, unit)))
         self.assertEqual({u for _, u in calls[1:]}, {None})
         self.assertEqual(past, sv.solve_rounds(field, costs, field.size, 1, 0, (), True, 16))
         self.assertEqual(wide, past)
+        self.assertEqual(top, past)
 
     def test_method_name(self):
         """Названия способов для вывода (answer_method): у поисков по очереди - ширина луча, разнообразие или
