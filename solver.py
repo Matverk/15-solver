@@ -14,7 +14,9 @@
    до 3 x 3 (или 2 x 4), заменяется самым дешёвым путём между теми же расположениями фишек. Так убираются
    лишние обходы, на которые идёт сборка ради попутных сдвигов, - около 2,5% ходов. Готовый ответ ещё раз
    переоптимизируется в прямоугольниках до 4 x 4 (deep_polish), на малых полях многократно и двумя
-   поисками (с оценкой по конфликтам в линиях и без неё), из двух результатов берётся лучший.
+   поисками (с оценкой по конфликтам в линиях и без неё), из двух результатов берётся лучший. Ответ (лучший
+   из способов) доводится ещё проходами тяжелее (_final_polish): решениям длиннее 4000 ходов deep_polish даёт
+   один лёгкий проход, а ответ один (на 70 x 70 это ещё +504 F, на 86 x 86 +598).
    На полях до 400 клеток сборка делается в 12 вариантах (веса добавки за сдвиг, порядок ряд/столбец),
    берётся лучший. Поля до 9 клеток решаются перебором всех расположений.
 4. Из всей последовательности перемещений берётся префикс с наибольшей целевой функцией F.
@@ -142,6 +144,16 @@ FAST_POLISH_SPARE = 1.0     # место в массивах пути - с за�
 DEEP_POLISH_SHAPES = ((4, 4), (3, 5), (5, 3))     # не больше 16 клеток: _box_path отводит клетке 4 бита
 DEEP_POLISH_LIGHT_MOVES = 4000
 DEEP_POLISH_HEAVY_MOVES = 400
+# ответ solve (лучшее из решений способов) доводится ещё (_final_polish): решениям длиннее DEEP_POLISH_LIGHT_MOVES
+# ходов deep_polish даёт один лёгкий проход (их десятки, тяжёлые проходы на всех не успели бы к сроку), а ответ
+# один. Проходы FINAL_POLISH_STEPS (формы прямоугольников, предел состояний поиска, длина участка, конфликты
+# в линиях) идут по кругу, пока круг что-то даёт, но не больше FINAL_POLISH_ROUNDS кругов. На ответах e2e круги
+# дали 86 x 86 +540 и +58 F (20 и 15 с), 70 x 70 +448, +32 и +24 (13, 11 и 9 с), 58 x 58 +148 и +8 (8 и 6 с),
+# 50 x 50 +74, 30 x 30 +52 (с ценами 3 - +120), 25 x 25 +14, 20 x 20 +12, 15 x 15 +22 (по 1-4 с), а следующие
+# ничего
+FINAL_POLISH_STEPS = ((DEEP_POLISH_SHAPES, 20000, 30, False), (DEEP_POLISH_SHAPES, 50000, 40, False),
+                      (((2, 6), (6, 2), (2, 8), (8, 2)), 20000, 30, False), (DEEP_POLISH_SHAPES, 20000, 30, True))
+FINAL_POLISH_ROUNDS = 3
 # результаты поисков в окне при глубокой переоптимизации (кроме самой лёгкой): одни и те же участки ищутся
 # снова при повторных проходах и у разных вариантов решения одного поля (у них общие куски). Ключ - вид
 # поиска, размеры окна, цены, расположение в окне (фишки - номера их клеток в конечном расположении окна),
@@ -1475,7 +1487,8 @@ def _score(field, costs, moves):
 
 def solve(field, costs, rounds=True):
     """Возвращает ORDER - список [фишка, направление] с как можно большей целевой функцией.
-    rounds=False - без поисков по очереди со сборкой линий (solve_rounds). Какой способ дал ответ - в answer_method"""
+    rounds=False - без поисков по очереди со сборкой линий (solve_rounds). Какой способ дал ответ - в answer_method;
+    ответ способов доводится переоптимизацией (_final_polish)"""
     global reserve, answer_method
     rows, cols = field.shape
     if rows == 1 or cols == 1:  # поле-линейка: порядок фишек не меняется, выбираем только место свободной клетки
@@ -1544,16 +1557,18 @@ def solve(field, costs, rounds=True):
             # процессы не запустились или прервались (например, программа, вызвавшая решатель, запускает свой код
             # без проверки __name__ == '__main__') - по очереди в этом процессе
             found = _solve_candidates(field, costs, full, rounds, None, edge, spread, first, auto)
+        top = _score(field, costs, best)
+        for moves, name in found:   # из ответов лучший (при равной F - раньше найденный)
+            if moves is not None:
+                value = _score(field, costs, moves)
+                if value > top:
+                    best, top, method = moves, value, name
+        # доводка - с тем же запасом на доделку, что у способов: кончается раньше предела на долю запаса
+        best = _final_polish(field, costs, best)
     finally:
         reserve = outer
         if pool is not None:
             pool.shutdown(cancel_futures=True)
-    top = _score(field, costs, best)
-    for moves, name in found:   # из ответов лучший (при равной F - раньше найденный)
-        if moves is not None:
-            value = _score(field, costs, moves)
-            if value > top:
-                best, top, method = moves, value, name
     answer_method = method if best else NO_MOVES_METHOD
     return best
 
@@ -3841,6 +3856,32 @@ def deep_polish(field, costs, moves, conflicts=True):
                 break
             moves, current = shorter, price(shorter)
     return moves
+
+
+def _final_polish(field, costs, moves):
+    """Доводка ответа solve: проходы переоптимизации FINAL_POLISH_STEPS по кругу, пока круг что-то даёт, но не больше
+    FINAL_POLISH_ROUNDS кругов, а с пределом времени - пока до него больше доли POLISH_STOP_SHARE запаса на доделку
+    (начатый проход к этому сроку кончается); из доведённых ходов - лучший префикс. Если доводку оборвал предел
+    времени, это не отмечается (interrupted): способы решения закончены, ответ только доведён меньше"""
+    global interrupted
+    if not moves:
+        return moves
+    cut = interrupted
+    _report('Доводка ответа', True)
+    value = _score(field, costs, moves)
+    for _ in range(FINAL_POLISH_ROUNDS):
+        start = value
+        for shapes, node_limit, max_len, conflicts in FINAL_POLISH_STEPS:
+            if _late(POLISH_STOP_SHARE):
+                break
+            shorter = polish(field, costs, moves, shapes, node_limit, max_len, conflicts, _window_results)
+            score = _score(field, costs, shorter)
+            if score > value:
+                moves, value = shorter, score
+        if value == start or _late(POLISH_STOP_SHARE):
+            break
+    interrupted = cut
+    return best_prefix(field, costs, moves)
 
 
 def construct(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), col_first=False):

@@ -159,6 +159,23 @@ class TestPolish(unittest.TestCase):
                 after_total += after.cost
         self.assertLess(after_total, 0.9 * before_total)
 
+    def test_final_polish(self):
+        """Доводка ответа (_final_polish) удешевляет сборку 9 x 9 сверх deep_polish, не меняя конечного поля;
+        после срока ходы - как есть, и не отмечается, что предел времени что-то оборвал"""
+        rng = random.Random(3)
+        field, costs = random_field(rng, 9, 9), np.array([1, 2, 1, 1])
+        moves = sv.deep_polish(field, costs, sv.polish(field, costs, sv.construct(field, costs)))
+        before = ch.check_order(field, costs, moves)
+        after = ch.check_order(field, costs, sv._final_polish(field, costs, moves))
+        self.assertTrue(np.array_equal(before.final_field, after.final_field))
+        self.assertLess(after.cost, before.cost)
+        try:
+            sv.deadline = time.monotonic() - 1
+            self.assertEqual(sv._final_polish(field, costs, moves), moves)
+            self.assertFalse(sv.interrupted)
+        finally:
+            sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
+
     @unittest.skipIf(sv.fastpolish is None, 'нет numba')
     def test_fast_polish(self):
         """Переоптимизация в машинном коде (fastpolish) даёт те же ходы, что на Python: цены с нулями и разные по
