@@ -26,7 +26,12 @@ MIN_SECONDS = 20            # меньше этого второй круг не
 # запуск занимает больше своего предела: импорт numba и CUDA, проверка и запись ответа. Столько секунд
 # отводится на это сверх предела (уточняется по замерам первого круга)
 OVERHEAD_SECONDS = 15
-GRACE = 1.2                 # запуск, который идёт дольше своего срока в GRACE раз + 60 с, останавливается
+# запуск, который идёт дольше своего срока в GRACE раз + GRACE_SECONDS, останавливается (без ответа; в первом круге
+# такой тест идёт ещё раз во втором). Общее решение (сборка, жадная установка) - нижняя граница времени ответа:
+# 100 x 100 отвечает за 25-27 с и при -t 5
+GRACE = 1.2
+GRACE_SECONDS = 60
+KILLED_MARK = '(остановлен: идёт намного дольше своего предела)'
 INTERRUPTED_MARK = 'Предел времени: часть способов'     # main.py пишет это, если упёрся в предел
 F_LINE = re.compile(r'Значение целевой функции:\s*(-?\d+)')
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -84,15 +89,15 @@ def run(test, out, seconds, extra, log):
     start = time.monotonic()
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=HERE, **kw)
     try:
-        text, _ = proc.communicate(timeout=GRACE * seconds + 60)
+        text, _ = proc.communicate(timeout=GRACE * seconds + GRACE_SECONDS)
     except subprocess.TimeoutExpired:
         _kill(proc)
-        text = '(остановлен: идёт намного дольше своего предела)\n'.encode('utf-8')
+        text = (KILLED_MARK + '\n').encode('utf-8')
     spent = time.monotonic() - start
     text = text.decode('utf-8', errors='replace')
     log.write(text)
     log.flush()
-    return spent, INTERRUPTED_MARK in text, text
+    return spent, INTERRUPTED_MARK in text or KILLED_MARK in text, text
 
 
 def status(f, text):
@@ -145,7 +150,7 @@ def main(args):
             share = min(QUICK_SECONDS, (quick_budget - (time.monotonic() - start)) / (len(tests) - i) - overhead)
             seconds = max(5.0, share)
             spent, cut, text = run(test, out, seconds, extra, log)
-            overhead = max(overhead, spent - seconds) if cut else overhead
+            overhead = max(overhead, spent - seconds) if cut and KILLED_MARK not in text else overhead
             f = answer_f(out)
             first[test] = f
             if f is not None:
