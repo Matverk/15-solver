@@ -53,9 +53,9 @@ def traced(gpu):
 
     def _auto_first(*args, **kwargs):
         chosen = auto(*args, **kwargs)
-        if chosen is not None:
-            chosen = tuple(round(v - time.monotonic(), 1) if isinstance(v, float) else v for v in chosen)
-        trace(f'_auto_first (срок - секунд от сейчас): {chosen}')
+        shown = chosen if chosen is None else tuple(round(v - time.monotonic(), 1) if isinstance(v, float) else v
+                                                    for v in chosen)
+        trace(f'_auto_first (срок - секунд от сейчас): {shown}')
         return chosen
 
     def _beam(board, *args, **kwargs):
