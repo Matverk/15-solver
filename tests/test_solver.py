@@ -1,5 +1,6 @@
 """Тесты решателя. Запуск из корня репозитория: python -m unittest discover tests"""
 import io
+import math
 import multiprocessing
 import os
 import random
@@ -157,6 +158,23 @@ class TestPolish(unittest.TestCase):
                 before_total += before.cost
                 after_total += after.cost
         self.assertLess(after_total, 0.9 * before_total)
+
+    def test_final_polish(self):
+        """Доводка ответа (_final_polish) удешевляет сборку 9 x 9 сверх deep_polish, не меняя конечного поля;
+        после срока ходы - как есть, и не отмечается, что предел времени что-то оборвал"""
+        rng = random.Random(3)
+        field, costs = random_field(rng, 9, 9), np.array([1, 2, 1, 1])
+        moves = sv.deep_polish(field, costs, sv.polish(field, costs, sv.construct(field, costs)))
+        before = ch.check_order(field, costs, moves)
+        after = ch.check_order(field, costs, sv._final_polish(field, costs, moves))
+        self.assertTrue(np.array_equal(before.final_field, after.final_field))
+        self.assertLess(after.cost, before.cost)
+        try:
+            sv.deadline = time.monotonic() - 1
+            self.assertEqual(sv._final_polish(field, costs, moves), moves)
+            self.assertFalse(sv.interrupted)
+        finally:
+            sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
 
     @unittest.skipIf(sv.fastpolish is None, 'нет numba')
     def test_fast_polish(self):
@@ -516,8 +534,9 @@ class TestBeam(unittest.TestCase):
                 self.assertEqual(runs[1], runs[0])
 
     def test_beam_commit(self):
-        """Общее начало путей beam, записанное ходами (_commit_parents, здесь - после каждой пачки ходов), не меняет
-        ходов: на numpy и в машинном коде, с разнообразием и с pull (лучшее - не на последнем уровне)"""
+        """Общее начало путей beam, записанное ходами (_commit_parents, здесь - после каждой пачки ходов: по
+        BEAM_COMMIT_LEVELS или по BEAM_COMMIT_STATES), не меняет ходов: на numpy и в машинном коде, с разнообразием
+        и с pull (лучшее - не на последнем уровне)"""
         rng = random.Random(3)
         cases = [((10, 10), dict(far=0.2, pull=0.5, even=True)),
                  ((17, 17), dict(spread=64, far=0.1, pull=1.0, even=True, max_width=2500)),
@@ -532,18 +551,24 @@ class TestBeam(unittest.TestCase):
                     break
             for fast in (False, True):
                 with self.subTest(shape=field.shape, fast=fast, **kw):
-                    runs, committed = [], []
-                    for levels in (10 ** 9, 1):
+                    runs, committed, counts = [], [], []
+                    for levels, states in ((10 ** 9, 10 ** 18), (1, 10 ** 18), (10 ** 9, 1)):
                         board = sv.Board(field, np.array([1, 1, 1, 1]))
                         with mock.patch.object(sv, 'FAST_BEAM', fast), \
                                 mock.patch.object(sv, 'BEAM_COMMIT_LEVELS', levels), \
+                                mock.patch.object(sv, 'BEAM_COMMIT_STATES', states), \
                                 mock.patch.object(sv, '_commit_parents',
                                                   lambda *a: committed.append(commit(*a)) or committed[-1]):
                             sv.beam(board, **kw)
                         runs.append(board.moves)
+                        counts.append(len(committed))
                     self.assertGreater(len(runs[0]), 100)
                     self.assertGreater(max(committed), 0)
+                    # пачки ходов в машинном коде - по времени, поэтому записей бывает по-разному
+                    self.assertEqual(counts[0], 0)
+                    self.assertGreater(min(counts[1], counts[2] - counts[1]), 0)
                     self.assertEqual(runs[1], runs[0])
+                    self.assertEqual(runs[2], runs[0])
 
     def test_beam_levels(self):
         """Поиск с levels проходит столько ходов (на numpy и в машинном коде - одни и те же) и возвращает их число,
@@ -578,6 +603,14 @@ class TestBeam(unittest.TestCase):
             self.assertNotEqual(moves(max_width=200), moves(max_width=50))
             with mock.patch.object(sv, 'FAST_BEAM', False):
                 self.assertEqual(moves(max_width=200, until=(0.0, 120, 50)), moves(max_width=120))
+
+    def test_adapt_speed(self):
+        """Скорость для пересчёта ширины луча к сроку - медиана трёх последних замеров: один медленный замер
+        (в начале луча или посреди поиска) её не меняет, два подряд - меняют; пока замеров меньше трёх, в счёт
+        и скорость, при которой начальная ширина как раз успевает"""
+        speeds = [4.0]
+        self.assertEqual([sv._adapt_speed(speeds, per) for per in (9.0, 1.0, 1.0, 9.0, 1.0, 1.0, 9.0, 9.0)],
+                         [4.0, 4.0, 1.0, 1.0, 1.0, 1.0, 1.0, 9.0])
 
     def test_out_of_line(self):
         """Сколько своих фишек выйдут из линии (все, кроме самой длинной возрастающей цепочки) - как простым
@@ -791,9 +824,9 @@ class TestBigVariants(unittest.TestCase):
         со всего поля идут с лучом обычным, в 3 и 6 раз шире и с разнообразием лучей, а на 10 x 10, 4 x 15
         и 3 x 40 - нет; на поле 50 x 50, где полная сборка не окупилась, поиски по очереди ROUNDS_EDGE_RUNS идут,
         только если они могут обогнать ответ (edge); поиски по очереди с разнообразием лучей (spread), с широким
-        первым поиском (first) и с первым поиском по скорости (auto) - в конце плана перед жадными установками
-        (в процессах первыми начинаются жадные установки, за ними - они, с первого поиска по скорости и самого
-        широкого)"""
+        первым поиском (first) и с первым поиском по скорости (auto: на 50 x 50 - у самого широкого из spread,
+        на 56 x 56 - с обычным лучом) - в конце плана перед жадными установками (в процессах первыми начинаются
+        жадные установки, за ними - они, с первого поиска по скорости и самого широкого)"""
         rng = random.Random(8)
         small = next(f for f in (random_field(rng, 2, 9) for _ in range(20)) if ch.is_solvable(f))
         costs = np.array([1, 1, 1, 1])
@@ -816,6 +849,10 @@ class TestBigVariants(unittest.TestCase):
             sv._solve_candidates(field, costs, False, True, None, False, True)
             sv._solve_candidates(field, costs, False, True, None, False, True, True)
             sv._solve_candidates(field, costs, False, True, None, False, True, True, True)
+            sv._solve_candidates(random_field(rng, 56, 56), costs, False, True, None, False, False, False, True)
+        greedy = [('greedy', seed) for seed in range(1, sv.GREEDY_ORDERS + 1)]
+        self.assertEqual(plans.pop(), [('rounds', (1, 3136, sv.ROUNDS_SWEEPS, True, sv._auto_spread(3136),
+                                                   sv.ROUNDS_AUTO))] + greedy)
         beams = [[p for kind, p in plan if kind == 'begin' and p[0] == 'beam'] for plan in plans]
         far = [[kind for kind, _ in plan].count('far') for plan in plans]
         self.assertEqual((len(beams[0]), far[0]), (3 + len(sv.BEAM_FAR_VARIANTS + sv.BEAM_FAR_HUGE_EXTRA), 1))
@@ -829,9 +866,8 @@ class TestBigVariants(unittest.TestCase):
         spread = [(k, 2500, sv.ROUNDS_SWEEPS, True, s) for k, s in sv.ROUNDS_SPREAD_RUNS]
         first = [(k, 2500, sv.ROUNDS_SWEEPS, True, s, f)
                  for k, s, f in sv._first_runs(2500) + sv._wide_first_runs(2500)[::-1]]
-        auto = [(1, 2500, sv.ROUNDS_SWEEPS, True, sv._auto_spread(2500), sv.ROUNDS_AUTO)]
+        auto = [(6, 2500, sv.ROUNDS_SWEEPS, True, 64, sv.ROUNDS_AUTO)]
         self.assertEqual(rounds, mid + [[]] * 3 + [edge, [], spread, spread + first, spread + first + auto])
-        greedy = [('greedy', seed) for seed in range(1, sv.GREEDY_ORDERS + 1)]
         self.assertEqual(plans[-3], [('rounds', p) for p in spread] + greedy)
         self.assertEqual(plans[-2], [('rounds', p) for p in spread + first] + greedy)
         self.assertEqual(plans[-1], [('rounds', p) for p in spread + first + auto] + greedy)
@@ -861,10 +897,13 @@ class TestBigVariants(unittest.TestCase):
     def test_auto_first(self):
         """Первый поиск варианта ROUNDS_AUTO (_auto_first): без предела времени - None (вариант не идёт, пробного
         поиска нет); с пределом через сутки - самая большая начальная ширина (ROUNDS_AUTO_MOST, но луч - до
-        BEAM_MAX_WIDTH: на 20 x 20 в 35 раз шире обычного) и срок через много часов; с пределом, до которого меньше
-        запаса на доделку, - None. Пробные поиски - лучом в ROUNDS_AUTO_GAIN * 16 = 20 раз шире обычного
-        (у ROUNDS_WIDE_FIRST_RUNS - 16): такой же поиск на ход, затем по ROUNDS_AUTO_PROBE ходов, пока не пройдёт
-        ROUNDS_AUTO_PROBE_SECONDS (хотя бы один)"""
+        BEAM_MAX_WIDTH: на 20 x 20 в 35 раз шире обычного), она же наибольшая, срок через много часов и луч
+        остальных поисков, как
+        у варианта; с пределом, до которого меньше запаса на доделку, - None. Пробные поиски - с разнообразием
+        варианта, на поле меньше ROUNDS_FIRST_MIN_CELLS клеток лучом в ROUNDS_AUTO_MID_GAIN * 6 = 12 раз шире
+        обычного (у ROUNDS_SPREAD_RUNS - 6), на 56 x 56 - в ROUNDS_AUTO_GAIN * 16 = 20 раз (у ROUNDS_WIDE_FIRST_RUNS -
+        16): такой же поиск на ход, затем по ROUNDS_AUTO_PROBE ходов, пока не пройдёт ROUNDS_AUTO_PROBE_SECONDS
+        (хотя бы один)"""
         field, costs = random_field(random.Random(9), 20, 20), np.array([1, 1, 1, 1])
         distance = sv._manhattan(field)
         unit = sv.BEAM_STATES_PER_CELL * field.size // (2 * distance + 10)
@@ -882,43 +921,150 @@ class TestBigVariants(unittest.TestCase):
         try:
             with mock.patch.object(sv, 'beam', side_effect=logged), mock.patch.object(sv, 'ROUNDS_AUTO_PROBE', 8), \
                     mock.patch.object(sv, 'ROUNDS_AUTO_PROBE_SECONDS', 0):
-                self.assertIsNone(sv._auto_first(field, costs))
+                self.assertIsNone(sv._auto_first(field, costs, 6, 64))
                 self.assertEqual(calls, [])
                 sv.deadline = time.monotonic() + 86400
-                first, until = sv._auto_first(field, costs)
-                self.assertEqual(first, most)
+                first, until, top, scale = sv._auto_first(field, costs, 6, 64)
+                self.assertEqual((first, top, scale), (most, most, 6))
                 self.assertGreater(until, time.monotonic() + 3600)
-                probe = (20 * sv.ROUNDS_MAX_WIDTH, sv._auto_spread(field.size))
+                probe = (12 * sv.ROUNDS_MAX_WIDTH, 64)
                 self.assertEqual(calls, [(1, *probe), (8, *probe)])
                 calls.clear()
                 with mock.patch.object(sv, 'ROUNDS_AUTO_PROBE_SECONDS', 0.5):
-                    self.assertEqual(sv._auto_first(field, costs)[0], most)
+                    self.assertEqual(sv._auto_first(field, costs, 6, 64)[0], most)
                 self.assertGreater(len(calls), 2)
                 self.assertEqual(set(calls[1:]), {(8, *probe)})
+                calls.clear()
+                big = random_field(random.Random(9), 56, 56)
+                spread = sv._auto_spread(big.size)
+                self.assertEqual(sv._auto_first(big, costs, 1, spread)[3], 1)
+                probe = (20 * sv.ROUNDS_MAX_WIDTH, spread)
+                self.assertEqual(calls, [(1, *probe), (8, *probe)])
                 sv.deadline, sv.reserve = time.monotonic() + 1, 10.0
-                self.assertIsNone(sv._auto_first(field, costs))
+                self.assertIsNone(sv._auto_first(field, costs, 6, 64))
         finally:
             sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
         self.assertEqual(sv._manhattan(np.array([[2, 1], [3, E]])), 2)
         self.assertEqual(sv._auto_spread(58 * 58), 256)    # у варианта с первым поиском в 16 раз шире
 
+    def test_auto_first_scale(self):
+        """На поле меньше ROUNDS_FIRST_MIN_CELLS клеток луч остальных поисков варианта ROUNDS_AUTO - как у варианта
+        (ROUNDS_AUTO_MID_REST[1] секунд на ход после первого поиска), если с ним первый поиск успевает стать самым
+        широким; иначе - обычный (ROUNDS_AUTO_MID_REST[0]), а если и с ним первый поиск уже least (в 12 раз шире
+        обычного), вариант не идёт. Срок первого поиска - чтобы вариант кончился за долю ROUNDS_AUTO_SHARE времени
+        до предела"""
+        field, costs = random_field(random.Random(9), 20, 20), np.array([1, 1, 1, 1])
+        most, moves = 35, sv.ROUNDS_AUTO_MOVES * sv._manhattan(field)
+        fast, wide = (rest * moves for rest in sv.ROUNDS_AUTO_MID_REST)     # секунд после первого поиска
+        per = moves * sv._unit_width(field) * sv.ROUNDS_AUTO_STATE      # секунд первого поиска на единицу ширины
+        try:
+            with mock.patch.object(sv, '_probe_state', return_value=sv.ROUNDS_AUTO_STATE):
+                for spend, scale, rest in ((wide + 2 * most * per, 6, wide), (wide + most / 2 * per, 1, fast)):
+                    sv.deadline = time.monotonic() + spend / sv.ROUNDS_AUTO_SHARE
+                    first, until, _, got = sv._auto_first(field, costs, 6, 64)
+                    self.assertEqual((first, got), (min(most, int((spend - rest) / per)), scale))
+                    self.assertAlmostEqual(until - time.monotonic(), spend - rest, delta=1)
+                self.assertLess(first, most)
+                sv.deadline = time.monotonic() + (fast + 6 * per) / sv.ROUNDS_AUTO_SHARE
+                self.assertIsNone(sv._auto_first(field, costs, 6, 64))
+        finally:
+            sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
+
+    def test_auto_first_more(self):
+        """Второй раз варианта ROUNDS_AUTO (_auto_first(..., more=True)): пробные поиски - лучом
+        в ROUNDS_AUTO_MORE_GAIN раз шире предела первого раза (на 20 x 20 - в 35 раз, так в 53), наибольшая ширина -
+        ROUNDS_AUTO_MORE_MOST, но луч - до ROUNDS_AUTO_MORE_WIDTH (там в 114 раз шире обычного); луч остальных
+        поисков - как у варианта (в 6 раз шире), если с ним первый поиск успевает хотя бы least, а не most;
+        если такой первый поиск не успевает и с обычным лучом остальных поисков - None"""
+        field, costs = random_field(random.Random(9), 20, 20), np.array([1, 1, 1, 1])
+        unit, moves = sv._unit_width(field), sv.ROUNDS_AUTO_MOVES * sv._manhattan(field)
+        least = int(np.ceil(sv.ROUNDS_AUTO_MORE_GAIN * min(sv.ROUNDS_AUTO_MOST, sv.BEAM_MAX_WIDTH // unit)))
+        most = min(sv.ROUNDS_AUTO_MORE_MOST, sv.ROUNDS_AUTO_MORE_WIDTH // unit)
+        self.assertEqual((least, most), (53, 114))
+        per = moves * unit * sv.ROUNDS_AUTO_STATE      # секунд первого поиска на единицу ширины
+        try:
+            with mock.patch.object(sv, '_probe_state', return_value=sv.ROUNDS_AUTO_STATE) as probe:
+                sv.deadline = time.monotonic() + 86400
+                first, until, top, scale = sv._auto_first(field, costs, 6, 64, True)
+                self.assertEqual((first, top, scale), (most, most, 6))
+                probe.assert_called_once_with(field, costs, least, 64)
+                sv.deadline = time.monotonic() + (sv.ROUNDS_AUTO_MID_REST[1] * moves + (least + 2) * per) / \
+                    sv.ROUNDS_AUTO_SHARE
+                first, until, top, scale = sv._auto_first(field, costs, 6, 64, True)
+                self.assertEqual((first in (least, least + 1), top, scale), (True, most, 6))
+                sv.deadline = time.monotonic() + (sv.ROUNDS_AUTO_MID_REST[0] * moves + (least - 0.5) * per) / \
+                    sv.ROUNDS_AUTO_SHARE
+                self.assertIsNone(sv._auto_first(field, costs, 6, 64, True))
+        finally:
+            sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
+
+    def test_auto_small(self):
+        """С пределом времени вариант ROUNDS_AUTO идёт и на поле 12 x 12 (разнообразия лучей там нет), если по сумме
+        расстояний фишек при ROUNDS_AUTO_MID_RATIO ходов на её единицу он обгонит ответ; на 11 x 11 - нет"""
+        rng = random.Random(1)
+        flags = []
+
+        def capture(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False):
+            flags.append((spread, auto))
+            return []
+
+        try:
+            with mock.patch.object(sv, '_solve_candidates', side_effect=capture):
+                for rows in (12, 11):
+                    sv.deadline = time.monotonic() + 1800
+                    sv.solve(random_field(rng, rows, rows), np.array([1] * 4))
+        finally:
+            sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
+        self.assertEqual(flags, [(False, True), (False, False)])
+
+    def test_auto_mid_costs(self):
+        """С пределом времени вариант ROUNDS_AUTO идёт и на поле 40 x 40 с ценами 2, где разнообразие лучей
+        не окупается (spread): по сумме расстояний фишек при ROUNDS_AUTO_MID_RATIO ходов на её единицу он обгонит
+        жадную установку; с ценами 4 - нет, без предела времени - тоже нет"""
+        field = random_field(random.Random(3), 40, 40)
+        flags = []
+
+        def capture(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False):
+            flags.append((spread, auto))
+            return []
+
+        try:
+            with mock.patch.object(sv, '_solve_candidates', side_effect=capture):
+                for cost, limit in ((2, 1800), (4, 1800), (2, None)):
+                    sv.deadline = None if limit is None else time.monotonic() + limit
+                    sv.solve(field, np.array([cost] * 4))
+        finally:
+            sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
+        self.assertEqual(flags, [(False, True), (False, False), (False, False)])
+
     def test_auto_variant(self):
-        """Вариант ROUNDS_AUTO идёт с шириной и сроком первого поиска из _auto_first и spread из плана, а если там
-        None, не идёт: все решения None"""
+        """Вариант ROUNDS_AUTO идёт с шириной, сроком и наибольшей шириной первого поиска и лучом остальных поисков
+        из _auto_first (по лучу и spread из плана), а если там None, не идёт: все решения None. Потом, если успевает,
+        - второй раз (_auto_first(..., more=True)): его решения - после решений первого"""
         field, costs = random_field(random.Random(10), 12, 12), np.array([1, 1, 1, 1])
-        param = (1, 144, 8, True, 64, sv.ROUNDS_AUTO)
-        with mock.patch.object(sv, '_auto_first', return_value=None), mock.patch.object(sv, 'solve_rounds') as rounds:
-            self.assertEqual(sv._big_variant('rounds', field, costs, param), [None] * (1 + len(sv.ROUNDS_WINDOWS)))
+        param, size = (6, 144, 8, True, 64, sv.ROUNDS_AUTO), 1 + len(sv.ROUNDS_WINDOWS)
+        with mock.patch.object(sv, '_auto_first', return_value=None) as auto, \
+                mock.patch.object(sv, 'solve_rounds') as rounds:
+            self.assertEqual(sv._big_variant('rounds', field, costs, param), [None] * size)
+            auto.assert_called_once_with(field, costs, 6, 64, False)
             rounds.assert_not_called()
-        with mock.patch.object(sv, '_auto_first', return_value=(3, 123.0)), \
-                mock.patch.object(sv, 'solve_rounds', return_value=[None] * (1 + len(sv.ROUNDS_WINDOWS))) as rounds:
-            sv._big_variant('rounds', field, costs, param)
-            rounds.assert_called_once_with(field, costs, 144, 1, 8, sv.ROUNDS_WINDOWS, True, 64, 3, 123.0)
+        for second in (None, (60, 456.0, 112, 1)):
+            with self.subTest(second=second), \
+                    mock.patch.object(sv, '_auto_first', side_effect=[(3, 123.0, 35, 6), second]) as auto, \
+                    mock.patch.object(sv, 'solve_rounds', return_value=[None] * size) as rounds:
+                found = sv._big_variant('rounds', field, costs, param)
+                self.assertEqual(auto.call_args_list, [mock.call(field, costs, 6, 64, more) for more in (False, True)])
+                calls = [mock.call(field, costs, 144, 6, 8, sv.ROUNDS_WINDOWS, True, 64, 3, 123.0, 35)]
+                if second:
+                    calls.append(mock.call(field, costs, 144, 1, 8, sv.ROUNDS_WINDOWS, True, 64, 60, 456.0, 112))
+                self.assertEqual(rounds.call_args_list, calls)
+                self.assertEqual(found, [None] * size * len(calls))
 
     def test_rounds_until(self):
         """Поиски по очереди со сроком первого поиска (until): первый поиск - со сроком, начальной шириной first
-        и наибольшей ROUNDS_AUTO_MOST (луч - до BEAM_MAX_WIDTH), остальные - без срока; срок прошёл (ширина
-        пересчитывается после каждой пачки ходов) - ходы те же, что у варианта с обычным лучом"""
+        и наибольшей widest (по умолчанию ROUNDS_AUTO_MOST, луч - до BEAM_MAX_WIDTH; first не меньше неё - сразу вся
+        ширина луча, math.inf), остальные - без срока; срок прошёл (ширина пересчитывается после каждой пачки ходов) -
+        ходы те же, что у варианта с обычным лучом"""
         field, costs = random_field(random.Random(11), 12, 12), np.array([1, 1, 1, 1])
         unit = sv._unit_width(field)
         most = min(sv.ROUNDS_AUTO_MOST, sv.BEAM_MAX_WIDTH // unit)
@@ -931,9 +1077,19 @@ class TestBigVariants(unittest.TestCase):
 
         with mock.patch.object(sv, 'beam', side_effect=logged), mock.patch.object(sv, 'BEAM_ADAPT_SECONDS', 0.0):
             past = sv.solve_rounds(field, costs, field.size, 1, 0, (), True, 16, 5, 0.0)
-        self.assertEqual(calls[0], (most * sv.ROUNDS_MAX_WIDTH, (0.0, 5 * unit, unit)))
+            first = calls[0]
+            calls.clear()
+            wide = sv.solve_rounds(field, costs, field.size, 1, 0, (), True, 16, 5, 0.0, 3 * most)
+            second = calls[0]
+            calls.clear()
+            top = sv.solve_rounds(field, costs, field.size, 1, 0, (), True, 16, most, 0.0)
+        self.assertEqual(first, (most * sv.ROUNDS_MAX_WIDTH, (0.0, 5 * unit, unit)))
+        self.assertEqual(second, (3 * most * sv.ROUNDS_MAX_WIDTH, (0.0, 5 * unit, unit)))
+        self.assertEqual(calls[0], (most * sv.ROUNDS_MAX_WIDTH, (0.0, math.inf, unit)))
         self.assertEqual({u for _, u in calls[1:]}, {None})
         self.assertEqual(past, sv.solve_rounds(field, costs, field.size, 1, 0, (), True, 16))
+        self.assertEqual(wide, past)
+        self.assertEqual(top, past)
 
     def test_method_name(self):
         """Названия способов для вывода (answer_method): у поисков по очереди - ширина луча, разнообразие или
@@ -952,6 +1108,15 @@ class TestBigVariants(unittest.TestCase):
                  f'шире, разнообразие 64, окна до {sv.ROUNDS_WINDOWS[1][0]} линий)'),
                 ((spread, 'rounds', (1, 7396, 8, True, 320, sv.ROUNDS_AUTO)), 0, f'{spread} (обычный луч, первый поиск '
                  f'шире - по скорости компьютера, разнообразие 320)'),
+                ((spread, 'rounds', (6, 2500, 8, True, 64, sv.ROUNDS_AUTO)), 3, f'{spread} (луч в 6 раз шире '
+                 f'или обычный, первый поиск шире - по скорости компьютера, разнообразие 64, окна до '
+                 f'{sv.ROUNDS_WINDOWS[2][0]} линий)'),
+                ((spread, 'rounds', (6, 2500, 8, True, 64, sv.ROUNDS_AUTO)), len(sv.ROUNDS_WINDOWS) + 3,
+                 f'{spread} (луч в 6 раз шире или обычный, первый поиск шире - по скорости компьютера, второй раз, '
+                 f'ещё шире, разнообразие 64, окна до {sv.ROUNDS_WINDOWS[1][0]} линий)'),
+                ((spread, 'rounds', (6, 2500, 8, True, 64, sv.ROUNDS_AUTO)), len(sv.ROUNDS_WINDOWS) + 1,
+                 f'{spread} (луч в 6 раз шире или обычный, первый поиск шире - по скорости компьютера, второй раз, '
+                 f'ещё шире, разнообразие 64)'),
                 (('Жадная установка фишек в другом порядке', 'greedy', 5), 0,
                  'Жадная установка фишек в другом порядке (порядок 5)'),
                 (('Лучевой поиск', 'begin', ('beam', {})), 0, 'Лучевой поиск')):
