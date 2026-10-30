@@ -1,4 +1,4 @@
-"""Решение всех тестов папки за общий предел времени: python solve_all.py ПАПКА [-T СЕКУНДЫ] [-mp N] [--cpu]
+"""Решение всех тестов папки за общий предел времени: python solve_all.py ПАПКА [-T СЕКУНДЫ] [-mp N] [--cpu] [-f]
 
 Каждый тест решается отдельным запуском main.py с ключом -t (свой предел времени), ответ - в файле
 <тест>_SOLVED.txt рядом с тестом, как у main.py. Время делится в два круга:
@@ -9,7 +9,9 @@
    остаётся лучшая F из двух кругов.
 Перед первым кругом - пробный запуск на малом случайном поле: компиляция numba. Тесты решаются по очереди, а не одновременно: каждому достаются все ядра и видеокарта. Файлы с ORDER (режим
 проверки) и файлы с ошибками тоже проходят через main.py, их вывод - в журнале. Журнал всех запусков -
-solve_all.log в папке тестов, итог - таблица в конце"""
+solve_all.log в папке тестов, итог - таблица в конце.
+С -f / --force принимаются только полные ответы успешных запусков: поле, цены, ходы и F проверяются.
+Из двух кругов сохраняется полное решение с наибольшей F. Без флага выбор ответа прежний."""
 import os
 import random
 import re
@@ -73,13 +75,23 @@ def cells_of(path):
     return 0
 
 
-def answer_f(path):
-    """F из первой строки файла ответа main.py, None - ответа нет"""
+def answer_f(path, test=None, force=False):
+    """F ответа; с -f проверяется полное решение текущего теста, иначе читается заголовок."""
     try:
+        if force:
+            import numpy as np
+            import checker as ch
+            from main import process_input_data
+            field, costs, _ = process_input_data(test)
+            saved_field, saved_costs, order = process_input_data(path)
+            if not np.array_equal(field, saved_field) or not np.array_equal(costs, saved_costs):
+                return None
+            result = ch.check_order(field, costs, order)
+            return result.target if result.placed == field.size - 1 else None
         with open(path, 'rt', encoding='utf-8') as f:
             m = F_LINE.search(f.readline())
         return int(m.group(1)) if m else None
-    except OSError:
+    except (OSError, ValueError, IndexError, TypeError):
         return None
 
 
@@ -96,7 +108,8 @@ def _kill(proc):
 
 
 def run(test, out, seconds, extra, log, left=None, timeout=None):
-    """Один запуск main.py с пределом seconds (left - сколько осталось общего предела). Возвращает (секунд по часам, упёрся ли в предел, что вывел main.py)"""
+    """Один запуск main.py с пределом seconds (left - сколько осталось общего предела).
+    Возвращает (секунд по часам, упёрся ли в предел, что вывел main.py, код завершения)."""
     cmd = [sys.executable, os.path.join(HERE, 'main.py'), test, out, '-t', f'{seconds:.0f}'] + extra
     env = dict(os.environ, PYTHONIOENCODING='utf-8')
     kw = dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt' else dict(start_new_session=True)
@@ -117,7 +130,7 @@ def run(test, out, seconds, extra, log, left=None, timeout=None):
     text = text.decode('utf-8', errors='replace')
     log.write(text)
     log.flush()
-    return spent, INTERRUPTED_MARK in text or KILLED_MARK in text, text
+    return spent, INTERRUPTED_MARK in text or KILLED_MARK in text, text, proc.returncode
 
 
 def compiled():
@@ -145,7 +158,8 @@ def warm_up(extra, log):
         with open(test, 'wt', encoding='utf-8') as f:
             f.write(f'{ud.DATA_BLOCK_KW}\n{ud.SIZE_LINE_KW} {WARMUP_SIDE} {WARMUP_SIDE}\n' + '\n'.join(rows)
                     + f'\n{ud.BLOCK_END}\n')
-        spent, _, _ = run(test, test + ud.DEFAULT_OUT_FNAME_SUFFIX, 0, extra, log, timeout=WARMUP_TIMEOUT)
+        warm_extra = [a for a in extra if a not in ud.FORCE_SOLVE_ARG]
+        spent, _, _, _ = run(test, test + ud.DEFAULT_OUT_FNAME_SUFFIX, 0, warm_extra, log, timeout=WARMUP_TIMEOUT)
     return spent
 
 
@@ -169,7 +183,7 @@ def main(args):
         elif a in ud.PROC_NUM_ARG and k + 1 < len(args):
             extra += [a, args[k+1]]
             k += 2
-        elif a in ud.CPU_SOLVE_ARG:
+        elif a in ud.CPU_SOLVE_ARG or a in ud.FORCE_SOLVE_ARG:
             extra.append(a)
             k += 1
         elif folder is None and not a.startswith('-'):
@@ -178,6 +192,7 @@ def main(args):
             sys.exit(f'Неизвестный аргумент: {a}\n{__doc__}')
     if folder is None or not os.path.isdir(folder):
         sys.exit(__doc__)
+    force = any(a in ud.FORCE_SOLVE_ARG for a in extra)
     start = time.monotonic()
 
     def left():
@@ -200,9 +215,9 @@ def main(args):
             out = test + ud.DEFAULT_OUT_FNAME_SUFFIX
             share = min(QUICK_SECONDS, (quick_budget - (time.monotonic() - start)) / (len(tests) - i) - overhead)
             seconds = max(5.0, share)
-            spent, cut, text = run(test, out, seconds, extra, log, left())
+            spent, cut, text, code = run(test, out, seconds, extra, log, left())
             overhead = max(overhead, spent - seconds) if cut and KILLED_MARK not in text else overhead
-            f = answer_f(out)
+            f = answer_f(out, test, force) if not force or code == 0 else None
             first[test] = f
             if f is not None:
                 best[test] = f
@@ -220,8 +235,8 @@ def main(args):
                 continue
             out = test + ud.DEFAULT_OUT_FNAME_SUFFIX
             part = test + '.part.txt'
-            spent, cut, text = run(test, part, seconds, extra, log, left())
-            f = answer_f(part)
+            spent, cut, text, code = run(test, part, seconds, extra, log, left())
+            f = answer_f(part, test, force) if not force or code == 0 else None
             if f is not None and (best.get(test) is None or f > best[test]):
                 os.replace(part, out)
                 best[test] = f
