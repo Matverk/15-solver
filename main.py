@@ -1,4 +1,6 @@
 import math
+import os
+import tempfile
 import shutil
 import sys
 import time
@@ -169,19 +171,28 @@ def writeout_result(out_fpath, target_val, field_data, costs, res_order):
     - `field_data` - 2-мерный массив/список состояния поля
     - `costs` - список / 1-мерный массив стоимостей
     - `res_order` - 2-мерный массив/список порядка перемещений"""
-    with open(out_fpath, 'wt', encoding='utf-8') as fout:
-        fout.write(f'{ud.COMMENT} Значение целевой функции: {target_val}\n')    # выгрузка целевой ф.
-        rows, cols = field_data.shape
-        fout.write(f'{ud.DATA_BLOCK_KW}\n{ud.SIZE_LINE_KW} {rows} {cols}\n')    # запись размера в блоке data
-        for field_row in field_data:        # выгрузка строк поля
-            # все числа, кроме пустой клетки
-            fout.write(' '.join(list(map(lambda i: ud.EMPTY_CELL_KW[-1] if i == ud.EMPTY_CELL_VALUE else str(i), field_row)))+'\n')
-        fout.write(f'{ud.BLOCK_END}\n{ud.COST_BLOCK_KW}\n')  # запись начала блока стоимости
-        fout.write(f'{' '.join(map(str, costs))}\n{ud.BLOCK_END}\n')    # строка стоимостей
-        fout.write(f'{ud.ORDER_BLOCK_KW}\n')    # начало блока порядка перемещений
-        for ord_row in res_order:           # выгрузка порядка
-            fout.write(' '.join([str(ord_row[0]), ud.intdir2str[ord_row[-1]]])+'\n')    # первое значение - число, второе превращаем в ключевое слово
-        fout.write(f'{ud.BLOCK_END}')
+    directory = os.path.dirname(os.path.abspath(out_fpath))
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='wt', encoding='utf-8', dir=directory,
+                                         prefix='.solver-', suffix='.tmp', delete=False) as fout:
+            temporary = fout.name
+            fout.write(f'{ud.COMMENT} Значение целевой функции: {target_val}\n')    # выгрузка целевой ф.
+            rows, cols = field_data.shape
+            fout.write(f'{ud.DATA_BLOCK_KW}\n{ud.SIZE_LINE_KW} {rows} {cols}\n')    # запись размера в блоке data
+            for field_row in field_data:        # выгрузка строк поля
+                # все числа, кроме пустой клетки
+                fout.write(' '.join(list(map(lambda i: ud.EMPTY_CELL_KW[-1] if i == ud.EMPTY_CELL_VALUE else str(i), field_row)))+'\n')
+            fout.write(f'{ud.BLOCK_END}\n{ud.COST_BLOCK_KW}\n')  # запись начала блока стоимости
+            fout.write(f'{' '.join(map(str, costs))}\n{ud.BLOCK_END}\n')    # строка стоимостей
+            fout.write(f'{ud.ORDER_BLOCK_KW}\n')    # начало блока порядка перемещений
+            for ord_row in res_order:           # выгрузка порядка
+                fout.write(' '.join([str(ord_row[0]), ud.intdir2str[ord_row[-1]]])+'\n')    # первое значение - число, второе превращаем в ключевое слово
+            fout.write(f'{ud.BLOCK_END}')
+        os.replace(temporary, out_fpath)
+    finally:
+        if temporary is not None and os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 def pop_time_limit(args):
@@ -233,11 +244,49 @@ def pop_workers_num(args):
     return None
 
 
+def pop_choice(args, name, choices, default):
+    """Читает параметр перечисления: --name VALUE или --name=VALUE."""
+    value = default
+    for k in range(len(args) - 1, -1, -1):
+        arg = args[k]
+        if arg == name or arg.startswith(name + '='):
+            if '=' in arg:
+                value, count = arg.partition('=')[2], 1
+            else:
+                value, count = (args[k+1] if k+1 < len(args) else ''), 2
+            del args[k:k+count]
+            if value not in choices:
+                raise ValueError(f'{name}: допустимы {", ".join(choices)}, задано {value!r}')
+    return value
+
+
+def usage():
+    return f"""Использование: python main.py <входной файл> [<выходной файл>] [параметры]
+  -f, --force             Собрать все фишки; выбрать наибольшую F среди найденных полных решений.
+                          Если полного решения к сроку нет — ошибка, файл не записывается.
+  -t, --time СЕКУНДЫ      Предел времени (по умолчанию {ud.TIME_LIMIT:g} с; 0 — без предела).
+  -mp, --processes ЧИСЛО  Число параллельных процессов (0 — автоматически).
+  --cpu                   Решать только на процессоре.
+  --gpu-rounds РЕЖИМ      limited, full, spread (по умолчанию spread).
+  --gpu-budget РЕЖИМ      fixed, adaptive (по умолчанию fixed).
+  -h, --help              Эта справка.
+Без --force выбирается наибольшая F, в том числе у частично собранного поля.
+Непустой ORDER во входном файле проверяется; с --force он должен собирать поле полностью.
+Выход: 0 — успех; 1 — ошибка входа; 2 — с --force не найдено полного решения к сроку.
+Предел проверяется между шагами поиска; отдельная операция JIT/CUDA может закончиться позже."""
+
+
 # ======================== Программа начинается тут ========================
 if __name__ == '__main__':
     try:
         time_start = time.monotonic()
         args = sys.argv[1:]
+        if pop_flag(args, '-h', '--help'):
+            print(usage())
+            sys.exit(0)
+        force = pop_flag(args, *ud.FORCE_SOLVE_ARG)
+        sv.GPU_ROUNDS_MODE = pop_choice(args, '--gpu-rounds', sv.GPU_ROUNDS_MODES, sv.GPU_ROUNDS_MODE)
+        sv.GPU_ROUNDS_BUDGET = pop_choice(args, '--gpu-budget', sv.GPU_ROUNDS_BUDGETS, sv.GPU_ROUNDS_BUDGET)
         time_limit = pop_time_limit(args)   # предел времени решения, с
         sv.workers = pop_workers_num(args)  # принудительный максимум параллельных процессов
         cpu_only = pop_flag(args, '--cpu')  # лучевой поиск только на процессоре, без видеокарты
@@ -247,6 +296,8 @@ if __name__ == '__main__':
         if time_limit is None:
             time_limit = ud.TIME_LIMIT
         input_fpath, output_fpath = None, None
+        if len(args) > 2:
+            raise ValueError('Ожидаются входной и необязательный выходной файл; см. --help')
         if len(args) > 1:
             input_fpath, output_fpath = args[0], args[1]
         elif args:
@@ -262,11 +313,15 @@ if __name__ == '__main__':
             time_validate_end = time.perf_counter()
             print(f'{ud.TIME_LOG_KW} Чтение входного файла и валидация - за {time_validate_end-time_input_read_start:f} с')
             if not ch.is_solvable(field):
+                if force:
+                    raise ValueError('Из этого расположения нельзя собрать поле полностью (--force)')
                 print(f'{ud.WARN_LOG_KW} Из этого расположения нельзя собрать поле полностью')
             if len(order):  # задан ORDER - режим проверки
                 try:
                     time_solve_end = time.perf_counter()
                     result = ch.check_order(field, costs, order)
+                    if force and result.placed != field.size - 1:
+                        raise ValueError('ORDER не собирает поле полностью (--force)')
                     time_chk_end = time.perf_counter()
                     print(f'{ud.TIME_LOG_KW} Проверка решения - за {time_chk_end-time_solve_end:f} с')
                 except ch.OrderError as e:
@@ -295,7 +350,7 @@ if __name__ == '__main__':
                 else:
                     print(f'{ud.WARN_LOG_KW} Видеокарта недоступна (нужны NVIDIA CUDA и pip install -r requirements-gpu.txt) => все способы решения на процессоре')
                 time_solve_start = time.perf_counter()
-                order = np.array(sv.solve(field, costs), dtype=int).reshape(-1, 2)
+                order = np.array(sv.solve(field, costs, force=force), dtype=int).reshape(-1, 2)
                 time_solve_end = time.perf_counter()
                 if sv.progress is not None:
                     sv.progress.done()
@@ -303,8 +358,10 @@ if __name__ == '__main__':
                 if sv.answer_method:
                     print(f'{ud.INFO_LOG_KW} Лучший ответ дал способ "{sv.answer_method}"')
                 if sv.interrupted:
-                    print(f'{ud.WARN_LOG_KW} Предел времени: часть способов решения закончена раньше (остаток - сборкой) или не начата, ответ - лучший из них')
+                    print(f'{ud.WARN_LOG_KW} Предел времени: часть способов прервана или не начата; ответ — лучший найденный' + (' полный' if force else ''))
                 result = ch.check_order(field, costs, order)    # решение проверяется независимо
+                if force and result.placed != field.size - 1:
+                    raise sv.ForceTimeoutError('Полное решение не найдено (--force); файл не записан')
                 time_chk_end = time.perf_counter()
                 print(f'{ud.TIME_LOG_KW} Проверка решения - за {time_chk_end-time_solve_end:f} с')
                 print(f'{ud.INFO_LOG_KW} ORDER построен')
@@ -318,11 +375,10 @@ if __name__ == '__main__':
             print(f'{ud.INFO_LOG_KW} Фишек на своих местах: {result.placed} из {field.size-1}')
             print(f'{ud.INFO_LOG_KW} Целевая функция F = {ud.TILE_REWARD} * {result.placed} - {result.cost} = {result.target}')
         else:
-            raise ValueError(f"\nИспользование:\n<входной файл> [<выходной файл>] [{' | '.join(ud.TIME_LIM_ARG)} <секунды>] [{' | '.join(ud.PROC_NUM_ARG)} <число>] [{' | '.join(ud.CPU_SOLVE_ARG)}]\n"
-                             f"\t{' | '.join(ud.TIME_LIM_ARG)} - предел времени решения (по умолчанию {ud.TIME_LIMIT:g} с, 0 - без предела): "
-                             "ответ - лучший из способов решения к сроку\n"
-                             f"\t{' | '.join(ud.PROC_NUM_ARG)} - принудительное задание числа параллельных процессов при проверке всех способов\n"
-                             f"\t{' | '.join(ud.CPU_SOLVE_ARG)} - решать только на процессоре (по умолчанию один из способов - на видеокарте, если она есть)")
+            raise ValueError(usage())
+    except sv.ForceTimeoutError as e:
+        print(f'{ud.ERROR_LOG_KW} {e}', file=sys.stderr)
+        sys.exit(2)
     except Exception as e:
-        print(f'{ud.ERROR_LOG_KW} {e}')
-        raise
+        print(f'{ud.ERROR_LOG_KW} {e}', file=sys.stderr)
+        sys.exit(1)

@@ -71,7 +71,7 @@
    с разнообразием лучей (ROUNDS_FIRST_RUNS, ROUNDS_WIDE_FIRST_RUNS; поле до 86 x 86 - со всего поля, больше -
    с области 86 x 86): обычный луч на таком поле застревает, а этот собирает почти всё поле (70 x 70: F 130 664,
    у остальных способов - до 35 806). Они идут, если полная сборка окупается или по сумме расстояний фишек
-   видно, что окупится (до 85 x 85 - 86 x 86). С пределом времени на полях от 20 x 20 до 92 x 92 есть ещё вариант,
+   видно, что окупится (до 85 x 85 - 86 x 86). С пределом времени на полях от 12 x 12 до 92 x 92 есть ещё вариант,
    где первый поиск шире, насколько успевает по замеренной скорости компьютера (ROUNDS_AUTO): ширина его луча
    меняется на ходу, чтобы вариант кончился к сроку; если он кончился рано (луч упёрся в предел ширины), он идёт
    ещё раз с первым поиском шире. Если есть видеокарта (gpubeam.py, GPU_BEAM), вариант с широким первым поиском
@@ -142,6 +142,16 @@ FAST_POLISH_SPARE = 1.0     # место в массивах пути - с за�
 DEEP_POLISH_SHAPES = ((4, 4), (3, 5), (5, 3))     # не больше 16 клеток: _box_path отводит клетке 4 бита
 DEEP_POLISH_LIGHT_MOVES = 4000
 DEEP_POLISH_HEAVY_MOVES = 400
+# ответ solve (лучшее из решений способов) доводится ещё (_final_polish): решениям длиннее DEEP_POLISH_LIGHT_MOVES
+# ходов deep_polish даёт один лёгкий проход (их десятки, тяжёлые проходы на всех не успели бы к сроку), а ответ
+# один. Проходы FINAL_POLISH_STEPS (формы прямоугольников, предел состояний поиска, длина участка, конфликты
+# в линиях) идут по кругу, пока круг что-то даёт, но не больше FINAL_POLISH_ROUNDS кругов. На ответах e2e круги
+# дали 86 x 86 +540 и +58 F (20 и 15 с), 70 x 70 +448, +32 и +24 (13, 11 и 9 с), 58 x 58 +148 и +8 (8 и 6 с),
+# 50 x 50 +74, 30 x 30 +52 (с ценами 3 - +120), 25 x 25 +14, 20 x 20 +12, 15 x 15 +22 (по 1-4 с), а следующие
+# ничего
+FINAL_POLISH_STEPS = ((DEEP_POLISH_SHAPES, 20000, 30, False), (DEEP_POLISH_SHAPES, 50000, 40, False),
+                      (((2, 6), (6, 2), (2, 8), (8, 2)), 20000, 30, False), (DEEP_POLISH_SHAPES, 20000, 30, True))
+FINAL_POLISH_ROUNDS = 3
 # результаты поисков в окне при глубокой переоптимизации (кроме самой лёгкой): одни и те же участки ищутся
 # снова при повторных проходах и у разных вариантов решения одного поля (у них общие куски). Ключ - вид
 # поиска, размеры окна, цены, расположение в окне (фишки - номера их клеток в конечном расположении окна),
@@ -290,6 +300,14 @@ BEAM_ADAPT_SKIP = 32
 # времени (запуски ядер из Python)
 GPU_BEAM = False
 GPU_FIRST_SCALE = 16
+# Сохранённые настройки из веток GPU: limited — начало с области до ROUNDS_FIRST_MAX_CELLS,
+# full — весь размер при auto без first, самый широкий первый поиск; spread — там же большее разнообразие.
+# fixed — постоянная ширина, adaptive — подстраивать её к сроку (_gpu_until, бывшая ветка gpu-until).
+# Режим выбирается до solve; политика срока передаётся в параметрах задачи и сохраняется при spawn.
+GPU_ROUNDS_MODES = ('limited', 'full', 'spread')
+GPU_ROUNDS_BUDGETS = ('fixed', 'adaptive')
+GPU_ROUNDS_MODE = 'spread'
+GPU_ROUNDS_BUDGET = 'fixed'
 GPU_BEAM_MIN_WIDTH = 4096
 GPU_BEAM_BATCH = 64     # ходов за один вызов gpubeam.Beam.run (не больше): между вызовами проверяется предел времени
 # общее начало путей луча на видеокарте записывается ходами чаще (_commit_parents): не реже чем через столько ходов
@@ -542,7 +560,7 @@ ROUNDS_AUTO_RATIO = 1.56
 # (ROUNDS_AUTO_MOST, луч - до BEAM_MAX_WIDTH), остальные поиски - с обычным лучом (ROUNDS_AUTO_MID_REST[0];
 # 30 x 30 - 50 x 50: 0,0032-0,0048 с): первый поиск шире важнее, на 50 x 50 с первым поиском в 24 раза шире
 # и обычным лучом остальных - 118 801 за 16 минут, с лучом в 6 раз шире - 119 007 за 26
-ROUNDS_AUTO_MID_MIN_CELLS = 20 * 20
+ROUNDS_AUTO_MID_MIN_CELLS = 12 * 12
 ROUNDS_AUTO_MID_GAIN = 2.0
 ROUNDS_AUTO_MID_REST = (5.8e-3, 1.5e-2)
 # с ценами ходов выше 1 варианты ROUNDS_SPREAD_RUNS часто не идут: при ROUNDS_SPREAD_RATIO ходов на единицу суммы
@@ -601,6 +619,47 @@ interrupted = False
 # какой способ решения дал ответ solve (его выводит main.py): вариант сборки или жадной установки (_solve_general),
 # точный поиск или способ из плана (_method_name)
 answer_method = None
+# Контекст одного solve: процессы получают режим явно через initializer.
+_force = False
+_force_state = None
+
+
+class ForceTimeoutError(TimeoutError):
+    """За отведённое время не найдено ни одного полного решения."""
+
+
+class _ForceDeadline(Exception):
+    """Внутренняя кооперативная остановка; не путать с неудачей поиска пути."""
+
+
+def _check_force_time():
+    global interrupted
+    if _force and deadline is not None and time.monotonic() >= deadline:
+        interrupted = True
+        raise _ForceDeadline
+
+
+def _remember_full(field, costs, moves):
+    """Сохраняет полный ответ до следующего поиска, который может не успеть."""
+    if _force_state is None or not np.array_equal(field, _force_state['field']):
+        return
+    value = _score(field, costs, moves)
+    if value > _force_state['value']:
+        _force_state.update(value=value, moves=list(moves), method=answer_method)
+
+
+def _complete(field, costs, moves):
+    """В force частичный метод становится началом полной сборки."""
+    if not _force:
+        return moves
+    result = ch.check_order(field, costs, moves)
+    if result.placed < field.size - 1:
+        _check_force_time()
+        tail = construct(result.final_field, costs)
+        moves = list(moves) + tail
+    _remember_full(field, costs, moves)
+    return moves
+
 NO_MOVES_METHOD = 'Без ходов: ни один способ не дал F больше, чем у поля без ходов'
 # память на процесс способов решения (worker_count). Пик процесса - до 0,95 ГБ: у поисков по очереди на 40 x 40 -
 # 86 x 86 - 0,45-0,95 ГБ (больше всего - 85 x 85 и 86 x 86 со всего поля с первым поиском в 10-11 раз шире),
@@ -778,6 +837,7 @@ class Board:
     # ---------------------------------------- базовые операции ----------------------------------------
     def step_blank(self, j):
         """Свободная клетка переходит в соседнюю клетку j, фишка из j едет в свободную клетку"""
+        _check_force_time()
         z = self.blank
         tile = self.cells[j]
         self.cells[z] = tile
@@ -812,6 +872,7 @@ class Board:
         seen[start], g[start] = st, 0
         heap = [(h(start), 0, start)]
         while heap:
+            _check_force_time()
             _, neg_g, i = heapq.heappop(heap)
             gi = -neg_g
             if gi > g[i]:
@@ -931,6 +992,7 @@ class Board:
         heap = [(h(start), 0, start)]
         found = []
         while heap and remaining:
+            _check_force_time()
             _, neg_g, i = heapq.heappop(heap)
             gi = -neg_g
             if gi > g[i]:
@@ -998,6 +1060,7 @@ class Board:
         # оценка может превышать точную стоимость на первом шаге (свободная клетка уже перед фишкой), отсюда запас
         budget = float('inf') if budget is None else budget + self.pair_cost
         while heap:
+            _check_force_time()
             f, neg_g, state = heapq.heappop(heap)
             if f > budget:
                 break       # дешевле предела пути нет
@@ -1135,6 +1198,7 @@ class Board:
         out = {}
         left = len(goals)
         while heap:
+            _check_force_time()
             d, i = heapq.heappop(heap)
             if d > dist[i]:
                 continue
@@ -1172,6 +1236,7 @@ class Board:
         parent = {start: None}
         heap = [(0, start)]
         while heap:
+            _check_force_time()
             d, state = heapq.heappop(heap)
             if d > dist[state]:
                 continue
@@ -1328,11 +1393,12 @@ class Board:
         blocks = [set() for _ in range(((self.rows + size - 1) // size) * blocks_in_row)]
         where = {}
         for t in range(1, self.size):
-            if not self.locked[t-1] and min_step * self._manhattan(self.pos[t], t-1) < self.reward:
+            if not self.locked[t-1] and (_force or min_step * self._manhattan(self.pos[t], t-1) < self.reward):
                 where[t] = block_of[self.pos[t]]
                 blocks[where[t]].add(t)
         c_down, c_up, c_right, c_left = self.blank_costs
         while True:
+            _check_force_time()
             zr, zc = self.row_of[self.blank], self.col_of[self.blank]
             order = []
             for k, tiles in enumerate(blocks):
@@ -1351,7 +1417,7 @@ class Board:
                         continue
                     push = self.route_estimate(self.pos[t], t-1)
                     travel = self._wdist(self.blank, self.pos[t], self.blank_costs)
-                    if (push + travel if pay_travel else push) >= self.reward:
+                    if not _force and (push + travel if pay_travel else push) >= self.reward:
                         continue
                     est = push + travel if noise is None else (push + travel) * noise[t]
                     if best_est is None or est < best_est or est == best_est and t < best_tile:
@@ -1361,13 +1427,13 @@ class Board:
             blocks[where.pop(best_tile)].discard(best_tile)
             snap = self._snapshot()
             try:
-                self.move_tile(best_tile, best_tile-1, self.reward + (0 if pay_travel else best_travel))
+                self.move_tile(best_tile, best_tile-1, None if _force else self.reward + (0 if pay_travel else best_travel))
                 spent = self._cost_since(snap)
                 placed = True
             except RuntimeError:
                 placed = False
             moved = {tile for tile, _ in self.moves[snap[1]:]}
-            if placed and spent - (0 if pay_travel else best_travel) < self.reward:
+            if placed and (_force or spent - (0 if pay_travel else best_travel) < self.reward):
                 for tile in moved:    # закрепляем и те, что попали на место попутно
                     if self.pos[tile] == tile-1 and not self.locked[tile-1]:
                         self.locked[tile-1] = 1
@@ -1417,13 +1483,18 @@ class Board:
         dist = {start: 0}
         parent = {start: None}
         best_state, best_val = start, score(start)
+        goal = tuple(i+1 if i < self.size-1 else EMPTY for i in cells)
         heap = [(0, start)]
         while heap:
+            _check_force_time()
             d, state = heapq.heappop(heap)
             if d > dist[state]:
                 continue
+            if _force and state == goal:
+                best_state = state
+                break  # Дейкстра: самое дешёвое полное решение блока
             val = score(state) - d
-            if val > best_val:
+            if not _force and val > best_val:
                 best_state, best_val = state, val
             zk = state.index(EMPTY)
             for j, kind in self.nbrs[cells[zk]]:
@@ -1438,6 +1509,8 @@ class Board:
                     dist[nxt] = nd
                     parent[nxt] = state
                     heapq.heappush(heap, (nd, nxt))
+        if _force and best_state != goal:
+            raise ValueError('Оставшийся блок нельзя собрать полностью')
         path = []
         state = best_state
         while parent[state] is not None:
@@ -1460,6 +1533,8 @@ def best_prefix(field, costs, moves):
     cost_of = {d: int(costs[ud.intdir2costidx[d]]) for d in ud.intdir2costidx}
     cost = 0
     best_val, best_len = ud.TILE_REWARD * placed, 0
+    if _force and placed != field.size - 1:
+        best_val, best_len = -float('inf'), len(moves)
     for k, (tile, direction) in enumerate(moves, start=1):
         src = pos[tile]
         dst = src + offset[direction]
@@ -1467,9 +1542,12 @@ def best_prefix(field, costs, moves):
         placed += (dst == tile-1) - (src == tile-1)
         cost += cost_of[direction]
         val = ud.TILE_REWARD * placed - cost
-        if val > best_val:
+        if val > best_val and (not _force or placed == field.size - 1):
             best_val, best_len = val, k
-    return moves[:best_len]
+    answer = moves[:best_len]
+    if _force:
+        _remember_full(field, costs, answer)
+    return answer
 
 
 def _score(field, costs, moves):
@@ -1494,17 +1572,62 @@ def _score(field, costs, moves):
         cost = int(cost_of[dirs].sum())
     else:
         cost = 0
-    return ud.TILE_REWARD * int(np.count_nonzero(flat[:-1] == np.arange(1, flat.size))) - cost
+    placed = int(np.count_nonzero(flat[:-1] == np.arange(1, flat.size)))
+    return -float('inf') if _force and placed != field.size - 1 else ud.TILE_REWARD * placed - cost
 
 
-def solve(field, costs, rounds=True):
+def solve(field, costs, rounds=True, force=False):
+    """Лучший найденный ORDER. force=True допускает только полностью собранное поле.
+
+    При force нерешаемый вход отклоняется сразу; если к deadline полного ответа
+    нет, возникает ForceTimeoutError. Глобальный оптимум не обещается.
+    """
+    global _force, _force_state, answer_method, interrupted
+    previous = _force, _force_state
+    if force and not previous[0]:
+        interrupted = False
+        answer_method = None
+    _force = bool(force)
+    _force_state = {'field': field, 'value': -float('inf'), 'moves': None, 'method': None} if force else None
+    try:
+        if force:
+            ch.validate_field(field)
+            if not ch.is_solvable(field):
+                raise ValueError('Из этого расположения нельзя собрать поле полностью (--force)')
+            if ch.count_placed(field) == field.size - 1:
+                answer_method = 'Поле уже собрано'
+                return []
+            _check_force_time()
+        try:
+            moves = _solve(field, costs, rounds)
+            if force:
+                moves = best_prefix(field, costs, _complete(field, costs, moves))
+                _remember_full(field, costs, moves)
+        except (_ForceDeadline, ForceTimeoutError):
+            interrupted = True
+            if not force:
+                raise
+        if force:
+            if _force_state['moves'] is None:
+                raise ForceTimeoutError('За отведённое время полное решение не найдено (--force); файл не записан')
+            moves = _force_state['moves']
+            if interrupted:
+                answer_method = _force_state['method'] or 'Лучшее найденное полное решение'
+        return moves
+    except _ForceDeadline:
+        raise ForceTimeoutError('За отведённое время полное решение не найдено (--force); файл не записан') from None
+    finally:
+        _force, _force_state = previous
+
+
+def _solve(field, costs, rounds=True):
     """Возвращает ORDER - список [фишка, направление] с как можно большей целевой функцией.
     rounds=False - без поисков по очереди со сборкой линий (solve_rounds). Какой способ дал ответ - в answer_method"""
     global reserve, answer_method
     rows, cols = field.shape
     if rows == 1 or cols == 1:  # поле-линейка: порядок фишек не меняется, выбираем только место свободной клетки
         variants = []
-        for end in (0, field.size-1):
+        for end in ((field.size-1,) if _force else (0, field.size-1)):
             board = Board(field, costs)
             board.route_blank(end)
             variants.append(best_prefix(field, costs, board.moves))
@@ -1521,7 +1644,7 @@ def solve(field, costs, rounds=True):
     most = field.size - (1 if solvable else 2)     # наибольшее P
 
     def score(moves):
-        return ch.check_order(field, costs, moves).target
+        return _score(field, costs, moves)
 
     if exact_search_fits(rows, cols):
         # точный поиск лучшего решения с P = most (у решаемого поля и с P = most - 1) дешевле быстрого решения.
@@ -1533,7 +1656,7 @@ def solve(field, costs, rounds=True):
             moves = best_prefix(field, costs, moves)
             if score(moves) > score(quick):
                 quick, quick_method = moves, 'Точный поиск'
-        if done and ud.TILE_REWARD * most - score(quick) <= fewer_tiles_bound(field, costs, most, 2 if solvable else 1):
+        if done and (_force or ud.TILE_REWARD * most - score(quick) <= fewer_tiles_bound(field, costs, most, 2 if solvable else 1)):
             answer_method = f'{quick_method} (точный поиск доказал: это оптимум)'
             return quick
     else:
@@ -1562,22 +1685,28 @@ def solve(field, costs, rounds=True):
     try:
         try:
             found = _solve_candidates(field, costs, full, rounds, pool, edge, spread, first, auto)
+        except (_ForceDeadline, ForceTimeoutError):
+            raise
         except Exception:
             if pool is None:
                 raise
             # процессы не запустились или прервались (например, программа, вызвавшая решатель, запускает свой код
             # без проверки __name__ == '__main__') - по очереди в этом процессе
             found = _solve_candidates(field, costs, full, rounds, None, edge, spread, first, auto)
+        top = _score(field, costs, best)
+        for moves, name in found:   # из ответов лучший (при равной F - раньше найденный)
+            if moves is not None:
+                value = _score(field, costs, moves)
+                if value > top:
+                    best, top, method = moves, value, name
+                    if _force:
+                        _remember_full(field, costs, best)
+        # доводка - с тем же запасом на доделку, что у способов: кончается раньше предела на долю запаса
+        best = _final_polish(field, costs, best)
     finally:
         reserve = outer
         if pool is not None:
             pool.shutdown(cancel_futures=True)
-    top = _score(field, costs, best)
-    for moves, name in found:   # из ответов лучший (при равной F - раньше найденный)
-        if moves is not None:
-            value = _score(field, costs, moves)
-            if value > top:
-                best, top, method = moves, value, name
     answer_method = method if best else NO_MOVES_METHOD
     return best
 
@@ -1672,27 +1801,34 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
             param = (k, min(field.size, ROUNDS_SPREAD_MAX_CELLS), ROUNDS_SWEEPS, True, s, ROUNDS_AUTO)
         plan.append(('Поиски по очереди с разнообразием лучей', 'rounds', param))
     if (first or auto and field.size >= ROUNDS_FIRST_MIN_CELLS) and gpu_ready():
-        # самый широкий из первых поисков, на видеокарте ещё шире; начинается раньше всех. Там, где из них идёт только
-        # вариант по скорости (88 x 88 - 92 x 92), - со всего поля, как он (с области 86 x 86 и краями сборкой
-        # он слабее: 88 x 88 - 53 558, на 90 x 90 полное решение дороже награды), и с самым большим разнообразием
-        # (88 x 88: 288 и луч в 144 раза шире - F 91 592, 160 и в 160 раз - 49 826; 92 x 92: 256 и в 128 раз -
-        # 57 734, 144 и в 144 раза - полное решение дороже награды). На полях меньше ROUNDS_FIRST_MIN_CELLS клеток его
-        # нет: ширина луча там постоянная, а не к сроку, и не замерена
-        if not first:
-            start = field.size
-            runs = _first_runs(start) + _wide_first_runs(start)
-        k, s, f = max(runs, key=lambda r: r[2] if first else (r[1], r[2]))
         plan.append(('Поиски по очереди с разнообразием лучей', 'rounds',
-                     (k, start, ROUNDS_SWEEPS, True, s, f * GPU_FIRST_SCALE, True)))
+                     _gpu_rounds_param(field.size, first)))
     if field.size >= REACH_MIN_CELLS and (not full or field.size >= REACH_FULL_MIN_CELLS):
         if gpu_ready() and not any(p[1] == 'rounds' and p[2][-1] is True for p in plan):
             plan.append(('Лучевой поиск по близким фишкам', 'reach_gpu', max(REACH_STEPS)))
         plan += [('Лучевой поиск по близким фишкам', 'reach', steps) for steps in REACH_STEPS[::-1]]
-    if not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
+    if (not full or _force) and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
     found = _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool)
     return [(moves, _method_name(*step, index)) for step, variant in zip(plan, found) if variant is not None
             for index, moves in enumerate(variant)]
+
+
+def _gpu_rounds_param(cells, first):
+    """Параметры сохранённого GPU-варианта для _big_variant. Исторические full/spread начинали со всего
+    поля, когда идёт только auto; вместе с CPU first область у всех вариантов ограничена одним пределом.
+    Политика ширины передаётся в задаче, поэтому процессам не нужны изменённые globals родителя."""
+    if GPU_ROUNDS_MODE not in GPU_ROUNDS_MODES:
+        raise ValueError(f'Неизвестный GPU-вариант: {GPU_ROUNDS_MODE}')
+    if GPU_ROUNDS_BUDGET not in GPU_ROUNDS_BUDGETS:
+        raise ValueError(f'Неизвестная политика времени GPU: {GPU_ROUNDS_BUDGET}')
+    start = min(cells, ROUNDS_FIRST_MAX_CELLS) if first or GPU_ROUNDS_MODE == 'limited' else cells
+    runs = _first_runs(start) + _wide_first_runs(start)
+    diverse = not first and GPU_ROUNDS_MODE == 'spread'
+    k, spread, width = max(runs, key=lambda r: (r[1], r[2]) if diverse else r[2])
+    param = (k, start, ROUNDS_SWEEPS, True, spread, width * GPU_FIRST_SCALE)
+    # Старый tuple (..., first, True) по-прежнему означает постоянную ширину.
+    return param + (('adaptive', True) if GPU_ROUNDS_BUDGET == 'adaptive' else (True,))
 
 
 def _method_name(title, kind, param, index=0):
@@ -1701,6 +1837,7 @@ def _method_name(title, kind, param, index=0):
     (index - номер решения варианта, _big_variant), у жадной установки - номер порядка"""
     if kind == 'rounds':
         k, start, sweeps, center, spread, *first = param
+        on_gpu = len(first) > 1 and first[-1] is True
 
         def times(k):
             return f'в {k} {"раза" if k % 10 in (2, 3, 4) and k % 100 not in (12, 13, 14) else "раз"} шире'
@@ -1714,7 +1851,11 @@ def _method_name(title, kind, param, index=0):
                 parts.append('второй раз, ещё шире')
                 index -= 1 + len(ROUNDS_WINDOWS)
         elif first:
-            parts.append(f'первый поиск {times(first[0])}' + (' на видеокарте' if first[1:] == [True] else ''))
+            parts.append(f'первый поиск {times(first[0])}' + (' на видеокарте' if on_gpu else ''))
+        if first[-2:] == ['adaptive', True]:
+            parts.append('ширина к сроку')
+        if on_gpu:
+            parts.append(f'с области до {start} клеток')
         if spread:
             parts.append(f'разнообразие {spread}')
         else:
@@ -1827,6 +1968,24 @@ def _auto_first(field, costs, scale, spread, more=False):
     return min(most, int(first)), time.monotonic() + budget, most, scale
 
 
+def _gpu_until(field, costs, spread):
+    """Срок первого поиска варианта с первым поиском на видеокарте (луч - к сроку, beam(..., until)), как
+    у _auto_first: чтобы вариант кончился за долю ROUNDS_AUTO_SHARE времени до предела без запаса на доделку,
+    а после первого поиска - ROUNDS_AUTO_REST секунд на ход при замеренной (_probe_state) скорости процессора
+    (остальные поиски - на нём). None - нет предела времени или пробный поиск кончился раньше (тогда ширина
+    постоянная)"""
+    if deadline is None:
+        return None
+    least = math.ceil(ROUNDS_AUTO_GAIN * max(f for _, _, f in _first_runs(field.size) + _wide_first_runs(field.size)))
+    state = _probe_state(field, costs, least, spread)
+    if state is None:
+        return None
+    moves = ROUNDS_AUTO_MOVES * max(1, _manhattan(field))
+    budget = (ROUNDS_AUTO_SHARE * (deadline - time.monotonic() - reserve)
+              - ROUNDS_AUTO_REST * moves * state / ROUNDS_AUTO_STATE)
+    return time.monotonic() + max(0.0, budget)
+
+
 def _probe_state(field, costs, k, spread):
     """Секунд на расположение луча в k раз шире обычного (с разнообразием spread, как у первого поиска поисков
     по очереди) у пробных поисков ROUNDS_AUTO_PROBE ходов, самого быстрого из тех, что идут ROUNDS_AUTO_PROBE_SECONDS
@@ -1894,7 +2053,7 @@ def _greedy_order(field, costs, seed):
         board = Board(field, costs)
         for pay_travel in passes:
             board.place_cheap_tiles(pay_travel, noise)
-        found.append(best_prefix(field, costs, board.moves))
+        found.append(best_prefix(field, costs, _complete(field, costs, board.moves)))
     return polish(field, costs, max(found, key=lambda m: ch.check_order(field, costs, m).target))
 
 
@@ -1978,6 +2137,35 @@ def _reach_beam(field, costs, steps, gpu=False):
 
 
 def _candidates(field, costs, kind, param):
+    """Отдельный checkpoint способа, в том числе в spawn-процессе.
+
+    Полная сборка не теряется, если её доводка или следующий вариант не
+    успевают. Снаружи результат остаётся списком кандидатов, как без force.
+    """
+    global _force_state, interrupted
+    if not _force:
+        return _candidate_paths(field, costs, kind, param)
+    outer = _force_state
+    state = {'field': field, 'value': -float('inf'), 'moves': None, 'method': None}
+    _force_state = state
+    try:
+        try:
+            found = _candidate_paths(field, costs, kind, param)
+        except (_ForceDeadline, ForceTimeoutError):
+            interrupted = True
+            found = [state['moves']]
+        # GPU failure handling may have returned None after a complete CPU stage.
+        values = [_score(field, costs, m) for m in found if m is not None]
+        if state['moves'] is not None and (not values or state['value'] > max(values)):
+            found = [state['moves']] + found[1:]
+        return found
+    finally:
+        _force_state = outer
+        if state['moves'] is not None:
+            _remember_full(field, costs, state['moves'])
+
+
+def _candidate_paths(field, costs, kind, param):
     """Решения поля одним способом (список; None - решения нет), каждое доведено глубокой переоптимизацией
     и обрезано до лучшего префикса: 'begin' - начало методом, остаток - обычным решением (param - метод
     и параметры для _begin); 'finish' - param - уже найденное решение; 'far' - поиски «сначала дальние фишки»
@@ -2000,6 +2188,7 @@ def _candidates(field, costs, kind, param):
     for moves in found:
         if moves is not None:
             _report('Переоптимизация ходов', True)
+            moves = _complete(field, costs, moves)
             moves = best_prefix(field, costs, deep_polish(field, costs, moves))
         done.append(moves)
     return done
@@ -2018,7 +2207,7 @@ def _solve_general(field, costs, details=False):
     # (жадная установка получает не больше ~80% этой суммы), а после сборки - если та поставила все фишки
     count = len(CONSTRUCT_VARIANTS) if field.size <= PORTFOLIO_MAX_CELLS else 1
     lower, gain = full_solve_bounds(field, costs)
-    if field.size > SKIP_HOPELESS_MIN_CELLS and lower >= gain:
+    if not _force and field.size > SKIP_HOPELESS_MIN_CELLS and lower >= gain:
         count = 0
         _report(f'Полная сборка пропущена (стоит от {lower:_}, даёт {gain:_})'.replace('_', ' '), True)
     built = []  # (F, номер варианта, лучший префикс переоптимизированной сборки)
@@ -2026,6 +2215,8 @@ def _solve_general(field, costs, details=False):
     for away, col_first in CONSTRUCT_VARIANTS[:count]:
         _report('Сборка поля по линиям' + (f' (вариант {len(built)+1} из {count})' if count > 1 else ''), True)
         moves = construct(field, costs, True, away, col_first)
+        if _force:
+            _remember_full(field, costs, moves)
         _report('Переоптимизация ходов сборки', True)
         moves = best_prefix(field, costs, polish(field, costs, moves))
         built.append((ch.check_order(field, costs, moves).target, len(built), moves))
@@ -2047,7 +2238,7 @@ def _solve_general(field, costs, details=False):
             for pay_travel in passes:
                 board.place_cheap_tiles(pay_travel)
             title = 'Сборка по линиям, остаток - жадной установкой фишек' if start else 'Жадная установка фишек'
-            variants.append((best_prefix(field, costs, board.moves), title))
+            variants.append((best_prefix(field, costs, _complete(field, costs, board.moves)), title))
     best, name = max(variants, key=lambda v: ch.check_order(field, costs, v[0]).target)
     if best is not prefix:  # префиксы сборки уже переоптимизированы
         _report('Переоптимизация ходов', True)
@@ -2076,7 +2267,7 @@ def solve_middle(field, costs, stop_cells):
     нужны: они есть для всего поля. Ходы - в номерах фишек всего поля"""
     board, r0, c0 = _construct_board(field, costs, stop_cells=stop_cells)
     sub, tiles = _region(board, r0, c0)
-    return board.moves + [[tiles[t], d] for t, d in solve(sub, costs, rounds=False)]
+    return board.moves + [[tiles[t], d] for t, d in solve(sub, costs, rounds=False, force=_force)]
 
 
 def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, windows=(), center=False, spread=0,
@@ -2178,6 +2369,8 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
                 if ch.count_placed(np.array(board.cells).reshape(field.shape)) < most:
                     _construct_lines(board, r0, c0, between=search, between_cells=start_cells, skip_between=True)
                 alts[i] = board.moves[:]
+                if _force:
+                    _remember_full(field, costs, alts[i])
                 started.append(i)
                 now = None
             board._restore(snap)
@@ -2185,6 +2378,8 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
         return done
 
     moves = _construct_board(field, costs, between=search, between_cells=start_cells)[0].moves
+    if _force:
+        _remember_full(field, costs, moves)
     return [moves] + alts if windows else moves
 
 
@@ -2284,12 +2479,16 @@ def _big_variant(kind, field, costs, param):
         found = [solve_middle(field, costs, param)]
     else:
         scale, start, sweeps, center, spread, *first = param
-        gpu = first[1:] == [True]   # первый поиск на видеокарте
+        gpu = len(first) > 1 and first[-1] is True   # первый поиск на видеокарте
+        adaptive = gpu and first[1:-1] == ['adaptive']
         first = first[:1]
         if first != [ROUNDS_AUTO]:
             try:
+                late = {'gpu': True} if gpu else {}
+                if adaptive:
+                    late.update(until=_gpu_until(field, costs, spread), widest=first[0])
                 found = solve_rounds(field, costs, start, scale, sweeps, ROUNDS_WINDOWS, center, spread, *first,
-                                     **({'gpu': True} if gpu else {}))
+                                     **late)
             except Exception as e:  # ошибка видеокарты (память, драйвер) - без этого варианта, остальные идут
                 if not gpu:
                     raise
@@ -2308,18 +2507,19 @@ def _big_variant(kind, field, costs, param):
     return [None if moves is None else polish(field, costs, moves) for moves in found]
 
 
-def _quiet(gpu=False):
+def _quiet(gpu=False, force=False):
     """Начало процесса для способов решения: без вывода хода решения (его ведёт основной процесс),
     без своих процессов и без предела времени (его задаёт каждая задача, _task); видеокарту можно брать, если её
     можно брать в основном процессе (GPU_BEAM)"""
-    global progress, workers, deadline, GPU_BEAM
+    global progress, workers, deadline, GPU_BEAM, _force, _force_state
     progress, workers, deadline, GPU_BEAM = None, 1, None, gpu
+    _force, _force_state = force, None
 
 
 def _pool(n):
     """n процессов для способов решения (_run). spawn - новый процесс Python, как в Windows, на всех системах
     одинаково"""
-    return ProcessPoolExecutor(n, multiprocessing.get_context('spawn'), initializer=_quiet, initargs=(GPU_BEAM,))
+    return ProcessPoolExecutor(n, multiprocessing.get_context('spawn'), initializer=_quiet, initargs=(GPU_BEAM, _force))
 
 
 def gpu_ready():
@@ -2407,7 +2607,11 @@ def _run(field, costs, tasks, pool=None):
                 break
             title, func, args = tasks[k]
             _report(title, True)
-            results[k] = func(field, costs, *args)
+            try:
+                results[k] = func(field, costs, *args)
+            except (_ForceDeadline, ForceTimeoutError):
+                interrupted = True
+                break
         return results
     if _late(FIRST_START_SHARE):
         return results
@@ -2440,7 +2644,10 @@ def _task(until, share, start, func, field, costs, *args):
     reserve, interrupted = share, False
     if _late(start):
         return None, True
-    return func(field, costs, *args), interrupted
+    try:
+        return func(field, costs, *args), interrupted
+    except (_ForceDeadline, ForceTimeoutError):
+        return None, True
 
 
 def _late(share=1.0):
@@ -2492,12 +2699,15 @@ def _quick_solve(field, costs):
     """Быстрое решение малого поля (без переоптимизации в больших окнах): сборка по линиям, жадные установки
     и лучевой поиск (у нерешаемого поля - к трём расположениям с фишкой в углу), остаток - сборкой"""
     rows, cols = field.shape
-    variants = [best_prefix(field, costs, polish(field, costs, construct(field, costs, True)))]
+    built = construct(field, costs, True)
+    if _force:
+        _remember_full(field, costs, built)
+    variants = [best_prefix(field, costs, polish(field, costs, built))]
     for passes in ((True, False), (False,)):
         board = Board(field, costs)
         for pay_travel in passes:
             board.place_cheap_tiles(pay_travel)
-        variants.append(best_prefix(field, costs, board.moves))
+        variants.append(best_prefix(field, costs, _complete(field, costs, board.moves)))
     searches = [beam] if ch.is_solvable(field) else [partial(beam, defect=x) for x in defect_cells(field, costs)[:3]]
     for method in searches:
         board = Board(field, costs)
@@ -3526,6 +3736,7 @@ def _free_regions(rows, cols, k):
         reg[:, 16] = -2
         most = 1
         for occ in combinations(range(n), k):
+            _check_force_time()
             mask = sum(1 << c for c in occ)
             row = reg[mask]
             count = 0
@@ -3566,10 +3777,12 @@ def _pattern_db(steps, costs, goal_sets, regions):
     buckets = {0: [starts]}
     one = np.int64(1)
     while buckets:
+        _check_force_time()
         d = min(buckets)
         front = _sorted_unique(np.concatenate(buckets.pop(d)))
         front = front[dist[front] == d]
         while len(front):
+            _check_force_time()
             r = (front & rmask).astype(np.int8)
             cells = [(front >> s) & 15 for s in sh]
             mask = np.zeros(len(front), np.int64)
@@ -3725,12 +3938,14 @@ def exact_search(field, costs, bound):
     # клетки, фишка которых может уйти в угол (свободная клетка - на её место): у нерешаемого поля -
     # на чётном расстоянии от угла, у решаемого - на нечётном
     far = [c for c in range(n-1) if (rows-1 - c // cols + cols-1 - c % cols) % 2 == solvable]
-    if solvable:
+    if solvable and not _force:
         md = sum(_weighted_distance(pos[t], t-1, cols, costs) for t in range(1, n))
         lb = min(md - _weighted_distance(pos[c+1], c, cols, costs) + _weighted_distance(pos[c+1], corner, cols, costs)
                  for c in far)
         if lb + ud.TILE_REWARD >= bound:
             far = []
+    if _force:
+        far = []
     goal = list(range(1, n)) + [0]
     ends = [(goal, 0)] if solvable else []
     for c in far:
@@ -3806,6 +4021,7 @@ def exact_search(field, costs, bound):
         allowed[d, d ^ 1] = False
     best, best_code = bound, None
     while buckets:
+        _check_force_time()
         f = min(buckets)
         if f >= best:
             break
@@ -3919,6 +4135,32 @@ def deep_polish(field, costs, moves, conflicts=True):
     return moves
 
 
+def _final_polish(field, costs, moves):
+    """Доводка ответа solve: проходы переоптимизации FINAL_POLISH_STEPS по кругу, пока круг что-то даёт, но не больше
+    FINAL_POLISH_ROUNDS кругов, а с пределом времени - пока до него больше доли POLISH_STOP_SHARE запаса на доделку
+    (начатый проход к этому сроку кончается); из доведённых ходов - лучший префикс. Если доводку оборвал предел
+    времени, это не отмечается (interrupted): способы решения закончены, ответ только доведён меньше"""
+    global interrupted
+    if not moves:
+        return moves
+    cut = interrupted
+    _report('Доводка ответа', True)
+    value = _score(field, costs, moves)
+    for _ in range(FINAL_POLISH_ROUNDS):
+        start = value
+        for shapes, node_limit, max_len, conflicts in FINAL_POLISH_STEPS:
+            if _late(POLISH_STOP_SHARE):
+                break
+            shorter = polish(field, costs, moves, shapes, node_limit, max_len, conflicts, _window_results)
+            score = _score(field, costs, shorter)
+            if score > value:
+                moves, value = shorter, score
+        if value == start or _late(POLISH_STOP_SHARE):
+            break
+    interrupted = cut
+    return best_prefix(field, costs, moves)
+
+
 def construct(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), col_first=False):
     """Сборка поля N x M (N, M >= 2) без обрезки. Если ходы дешевле 100 / 21 (последний блок окупается целиком),
     для решаемого поля собираются все фишки, для нерешаемого - все, кроме одной.
@@ -3927,7 +4169,10 @@ def construct(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), col_fir
     оставшейся области, коэффициент берётся из уже собранных линий.
     away - веса добавки за сдвиг фишек (прочих и текущей линии), col_first - у квадратной области собирать
     сначала столбец: другие веса и порядок дают другую сборку, из нескольких вариантов берётся лучший"""
-    return _construct_board(field, costs, give_up, away, col_first)[0].moves
+    moves = _construct_board(field, costs, give_up, away, col_first)[0].moves
+    if _force:
+        _remember_full(field, costs, moves)
+    return moves
 
 
 def _construct_board(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), col_first=False, stop_cells=0,
@@ -3936,6 +4181,7 @@ def _construct_board(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), 
     (правый нижний угол поля от клетки r0, c0) - не больше stop_cells клеток. Возвращает board, r0, c0.
     between(board, r0, c0) - что ещё делать перед каждой линией, когда область не больше between_cells клеток;
     True - все фишки, какие можно, на местах"""
+    _check_force_time()
     board = Board(field, costs)
     # все фишки области ещё предстоит поставить, поэтому сдвиг фишки от её места обходится
     # примерно в один будущий шаг «лесенкой»: из путей свободной клетки выбираются те, что сдвигают фишки к местам.
@@ -3956,6 +4202,7 @@ def _construct_lines(board, r0, c0, give_up=False, away_line=AWAY_LINE, col_firs
     spent, counted, work = 0, 0, 0     # стоимость сделанных ходов, сколько ходов учтено, объём собранных линий
     lines = rows + cols - 5     # столько линий собирается до последнего блока 2 x 3 или 3 x 2
     while True:
+        _check_force_time()
         h, w = rows-r0, cols-c0
         _report(f'собрано линий {r0+c0} из {lines}, ходов {len(board.moves)}')
         if h*w <= stop_cells:
@@ -3966,7 +4213,7 @@ def _construct_lines(board, r0, c0, give_up=False, away_line=AWAY_LINE, col_firs
         if h*w <= FINAL_BLOCK_MAX_CELLS and h <= 3 and w <= 3:
             board.solve_final_block(r0, c0)
             break
-        if give_up and work:
+        if give_up and not _force and work:
             if len(board.moves) < counted:
                 spent, counted = 0, 0
             spent += sum(cost_of[d] for _, d in board.moves[counted:])

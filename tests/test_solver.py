@@ -159,6 +159,23 @@ class TestPolish(unittest.TestCase):
                 after_total += after.cost
         self.assertLess(after_total, 0.9 * before_total)
 
+    def test_final_polish(self):
+        """Доводка ответа (_final_polish) удешевляет сборку 9 x 9 сверх deep_polish, не меняя конечного поля;
+        после срока ходы - как есть, и не отмечается, что предел времени что-то оборвал"""
+        rng = random.Random(3)
+        field, costs = random_field(rng, 9, 9), np.array([1, 2, 1, 1])
+        moves = sv.deep_polish(field, costs, sv.polish(field, costs, sv.construct(field, costs)))
+        before = ch.check_order(field, costs, moves)
+        after = ch.check_order(field, costs, sv._final_polish(field, costs, moves))
+        self.assertTrue(np.array_equal(before.final_field, after.final_field))
+        self.assertLess(after.cost, before.cost)
+        try:
+            sv.deadline = time.monotonic() - 1
+            self.assertEqual(sv._final_polish(field, costs, moves), moves)
+            self.assertFalse(sv.interrupted)
+        finally:
+            sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
+
     @unittest.skipIf(sv.fastpolish is None, 'нет numba')
     def test_fast_polish(self):
         """Переоптимизация в машинном коде (fastpolish) даёт те же ходы, что на Python: цены с нулями и разные по
@@ -1077,6 +1094,25 @@ class TestBigVariants(unittest.TestCase):
         finally:
             sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
 
+    def test_auto_small(self):
+        """С пределом времени вариант ROUNDS_AUTO идёт и на поле 12 x 12 (разнообразия лучей там нет), если по сумме
+        расстояний фишек при ROUNDS_AUTO_MID_RATIO ходов на её единицу он обгонит ответ; на 11 x 11 - нет"""
+        rng = random.Random(1)
+        flags = []
+
+        def capture(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False):
+            flags.append((spread, auto))
+            return []
+
+        try:
+            with mock.patch.object(sv, '_solve_candidates', side_effect=capture):
+                for rows in (12, 11):
+                    sv.deadline = time.monotonic() + 1800
+                    sv.solve(random_field(rng, rows, rows), np.array([1] * 4))
+        finally:
+            sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
+        self.assertEqual(flags, [(False, True), (False, False)])
+
     def test_auto_mid_costs(self):
         """С пределом времени вариант ROUNDS_AUTO идёт и на поле 40 x 40 с ценами 2, где разнообразие лучей
         не окупается (spread): по сумме расстояний фишек при ROUNDS_AUTO_MID_RATIO ходов на её единицу он обгонит
@@ -1178,7 +1214,7 @@ class TestBigVariants(unittest.TestCase):
                  f'{spread} (луч в 6 раз шире или обычный, первый поиск шире - по скорости компьютера, второй раз, '
                  f'ещё шире, разнообразие 64)'),
                 ((spread, 'rounds', (1, 2500, 8, True, 64, 256, True)), 0, f'{spread} (обычный луч, первый поиск '
-                 f'в 256 раз шире на видеокарте, разнообразие 64)'),
+                 f'в 256 раз шире на видеокарте, с области до 2500 клеток, разнообразие 64)'),
                 (('Жадная установка фишек в другом порядке', 'greedy', 5), 0,
                  'Жадная установка фишек в другом порядке (порядок 5)'),
                 (('Лучевой поиск', 'begin', ('beam', {})), 0, 'Лучевой поиск')):
@@ -1247,6 +1283,64 @@ class TestBigVariants(unittest.TestCase):
             self.assertEqual(sv._big_variant('rounds', field, costs, gpu[1]), [None] * (1 + len(sv.ROUNDS_WINDOWS)))
             with self.assertRaises(MemoryError):
                 sv._big_variant('rounds', field, costs, gpu[1][:-1])
+
+    def test_gpu_branch_policies(self):
+        """Все сохранённые GPU-настройки попадают в исполняемый план, и политика времени передаётся
+        в задаче. При spawn модуль заново читает значения по умолчанию, что не должно менять задачу."""
+        field, costs = random_field(random.Random(7), 88, 88), np.array([1] * 4)
+        for mode in sv.GPU_ROUNDS_MODES:
+            for budget in sv.GPU_ROUNDS_BUDGETS:
+                with self.subTest(mode=mode, budget=budget), \
+                        mock.patch.object(sv, 'GPU_ROUNDS_MODE', mode), \
+                        mock.patch.object(sv, 'GPU_ROUNDS_BUDGET', budget), \
+                        mock.patch.object(sv, 'gpu_ready', return_value=True), \
+                        mock.patch.object(sv, '_run', return_value=[]) as run:
+                    sv._solve_candidates(field, costs, False, True, None, auto=True)
+                    gpu = [args[1] for _, _, args in run.call_args.args[2]
+                           if args[0] == 'rounds' and args[1][-1] is True]
+                    self.assertEqual(len(gpu), 1)
+                    start = min(field.size, sv.ROUNDS_FIRST_MAX_CELLS) if mode == 'limited' else field.size
+                    choices = sv._first_runs(start) + sv._wide_first_runs(start)
+                    k, spread, width = max(choices, key=lambda r: (r[1], r[2]) if mode == 'spread' else r[2])
+                    want = (k, start, sv.ROUNDS_SWEEPS, True, spread, width * sv.GPU_FIRST_SCALE)
+                    self.assertEqual(gpu[0], want + (('adaptive', True) if budget == 'adaptive' else (True,)))
+                    # Параметр уже построен: смена globals, как в новом процессе, его не меняет.
+                    with mock.patch.object(sv, 'GPU_ROUNDS_BUDGET', 'fixed'), \
+                            mock.patch.object(sv, '_gpu_until', return_value=123.0), \
+                            mock.patch.object(sv, 'solve_rounds', return_value=[None]) as rounds:
+                        sv._big_variant('rounds', field, costs, gpu[0])
+                    self.assertEqual(rounds.call_args.args[2], start)
+                    self.assertEqual(rounds.call_args.args[-1], width * sv.GPU_FIRST_SCALE)
+                    expected = dict(gpu=True)
+                    if budget == 'adaptive':
+                        expected.update(until=123.0, widest=width * sv.GPU_FIRST_SCALE)
+                    self.assertEqual(rounds.call_args.kwargs, expected)
+        # Исторические full/spread при first=True используют ту же ограниченную область, что limited.
+        with mock.patch.object(sv, 'GPU_ROUNDS_MODE', 'limited'):
+            legacy = sv._gpu_rounds_param(field.size, True)
+        for mode in ('full', 'spread'):
+            with mock.patch.object(sv, 'GPU_ROUNDS_MODE', mode):
+                self.assertEqual(sv._gpu_rounds_param(field.size, True), legacy)
+        self.assertIn('ширина к сроку', sv._method_name('GPU', 'rounds', want + ('adaptive', True)))
+
+    def test_gpu_until_budget(self):
+        """Адаптивный GPU-вариант оставляет время поздней CPU-стадии, а при нехватке времени сужается
+        немедленно; отсутствие срока или измерения сохраняет фиксированную ширину."""
+        field, costs = random_field(random.Random(7), 55, 55), np.array([1] * 4)
+        with mock.patch.object(sv, 'deadline', None), mock.patch.object(sv, '_probe_state') as probe:
+            self.assertIsNone(sv._gpu_until(field, costs, 256))
+            probe.assert_not_called()
+        with mock.patch.object(sv, 'deadline', 1600.0), mock.patch.object(sv, 'reserve', 20.0), \
+                mock.patch.object(sv.time, 'monotonic', return_value=1000.0), \
+                mock.patch.object(sv, '_manhattan', return_value=100), \
+                mock.patch.object(sv, '_probe_state', return_value=1e-7):
+            want = (1000.0 + sv.ROUNDS_AUTO_SHARE * 580.0
+                    - sv.ROUNDS_AUTO_REST * sv.ROUNDS_AUTO_MOVES * 100 * 1e-7 / sv.ROUNDS_AUTO_STATE)
+            self.assertAlmostEqual(sv._gpu_until(field, costs, 256), want)
+            with mock.patch.object(sv, 'deadline', 1001.0):
+                self.assertEqual(sv._gpu_until(field, costs, 256), 1000.0)
+            with mock.patch.object(sv, '_probe_state', return_value=None):
+                self.assertIsNone(sv._gpu_until(field, costs, 256))
 
     def test_gpu_reach(self):
         """Поиск по близким фишкам на видеокарте: название, а ошибка видеокарты - без его решений"""

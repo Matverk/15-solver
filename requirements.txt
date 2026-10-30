@@ -1,0 +1,5 @@
+# Базовые зависимости и ускорение CPU через Numba.
+# Для GPU используйте requirements-gpu.txt с его ограничениями версий.
+numpy
+colorama
+numba

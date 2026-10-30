@@ -43,9 +43,9 @@ def sync():
         return f', флаги контекста видеокарты не узнать: {type(e).__name__}'
 
 
-def traced(gpu):
+def traced(gpu, force=False):
     """Начало процесса для способов решения (как solver._quiet) с записью задач и выбора варианта по скорости"""
-    sv._quiet(gpu)
+    sv._quiet(gpu, force)
     task, probe, auto, beam = sv._task, sv._probe_state, getattr(sv, '_auto_first', None), sv.beam
 
     def _task(until, share, begin, func, field, costs, *args):
@@ -86,7 +86,7 @@ def traced(gpu):
 
 def pool(n):
     return sv.ProcessPoolExecutor(n, sv.multiprocessing.get_context('spawn'), initializer=traced,
-                                  initargs=(sv.GPU_BEAM,))
+                                  initargs=(sv.GPU_BEAM, sv._force))
 
 
 if __name__ == '__main__':   # процессы способов решения (spawn) загружают этот файл не как __main__

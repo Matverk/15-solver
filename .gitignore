@@ -3,3 +3,11 @@ __pycache__/
 TeacherTests/*_SOLVED.txt
 testgenout.txt
 *_SOLVED.txt
+.venv/
+.pytest_cache/
+*.part.txt
+solve_all.log
+.solver-*/
+.solver-*.tmp
+benchmarks/results/
+/results/
