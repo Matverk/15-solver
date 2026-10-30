@@ -1094,6 +1094,25 @@ class TestBigVariants(unittest.TestCase):
         finally:
             sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
 
+    def test_auto_small(self):
+        """С пределом времени вариант ROUNDS_AUTO идёт и на поле 12 x 12 (разнообразия лучей там нет), если по сумме
+        расстояний фишек при ROUNDS_AUTO_MID_RATIO ходов на её единицу он обгонит ответ; на 11 x 11 - нет"""
+        rng = random.Random(1)
+        flags = []
+
+        def capture(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False):
+            flags.append((spread, auto))
+            return []
+
+        try:
+            with mock.patch.object(sv, '_solve_candidates', side_effect=capture):
+                for rows in (12, 11):
+                    sv.deadline = time.monotonic() + 1800
+                    sv.solve(random_field(rng, rows, rows), np.array([1] * 4))
+        finally:
+            sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
+        self.assertEqual(flags, [(False, True), (False, False)])
+
     def test_auto_mid_costs(self):
         """С пределом времени вариант ROUNDS_AUTO идёт и на поле 40 x 40 с ценами 2, где разнообразие лучей
         не окупается (spread): по сумме расстояний фишек при ROUNDS_AUTO_MID_RATIO ходов на её единицу он обгонит
