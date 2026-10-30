@@ -514,7 +514,9 @@ class TestBeam(unittest.TestCase):
                  (field_of(17, 17), [1, 1, 1, 1], 0, spread),
                  (field_of(4, 70), [1, 1, 1, 1], 0, {}),
                  (field_of(10, 10), [1, 1, 1, 1], 0, dict(generation=3)),
-                 (field_of(16, 16), [1, 1, 1, 1], 0, dict(spread, generation=3))]
+                 (field_of(16, 16), [1, 1, 1, 1], 0, dict(spread, generation=3)),
+                 (field_of(20, 20), [2, 1, 1, 1], 0, dict(reach=6, spread=16, even=True, stall=200, max_width=300)),
+                 (field_of(12, 12), [1, 3, 1, 2], 0, dict(reach=4, stall=100))]
         for field, costs, locked, kw in cases:
             costs = np.array(costs)
             shown = {k: v for k, v in kw.items() if k != 'defect'}
@@ -529,6 +531,94 @@ class TestBeam(unittest.TestCase):
                     with mock.patch.object(sv, 'FAST_BEAM', fast), \
                             mock.patch.object(sv, 'BEAM_SEEN_GENERATION', generation):
                         sv.beam(board, **kw)
+                    runs.append(board.moves)
+                self.assertGreater(len(runs[0]), 0)
+                self.assertEqual(runs[1], runs[0])
+
+    def test_reach_beam(self):
+        """Лучевой поиск по близким фишкам (_reach_beam) на поле, где полная сборка не окупается: ходы корректны,
+        ставит больше фишек, чем жадная установка, и F больше"""
+        rng = random.Random(60)
+        cells = list(range(1, 60 * 60)) + [E]
+        rng.shuffle(cells)
+        field, costs = np.array(cells).reshape(60, 60), np.array([2, 2, 2, 2])
+        with mock.patch.object(sv, 'REACH_WIDTH', 300):
+            found = sv._reach_beam(field, costs, 36)
+        greedy = ch.check_order(field, costs, sv._greedy_order(field, costs, 1)).target
+        scores = [ch.check_order(field, costs, moves).target for moves in found]
+        self.assertEqual(len(found), 2)
+        self.assertGreater(max(scores), greedy)
+
+    @unittest.skipUnless(sv.gpubeam is not None and sv.gpubeam.available(), 'нет видеокарты (numba-cuda, cupy)')
+    def test_gpu_beam(self):
+        """Лучевой поиск на видеокарте (gpubeam) делает те же ходы, что в машинном коде: разные цены, far, pull,
+        even, нерешаемое поле, закреплённые клетки, разнообразие лучей, строки длиннее 62 клеток, частая смена
+        поколений множества бывших расположений, расстояние в оценке не больше reach (и stall). Луч узкий: так проверка идёт и в симуляторе
+        (NUMBA_ENABLE_CUDASIM=1), хоть и минуты"""
+        rng = random.Random(7)
+
+        def field_of(rows, cols, solvable=True, solved_rows=0):
+            while True:
+                rest = list(range(solved_rows * cols + 1, rows * cols)) + [E]
+                rng.shuffle(rest)
+                field = np.array(list(range(1, solved_rows * cols + 1)) + rest).reshape(rows, cols)
+                if ch.is_solvable(field) == solvable:
+                    return field
+
+        unsolvable = field_of(5, 6, solvable=False)
+        cases = [(field_of(5, 5), [1, 1, 1, 1], 0, dict(max_width=24)),
+                 (field_of(8, 8), [2, 1, 1, 1], 0, dict(far=0.2, pull=0.5, even=True, max_width=32)),
+                 (field_of(7, 7), [0, 1, 2, 5], 0, dict(far=0.1, pull=0.25, max_width=24)),
+                 (unsolvable, [1, 1, 1, 1], 0, dict(defect=sv.defect_cells(unsolvable, np.array([1, 1, 1, 1]))[0],
+                                                    max_width=24)),
+                 (field_of(7, 7, solved_rows=2), [1, 1, 1, 1], 2, dict(max_width=24)),
+                 (field_of(9, 9), [1, 1, 1, 1], 0, dict(spread=4, far=0.1, pull=1.0, even=True, max_width=32)),
+                 (field_of(3, 70), [1, 1, 1, 1], 0, dict(max_width=8)),
+                 (field_of(6, 6), [1, 1, 1, 1], 0, dict(generation=3, max_width=24)),
+                 (field_of(9, 9), [1, 2, 1, 3], 0, dict(reach=3, stall=300, spread=4, even=True, max_width=24))]
+        for field, costs, locked, kw in cases:
+            costs = np.array(costs)
+            shown = {k: v for k, v in kw.items() if k != 'defect'}
+            with self.subTest(shape=field.shape, costs=costs.tolist(), **shown):
+                kw = dict(kw, states=10**9)
+                generation = kw.pop('generation', sv.BEAM_SEEN_GENERATION)
+                runs = []
+                for gpu in (False, True):
+                    board = sv.Board(field, costs)
+                    for x in range(locked * field.shape[1]):
+                        board.locked[x] = 1
+                    with mock.patch.object(sv, 'GPU_BEAM', gpu), mock.patch.object(sv, 'GPU_BEAM_MIN_WIDTH', 0), \
+                            mock.patch.object(sv, 'BEAM_SEEN_GENERATION', generation):
+                        sv.beam(board, gpu=gpu, **kw)
+                    runs.append(board.moves)
+                self.assertGreater(len(runs[0]), 0)
+                self.assertEqual(runs[1], runs[0])
+
+    @unittest.skipUnless(sv.gpubeam is not None and sv.gpubeam.available(), 'нет видеокарты (numba-cuda, cupy)')
+    def test_gpu_beam_adapt(self):
+        """Луч с шириной к сроку (beam(..., until)) на видеокарте делает те же ходы, что в машинном коде, когда ширина
+        меняется одинаково (здесь - по числу ходов, после каждого хода): уже и шире начальной, с разнообразием
+        (в зоне - ширина / spread) и без него"""
+        rng = random.Random(11)
+        schedule = [24, 9, 17, 3, 32, 12]
+
+        def step(self, done, states):
+            self.limit = min(self.width, schedule[done // 5 % len(schedule)])
+            return self.limit
+
+        cases = [((6, 6), [1, 1, 1, 1], dict(max_width=32)),
+                 ((8, 8), [2, 1, 1, 3], dict(spread=4, far=0.1, pull=0.5, even=True, max_width=32))]
+        for (rows, cols), costs, kw in cases:
+            field = random_field(rng, rows, cols)
+            costs = np.array(costs)
+            with self.subTest(shape=field.shape, **kw):
+                runs = []
+                for gpu in (False, True):
+                    board = sv.Board(field, costs)
+                    with mock.patch.object(sv, 'GPU_BEAM', gpu), mock.patch.object(sv, 'GPU_BEAM_MIN_WIDTH', 0), \
+                            mock.patch.object(sv, 'FAST_BEAM_BATCH', 1), mock.patch.object(sv, 'GPU_BEAM_BATCH', 1), \
+                            mock.patch.object(sv._WidthAdapt, 'step', step):
+                        sv.beam(board, gpu=gpu, states=10**9, until=(time.monotonic() + 10**6, 20, 2), **kw)
                     runs.append(board.moves)
                 self.assertGreater(len(runs[0]), 0)
                 self.assertEqual(runs[1], runs[0])
@@ -832,8 +922,11 @@ class TestBigVariants(unittest.TestCase):
         costs = np.array([1, 1, 1, 1])
         plans = []
 
+        reach = []      # варианты 'reach' - отдельно (test_reach_plan), в plans - без них
+
         def capture(field, costs, tasks, pool=None):
-            plans.append([args for _, _, args in tasks])
+            plans.append([args for _, _, args in tasks if args[0] != 'reach'])
+            reach.append([args for _, _, args in tasks if args[0] == 'reach'])
             return [[None] for _ in tasks]
 
         with mock.patch.object(sv, '_run', side_effect=capture):
@@ -871,6 +964,9 @@ class TestBigVariants(unittest.TestCase):
         self.assertEqual(plans[-3], [('rounds', p) for p in spread] + greedy)
         self.assertEqual(plans[-2], [('rounds', p) for p in spread + first] + greedy)
         self.assertEqual(plans[-1], [('rounds', p) for p in spread + first + auto] + greedy)
+        # лучевой поиск по близким фишкам - где полная сборка не окупается и поле от REACH_MIN_CELLS клеток
+        by_steps = [('reach', steps) for steps in sv.REACH_STEPS[::-1]]
+        self.assertEqual(reach, [[]] * 8 + [by_steps] * 6)
 
     def test_first_runs(self):
         """Ширина первого поиска - по размеру области (ROUNDS_FIRST_RUNS): на 58 x 58 луч первого поиска в 5 и 6 раз
@@ -1117,12 +1213,110 @@ class TestBigVariants(unittest.TestCase):
                 ((spread, 'rounds', (6, 2500, 8, True, 64, sv.ROUNDS_AUTO)), len(sv.ROUNDS_WINDOWS) + 1,
                  f'{spread} (луч в 6 раз шире или обычный, первый поиск шире - по скорости компьютера, второй раз, '
                  f'ещё шире, разнообразие 64)'),
+                ((spread, 'rounds', (1, 2500, 8, True, 64, 256, True)), 0, f'{spread} (обычный луч, первый поиск '
+                 f'в 256 раз шире на видеокарте, разнообразие 64)'),
                 (('Жадная установка фишек в другом порядке', 'greedy', 5), 0,
                  'Жадная установка фишек в другом порядке (порядок 5)'),
                 (('Лучевой поиск', 'begin', ('beam', {})), 0, 'Лучевой поиск')):
             with self.subTest(want=want):
                 self.assertEqual(sv._method_name(*step, index), want)
 
+    def test_gpu_plan(self):
+        """С видеокартой (gpu_ready) в плане есть ещё вариант с самым широким из первых поисков - на видеокарте
+        в GPU_FIRST_SCALE раз шире, в конце плана перед жадными установками (начинается первым); без неё его нет.
+        Где из таких вариантов идёт только вариант по скорости (auto), он тоже есть - со всего поля (на 88 x 88 первые
+        поиски - с области ROUNDS_FIRST_MAX_CELLS клеток); где не идут и они, его нет.
+        Ошибка видеокарты в этом варианте - без его решения (остальные способы идут), в других вариантах - ошибка"""
+        rng = random.Random(8)
+        costs = np.array([1, 1, 1, 1])
+        field = random_field(rng, 50, 50)
+        plans = []
+
+        reach = []      # варианты 'reach' - отдельно (test_reach_plan), в plans - без них
+
+        def capture(field, costs, tasks, pool=None):
+            plans.append([args for _, _, args in tasks if args[0] != 'reach'])
+            reach.append([args for _, _, args in tasks if args[0] == 'reach'])
+            return [[None] for _ in tasks]
+
+        for ready in (False, True):
+            with mock.patch.object(sv, '_run', side_effect=capture), mock.patch.object(sv, 'gpu_ready', lambda: ready):
+                sv._solve_candidates(field, costs, False, True, None, False, True, True)
+        runs = sv._first_runs(2500) + sv._wide_first_runs(2500)[::-1]
+        k, s, f = max(runs, key=lambda r: r[2])
+        gpu = ('rounds', (k, 2500, sv.ROUNDS_SWEEPS, True, s, f * sv.GPU_FIRST_SCALE, True))
+        greedy = len(range(1, sv.GREEDY_ORDERS + 1))
+        self.assertEqual(plans[1][:-greedy], plans[0][:-greedy] + [gpu])
+        self.assertEqual(plans[1][-greedy:], plans[0][-greedy:])
+        big = random_field(rng, 88, 88)
+        for first, auto in ((True, False), (False, True), (False, False)):
+            del plans[:]
+            for ready in (False, True):
+                with mock.patch.object(sv, '_run', side_effect=capture), \
+                        mock.patch.object(sv, 'gpu_ready', lambda: ready):
+                    sv._solve_candidates(big, costs, False, True, None, False, True, first, auto)
+            with self.subTest(first=first, auto=auto):
+                if not (first or auto):     # видеокарта свободна - на ней поиск по близким фишкам
+                    self.assertEqual([p for p in plans[1] if p not in plans[0]], [('reach_gpu', max(sv.REACH_STEPS))])
+                    continue
+                start = min(big.size, sv.ROUNDS_FIRST_MAX_CELLS) if first else big.size
+                # со всего поля - с самым большим разнообразием
+                k, s, f = max(sv._first_runs(start) + sv._wide_first_runs(start),
+                              key=lambda r: r[2] if first else (r[1], r[2]))
+                added = [p for p in plans[1] if p not in plans[0]]
+                self.assertEqual(added, [('rounds', (k, start, sv.ROUNDS_SWEEPS, True, s, f * sv.GPU_FIRST_SCALE,
+                                                      True))])
+
+        # меньше ROUNDS_FIRST_MIN_CELLS: вариант по скорости есть, поисков по очереди на видеокарте нет
+        mid = random_field(rng, 30, 30)
+        del plans[:]
+        for ready in (False, True):
+            with mock.patch.object(sv, '_run', side_effect=capture), mock.patch.object(sv, 'gpu_ready', lambda: ready):
+                sv._solve_candidates(mid, costs, False, True, None, False, True, False, True)
+        self.assertEqual([p for p in plans[1] if p not in plans[0]], [('reach_gpu', max(sv.REACH_STEPS))])
+        self.assertTrue(any(p[1][-1] == sv.ROUNDS_AUTO for p in plans[0] if p[0] == 'rounds'))
+
+        def fail(*args, **kw):
+            raise MemoryError('нет памяти')
+
+        with mock.patch.object(sv, 'solve_rounds', fail), mock.patch.object(sv, '_report'):
+            self.assertEqual(sv._big_variant('rounds', field, costs, gpu[1]), [None] * (1 + len(sv.ROUNDS_WINDOWS)))
+            with self.assertRaises(MemoryError):
+                sv._big_variant('rounds', field, costs, gpu[1][:-1])
+
+        # с пределом времени луч первого поиска на видеокарте - к сроку (_gpu_until): самый широкий - тот же
+        calls = []
+
+        def capture_rounds(*args, **kw):
+            calls.append((args, kw))
+            return [None] * (1 + len(sv.ROUNDS_WINDOWS))
+
+        with mock.patch.object(sv, 'solve_rounds', capture_rounds), \
+                mock.patch.object(sv, '_probe_state', return_value=1e-7):
+            sv._big_variant('rounds', field, costs, gpu[1])
+            with mock.patch.object(sv, 'deadline', time.monotonic() + 600):
+                sv._big_variant('rounds', field, costs, gpu[1])
+                until = sv._gpu_until(field, costs, gpu[1][4])
+        widest = gpu[1][5]
+        self.assertEqual(calls[0][1], dict(until=None, widest=widest, gpu=True))
+        self.assertEqual(calls[1][1]['widest'], widest)
+        self.assertTrue(calls[1][1]['gpu'])
+        self.assertLess(time.monotonic(), calls[1][1]['until'])
+        self.assertLess(abs(calls[1][1]['until'] - until), 5)
+
+    def test_gpu_reach(self):
+        """Поиск по близким фишкам на видеокарте: название, а ошибка видеокарты - без его решений"""
+        self.assertEqual(sv._method_name('Лучевой поиск по близким фишкам', 'reach_gpu', 36, 1),
+                         'Лучевой поиск по близким фишкам (до 36 шагов, на видеокарте, остаток - жадной установкой)')
+        field, costs = random_field(random.Random(4), 20, 20), np.array([1, 1, 1, 1])
+
+        def fail(*args, **kw):
+            raise MemoryError('нет памяти')
+
+        with mock.patch.object(sv, 'beam', fail), mock.patch.object(sv, '_report'):
+            self.assertEqual(sv._reach_beam(field, costs, 36, gpu=True), [None, None])
+            with self.assertRaises(MemoryError):
+                sv._reach_beam(field, costs, 36)
 
     def test_edge_rounds_pay(self):
         """Поиски по очереди там, где полная сборка не окупилась: сборка всего поля для оценки делается, только если

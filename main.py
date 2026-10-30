@@ -205,6 +205,14 @@ def pop_time_limit(args):
     return None
 
 
+def pop_flag(args, *names):
+    """Убирает из списка аргументов командной строки args ключ без значения (любое из имён names) и возвращает,
+    был ли он"""
+    found = any(arg in names for arg in args)
+    args[:] = [arg for arg in args if arg not in names]
+    return found
+
+
 def pop_workers_num(args):
     """Убирает из списка аргументов командной строки args число процессов и возвращает его: 0 - автоматически; None - не задано"""
     for k, arg in enumerate(args):
@@ -232,6 +240,8 @@ if __name__ == '__main__':
         args = sys.argv[1:]
         time_limit = pop_time_limit(args)   # предел времени решения, с
         sv.workers = pop_workers_num(args)  # принудительный максимум параллельных процессов
+        cpu_only = pop_flag(args, *ud.CPU_SOLVE_ARG)  # лучевой поиск только на процессоре, без видеокарты
+        force = pop_flag(args, *ud.FORCE_SOLVE_ARG)
         for i in args:
             if i.startswith('-'):
                 raise ValueError(f'Неизвестный аргумент: \'{i}\'')
@@ -253,11 +263,15 @@ if __name__ == '__main__':
             time_validate_end = time.perf_counter()
             print(f'{ud.TIME_LOG_KW} Чтение входного файла и валидация - за {time_validate_end-time_input_read_start:f} с')
             if not ch.is_solvable(field):
+                if force:
+                    raise ValueError('Из этого расположения нельзя собрать поле полностью (--force)')
                 print(f'{ud.WARN_LOG_KW} Из этого расположения нельзя собрать поле полностью')
             if len(order):  # задан ORDER - режим проверки
                 try:
                     time_solve_end = time.perf_counter()
                     result = ch.check_order(field, costs, order)
+                    if force and result.placed != field.size - 1:
+                        raise ch.OrderError('ORDER не собирает поле полностью (--force)')
                     time_chk_end = time.perf_counter()
                     print(f'{ud.TIME_LOG_KW} Проверка решения - за {time_chk_end-time_solve_end:f} с')
                 except ch.OrderError as e:
@@ -277,9 +291,16 @@ if __name__ == '__main__':
                 else:
                     print(f'{ud.INFO_LOG_KW} Без предела времени решения')
                 if sv.fastbeam is None:
-                    print(f'{ud.INFO_LOG_KW} Лучевой поиск - на numpy; с numba он в сильно быстрее')
+                    print(f'{ud.WARN_LOG_KW} Лучевой поиск на numpy; на numba он будет быстрее')
+                sv.GPU_BEAM = not cpu_only
+                if sv.gpu_ready():
+                    print(f'{ud.INFO_LOG_KW} Видеокарта с CUDA есть, один из способов решения - на ней')
+                elif cpu_only:
+                    print(f'{ud.INFO_LOG_KW} CUDA принудительно не используется')
+                else:
+                    print(f'{ud.WARN_LOG_KW} Видеокарта недоступна (нужны NVIDIA CUDA и pip install -r requirements-gpu.txt) => все способы решения на процессоре')
                 time_solve_start = time.perf_counter()
-                order = np.array(sv.solve(field, costs), dtype=int).reshape(-1, 2)
+                order = np.array(sv.solve(field, costs, force=force), dtype=int).reshape(-1, 2)
                 time_solve_end = time.perf_counter()
                 if sv.progress is not None:
                     sv.progress.done()
@@ -287,9 +308,10 @@ if __name__ == '__main__':
                 if sv.answer_method:
                     print(f'{ud.INFO_LOG_KW} Лучший ответ дал способ "{sv.answer_method}"')
                 if sv.interrupted:
-                    print(f'{ud.WARN_LOG_KW} Предел времени: часть способов решения закончена раньше (остаток - сборкой) '
-                          'или не начата, ответ - лучший из них')
+                    print(f'{ud.WARN_LOG_KW} Предел времени: часть способов решения закончена раньше (остаток - сборкой) или не начата, ответ - лучший из них')
                 result = ch.check_order(field, costs, order)    # решение проверяется независимо
+                if force and result.placed != field.size - 1:
+                    raise RuntimeError('Полное решение не найдено (--force)')
                 time_chk_end = time.perf_counter()
                 print(f'{ud.TIME_LOG_KW} Проверка решения - за {time_chk_end-time_solve_end:f} с')
                 print(f'{ud.INFO_LOG_KW} ORDER построен')
@@ -303,10 +325,12 @@ if __name__ == '__main__':
             print(f'{ud.INFO_LOG_KW} Фишек на своих местах: {result.placed} из {field.size-1}')
             print(f'{ud.INFO_LOG_KW} Целевая функция F = {ud.TILE_REWARD} * {result.placed} - {result.cost} = {result.target}')
         else:
-            raise ValueError(f"\nИспользование:\n<входной файл> [<выходной файл>] [{' | '.join(ud.TIME_LIM_ARG)} <секунды>] [{' | '.join(ud.PROC_NUM_ARG)} <число>]\n"
+            raise ValueError(f"\nИспользование:\n<входной файл> [<выходной файл>] [{' | '.join(ud.TIME_LIM_ARG)} <секунды>] [{' | '.join(ud.PROC_NUM_ARG)} <число>] [{' | '.join(ud.CPU_SOLVE_ARG)}] [{' | '.join(ud.FORCE_SOLVE_ARG)}]\n"
                              f"\t{' | '.join(ud.TIME_LIM_ARG)} - предел времени решения (по умолчанию {ud.TIME_LIMIT:g} с, 0 - без предела): "
                              "ответ - лучший из способов решения к сроку\n"
-                             f"\t{' | '.join(ud.PROC_NUM_ARG)} - принудительное задание числа параллельных процессов при проверке всех способов")
+                             f"\t{' | '.join(ud.PROC_NUM_ARG)} - принудительное задание числа параллельных процессов при проверке всех способов\n"
+                             f"\t{' | '.join(ud.CPU_SOLVE_ARG)} - решать только на процессоре (по умолчанию один из способов - на видеокарте, если она есть)\n"
+                             f"\t{' | '.join(ud.FORCE_SOLVE_ARG)} - собрать все фишки; выбрать наибольшую F среди найденных полных решений")
     except Exception as e:
         print(f'{ud.ERROR_LOG_KW} {e}')
         raise
