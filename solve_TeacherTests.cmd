@@ -13,5 +13,5 @@ for /r "%testsDir%" %%t in (*.txt) do (
     echo ------------------------------------------------------------------------------>> %testsDir%%logFname%
     echo                          vvv Решение %%~nxt vvv>> %testsDir%%logFname%
     echo.>> %testsDir%%logFname%
-    python main.py "%%~ft" -mp 4 >> %testsDir%%logFname%
+    python main.py "%%~ft" -mp 4 --cpu >> %testsDir%%logFname%
 )

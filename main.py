@@ -241,7 +241,7 @@ if __name__ == '__main__':
         time_limit = pop_time_limit(args)   # предел времени решения, с
         sv.workers = pop_workers_num(args)  # принудительный максимум параллельных процессов
         cpu_only = pop_flag(args, *ud.CPU_SOLVE_ARG)  # лучевой поиск только на процессоре, без видеокарты
-        force = pop_flag(args, *ud.FORCE_SOLVE_ARG)
+        force = pop_flag(args, *ud.FORCE_SOLVE_ARG)   # обязательно собрать поле полностью
         for i in args:
             if i.startswith('-'):
                 raise ValueError(f'Неизвестный аргумент: \'{i}\'')
@@ -263,15 +263,16 @@ if __name__ == '__main__':
             time_validate_end = time.perf_counter()
             print(f'{ud.TIME_LOG_KW} Чтение входного файла и валидация - за {time_validate_end-time_input_read_start:f} с')
             if not ch.is_solvable(field):
+                not_slvbl_msg = 'Из этого расположения нельзя собрать поле полностью'
                 if force:
-                    raise ValueError('Из этого расположения нельзя собрать поле полностью (--force)')
-                print(f'{ud.WARN_LOG_KW} Из этого расположения нельзя собрать поле полностью')
+                    raise ValueError(not_slvbl_msg)
+                print(f'{ud.WARN_LOG_KW} {not_slvbl_msg}')
             if len(order):  # задан ORDER - режим проверки
                 try:
                     time_solve_end = time.perf_counter()
                     result = ch.check_order(field, costs, order)
                     if force and result.placed != field.size - 1:
-                        raise ch.OrderError('ORDER не собирает поле полностью (--force)')
+                        raise ch.OrderError('ORDER не собирает поле полностью')
                     time_chk_end = time.perf_counter()
                     print(f'{ud.TIME_LOG_KW} Проверка решения - за {time_chk_end-time_solve_end:f} с')
                 except ch.OrderError as e:
@@ -311,7 +312,7 @@ if __name__ == '__main__':
                     print(f'{ud.WARN_LOG_KW} Предел времени: часть способов решения закончена раньше (остаток - сборкой) или не начата, ответ - лучший из них')
                 result = ch.check_order(field, costs, order)    # решение проверяется независимо
                 if force and result.placed != field.size - 1:
-                    raise RuntimeError('Полное решение не найдено (--force)')
+                    raise RuntimeError('Полное решение не найдено')
                 time_chk_end = time.perf_counter()
                 print(f'{ud.TIME_LOG_KW} Проверка решения - за {time_chk_end-time_solve_end:f} с')
                 print(f'{ud.INFO_LOG_KW} ORDER построен')
@@ -332,5 +333,5 @@ if __name__ == '__main__':
                              f"\t{' | '.join(ud.CPU_SOLVE_ARG)} - решать только на процессоре (по умолчанию один из способов - на видеокарте, если она есть)\n"
                              f"\t{' | '.join(ud.FORCE_SOLVE_ARG)} - собрать все фишки; выбрать наибольшую F среди найденных полных решений")
     except Exception as e:
-        print(f'{ud.ERROR_LOG_KW} {e}')
-        raise
+        print(f'{ud.ERROR_LOG_KW} {e}')  # это уйдёт в stdout
+        raise           # это уйдёт в stderr
