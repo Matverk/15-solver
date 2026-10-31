@@ -13,7 +13,7 @@ class CheckResult(NamedTuple):
     moves_count: np.ndarray     # кол-во перемещений по направлениям в порядке стоимостей (U D L R)
     cost: int                   # Σ Cd * Nd
     placed: int                 # P - кол-во фишек на своих местах после последнего перемещения
-    target: int                 # целевая функция F = 100 * P - Σ Cd * Nd
+    target: int                 # целевая функция F
 
 
 def validate_field(field):
@@ -88,7 +88,7 @@ def apply_order(field, order):
 
 
 def check_order(field, costs, order):
-    """Режим проверки: применяет ORDER к полю и считает целевую функцию F = 100 * P - Σ Cd * Nd"""
+    """Режим проверки: применяет ORDER к полю и считает целевую функцию F"""
     validate_field(field)
     final_field, moves_count = apply_order(field, order)
     cost = int(np.dot(costs, moves_count))

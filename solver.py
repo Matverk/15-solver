@@ -94,6 +94,7 @@ import random
 import sys
 import threading
 import time
+import warnings
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from functools import lru_cache, partial
@@ -110,7 +111,9 @@ try:
 except ImportError:
     fastpolish = None
 try:
-    import gpubeam      # шаги лучевого поиска на видеокарте (pip install numba-cuda[cu12] cupy-cuda12x)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', UserWarning)
+        import gpubeam      # шаги лучевого поиска на видеокарте (pip install numba-cuda[cu12] cupy-cuda12x)
 except Exception:       # нет пакетов или они не подходят к numpy
     gpubeam = None
 
@@ -322,7 +325,7 @@ BEAM_DEFECTS_DEEP = 2   # из них глубокая переоптимиза�
 # полях узкий поиск лучше, поэтому пробуются оба. На полях 4 x 4 и 5 x 5 выигрыша почти нет, на нерешаемых
 # полях разные решения и так дают поиски к расположениям с фишкой в углу
 BEAM_WIDE = 3
-BEAM_WIDE_MIN_CELLS = 36
+BEAM_WIDE_MIN_CELLS = 20
 # на поле от BEAM_HUGE_MIN_CELLS клеток - ещё поиск с BEAM_HUGE_STATES расположений (на 10 x 10 вдесятеро больше
 # обычного, на 6 x 6 - в 28 раз; с numba на 5 x 5 - 10 x 10 - 8-10 с, на numpy 6 x 6 - 17 с), ширина луча
 # до BEAM_HUGE_MAX_WIDTH (таблицы бывших расположений такого луча - 0,6 ГБ, процесс с ним - до 0,8 ГБ,
@@ -331,7 +334,7 @@ BEAM_WIDE_MIN_CELLS = 36
 # на 5 x 5 - +6 F
 BEAM_HUGE_STATES = 15_000_000
 BEAM_HUGE_MAX_WIDTH = 100_000
-BEAM_HUGE_MIN_CELLS = 25
+BEAM_HUGE_MIN_CELLS = 15
 # на поле от BEAM_FAR_MIN_CELLS клеток - ещё поиски, где дальние фишки весят больше (beam с добавками far и pull,
 # оценка без цен направлений - even): все варианты BEAM_FAR_VARIANTS (far, pull), остаток каждого - сборкой
 # по линиям (быстро), и BEAM_FAR_KEEP лучших доделываются, как остальные поиски (обычное решение остатка,
@@ -340,12 +343,13 @@ BEAM_HUGE_MIN_CELLS = 25
 # обычно не лучше очень широкого луча, но и почти не дольше
 BEAM_FAR_VARIANTS = ((0.1, 0.0), (0.2, 0.0), (0.1, 0.25), (0.2, 0.5))
 BEAM_FAR_KEEP = 2
-BEAM_FAR_MIN_CELLS = 25
+BEAM_FAR_MIN_CELLS = 15
 # на поле от BEAM_FAR_HUGE_MIN_CELLS клеток поиски BEAM_FAR_VARIANTS идут ещё и очень широким лучом (как у поиска
 # с BEAM_HUGE_STATES расположений), остаток каждого решается как обычно. Такой поиск реже застревает на полпути:
 # на 25 полях 6 x 6 - 14 x 14 лучше на всех (6 x 6 +6...+46 F, 7 x 7 - 8 x 8 +21...+86, 10 x 10 - 14 x 14
-# +14...+266, в сумме +2 138), поле решалось на 1-2 минуты дольше (до numba); на 5 x 5 - от 0 до +2 F
-BEAM_FAR_HUGE_MIN_CELLS = 36
+# +14...+266, в сумме +2 138), поле решалось на 1-2 минуты дольше (до numba); на 5 x 5 - от 0 до +2 F, на 5 х 4 при
+# дорогих ходах (каждый ход стоит 19) даёт +76 F
+BEAM_FAR_HUGE_MIN_CELLS = 5 * 4
 # на поле меньше этих размеров, которое не решил точный поиск, все эти поиски (широкий, очень широкий, «сначала
 # дальние фишки» и они же очень широким лучом) идут, если полная сборка окупается: у полей в 2-3 ряда обычный
 # поиск часто застревает. На 27 полях 2 x 9 - 4 x 6 лучше на 21, хуже ни на одном (+614 F; 2 x 11, 2 x 12 -
@@ -1502,7 +1506,7 @@ def best_prefix(field, costs, moves):
 
 
 def _score(field, costs, moves):
-    """F = 100 * P - Σ Cd * Nd после ходов moves - как ch.check_order(...).target, но без проверки ходов и массивами
+    """F = K * P - Σ Cd * Nd после ходов moves - как ch.check_order(...).target, но без проверки ходов и массивами
     numpy: у ответов большого поля сотни тысяч ходов, и выбор лучшего из десятков ответов проверкой каждого
     (58 x 58 - по 0,2 с) опаздывал к пределу времени на 10 с"""
     rows, cols = field.shape

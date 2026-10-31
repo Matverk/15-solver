@@ -149,6 +149,8 @@ def process_input_data(in_fpath):
                     state = ud.parser_state.BLOCK_AWAIT  # всё ок, ожидаем след. блок
 
         # проверки на правильность исходных данных
+        if state != ud.parser_state.BLOCK_AWAIT:
+            raise ValueError(f'Неожиданный конец файла')
         if rows*cols != len(init_field):
             raise ValueError(f'Неправильный размер поля или формат клеток. Считано {len(init_field)}, задано {rows*cols}')
         else:
