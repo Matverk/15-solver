@@ -27,11 +27,40 @@ def random_field(rows, cols, rng, shuffle_moves=None):
     return np.array(a).reshape(rows, cols)
 
 
+def require_backend():
+    """Проверка CUDA не должна молча сравнивать CPU с ним же после подмены."""
+    if sv.gpubeam is None or not sv.gpubeam.available():
+        raise RuntimeError('CUDA недоступна: сравнение CPU/GPU не выполнено')
+    return 'симулятор CUDA' if sv.gpubeam.SIM else 'настоящая CUDA'
+
+
 def run(field, costs, gpu, **kw):
+    completed, errors = [], []
+    original = None
+    if gpu:
+        require_backend()
+        original = sv.gpubeam.Beam.run
+
+        def checked(self, batch):
+            try:
+                result = original(self, batch)
+                completed.append(int(result[0]))
+                return result
+            except Exception as exc:
+                errors.append(exc)
+                raise
+
+        sv.gpubeam.Beam.run = checked
     sv.GPU_BEAM, sv.GPU_BEAM_MIN_WIDTH = gpu, 0
-    board = sv.Board(field, costs)
-    t = time.perf_counter()
-    sv.beam(board, gpu=gpu, **kw)
+    try:
+        board = sv.Board(field, costs)
+        t = time.perf_counter()
+        sv.beam(board, gpu=gpu, **kw)
+    finally:
+        if original is not None:
+            sv.gpubeam.Beam.run = original
+    if gpu and (not sum(completed) or errors):
+        raise RuntimeError('GPU-поиск не выполнен или завершился ошибкой; ответ CPU не подтверждает CUDA')
     return [tuple(m) for m in board.moves], time.perf_counter() - t
 
 
@@ -46,6 +75,7 @@ CASES = [   # (строк, столбцов, цены, перемешивани�
 ]
 
 if __name__ == '__main__':
+    print(f'Проверяется: {require_backend()}', flush=True)
     warnings.simplefilter('ignore', RuntimeWarning)    # переполнения uint64 в хешах симулятора - так и задумано
     rng = np.random.default_rng(int(sys.argv[1]) if len(sys.argv) > 1 else 1)
     picked = [int(i) for i in sys.argv[2].split(',')] if len(sys.argv) > 2 else range(len(CASES))
