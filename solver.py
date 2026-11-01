@@ -1884,7 +1884,7 @@ def _auto_first(field, costs, scale, spread, more=False):
     for scale, rest in rests:
         budget = (ROUNDS_AUTO_SHARE * (deadline - time.monotonic() - reserve)
                   - rest * moves * state / ROUNDS_AUTO_STATE)     # секунд на первый поиск
-        first = budget / (moves * unit * state)
+        first = budget / (moves * unit * state + 10e-12)
         if first >= (least if more else most):
             break
     if first < least:

@@ -185,7 +185,7 @@ class ForceCLI(unittest.TestCase):
         for flag in ('-f', '--force'):
             with self.subTest(flag=flag):
                 run = self.run_main(flag)
-                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertEqual(run.returncode, 0, run.stdout)
                 field, costs, moves = main.process_input_data(self.output)
                 result = ch.check_order(field, costs, moves)
                 self.assertEqual((result.placed, result.cost, result.target), (3, 1000, -700))
@@ -193,7 +193,7 @@ class ForceCLI(unittest.TestCase):
 
     def test_without_flag_keeps_partial_solution(self):
         run = self.run_main()
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(run.returncode, 0, run.stdout)
         field, costs, moves = main.process_input_data(self.output)
         self.assertEqual(len(moves), 0)
         self.assertEqual(ch.check_order(field, costs, moves).target, 200)
