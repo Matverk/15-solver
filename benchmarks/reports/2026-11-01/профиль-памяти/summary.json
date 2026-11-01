@@ -1,0 +1,26 @@
+[
+  {
+    "mode": "force",
+    "wall_seconds": 12.271094348001498,
+    "root_peak_rss_mib": 193.15625,
+    "initial_seconds": 10.995706522999171,
+    "construct_calls": 12,
+    "construct_seconds": 9.577518333000626,
+    "jit_or_cache_seconds": 0.5544818130001659,
+    "solve_seconds": 11.087102718000097,
+    "F": 26122,
+    "full": true
+  },
+  {
+    "mode": "free",
+    "wall_seconds": 12.4155474399995,
+    "root_peak_rss_mib": 193.359375,
+    "initial_seconds": 11.52815126400128,
+    "construct_calls": 12,
+    "construct_seconds": 10.098522374997629,
+    "jit_or_cache_seconds": 0.5663966120009718,
+    "solve_seconds": 11.581780321001133,
+    "F": 26122,
+    "full": true
+  }
+]
