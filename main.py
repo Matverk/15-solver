@@ -334,6 +334,8 @@ if __name__ == '__main__':
                              f"\t{' | '.join(ud.PROC_NUM_ARG)} - принудительное задание числа параллельных процессов при проверке всех способов\n"
                              f"\t{' | '.join(ud.CPU_SOLVE_ARG)} - решать только на процессоре (по умолчанию один из способов - на видеокарте, если она есть)\n"
                              f"\t{' | '.join(ud.FORCE_SOLVE_ARG)} - собрать все фишки; выбрать наибольшую F среди найденных полных решений")
+    except KeyboardInterrupt as ke:
+        print(f'\n{ud.WARN_LOG_KW} Остановка решателя ...')
     except Exception as e:
         print(f'{ud.ERROR_LOG_KW} {e}')  # это уйдёт в stdout
         raise           # это уйдёт в stderr

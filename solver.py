@@ -2515,6 +2515,9 @@ def _run(field, costs, tasks, pool=None):
         interrupted = True
         _stop(pool)
         _report(f'готово {done} из {len(futures)}, время вышло')
+    except KeyboardInterrupt:
+        _stop(pool)
+        _report(f'готово {done} из {len(futures)}, остановка пользователем')
     return results
 
 
