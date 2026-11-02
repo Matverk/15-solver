@@ -1606,7 +1606,7 @@ def _solve(field, costs, rounds=True):
     spent = time.monotonic() - begun - portfolio     # для запаса на доделку
     if score(quick) > score(best):
         best, method = quick, quick_method
-    full = ch.check_order(field, costs, best).placed >= most - 1     # полная сборка окупается
+    full = ch.check_order(field, costs, best).placed >= most - 1     # полная сборка окупается, т.е. сборка по линиям собрала все фишки
     # сборка не окупилась, но с поисками по очереди может окупиться (ROUNDS_EDGE_RUNS)
     edge = rounds and not full and field.size >= ROUNDS_EDGE_MIN_CELLS and _edge_rounds_pay(field, costs, score(best))
     spread = rounds and field.size >= ROUNDS_MIN_CELLS and (
@@ -1749,11 +1749,11 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         k, s, f = max(runs, key=lambda r: r[2] if first else (r[1], r[2]))
         plan.append(('Поиски по очереди с разнообразием лучей', 'rounds',
                      (k, start, ROUNDS_SWEEPS, True, s, f * GPU_FIRST_SCALE, True)))
-    if field.size >= REACH_MIN_CELLS and (_force or not full or field.size >= REACH_FULL_MIN_CELLS):
+    if field.size >= REACH_MIN_CELLS and (not full or field.size >= REACH_FULL_MIN_CELLS):
         if gpu_ready() and not any(p[1] == 'rounds' and p[2][-1] is True for p in plan):
             plan.append(('Лучевой поиск по близким фишкам', 'reach_gpu', max(REACH_STEPS)))
         plan += [('Лучевой поиск по близким фишкам', 'reach', steps) for steps in REACH_STEPS[::-1]]
-    if (not full or _force) and field.size <= GREEDY_ORDERS_MAX_CELLS:
+    if not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
     found = _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool)
     return [(moves, _method_name(*step, index)) for step, variant in zip(plan, found) if variant is not None
@@ -1884,7 +1884,7 @@ def _auto_first(field, costs, scale, spread, more=False):
     for scale, rest in rests:
         budget = (ROUNDS_AUTO_SHARE * (deadline - time.monotonic() - reserve)
                   - rest * moves * state / ROUNDS_AUTO_STATE)     # секунд на первый поиск
-        first = budget / (moves * unit * state + 10e-12)
+        first = budget / (moves * unit * state + 1e-12)
         if first >= (least if more else most):
             break
     if first < least:
@@ -1942,7 +1942,7 @@ def _manhattan(field):
 
 def _spread_rounds_pay(field, costs, best, ratio):
     """Могут ли поиски по очереди с разнообразием лучей (ROUNDS_SPREAD_RUNS) обогнать ответ с F best на поле, где
-    полная сборка не окупилась: 100 * P (все фишки, какие можно, на местах) - ratio * (сумма расстояний фишек
+    полная сборка не окупилась: K * P (все фишки, какие можно, на местах) - ratio * (сумма расстояний фишек
     до мест с ценами ходов) больше best. У случайного поля с ценами 1 при ROUNDS_SPREAD_RATIO - до 65 x 65 - 68 x 68,
     при ROUNDS_FIRST_RATIO (поиски ROUNDS_FIRST_RUNS) - до 85 x 85 - 86 x 86"""
     lower = full_solve_bounds(field, costs)[0]
@@ -2041,7 +2041,7 @@ def _reach_beam(field, costs, steps, gpu=False):
     else:
         width = REACH_WIDTH
     try:
-        beam(board, states=10**15, max_width=width, even=True, spread=REACH_SPREAD, until=until, reach=reach,
+        beam(board, states=int(1e15), max_width=width, even=True, spread=REACH_SPREAD, until=until, reach=reach,
              stall=REACH_STALL, gpu=gpu)
     except Exception as e:  # ошибка видеокарты (память, драйвер) - без этого варианта, остальные идут
         if not gpu:
@@ -2092,7 +2092,7 @@ def _candidates(field, costs, kind, param):
 def _solve_general(field, costs, details=False):
     """Решение поля не меньше 2 x 2 и больше EXACT_MAX_CELLS клеток: варианты сборки и жадной установки.
     Им решается и всё поле (solve), и то, что осталось после распутывания и лучевых поисков (_begin, _far_beams):
-    там field - расположение после их ходов, и F ответа (100 * P - стоимость) их ходов не учитывает.
+    там field - расположение после их ходов, и F ответа (K * P - стоимость) их ходов не учитывает.
     details - вернуть ещё название варианта, давшего решение (для answer_method), и сколько секунд шли варианты
     сборки, кроме первого (для запаса на доделку reserve)"""
     # варианты: полная сборка (лучший префикс), жадная установка выгодных фишек,
@@ -2637,7 +2637,7 @@ def defect_cells(field, costs):
 
 def full_solve_bounds(field, costs):
     """Нижняя оценка стоимости полной сборки - каждая фишка проходит хотя бы расстояние до своего места
-    (сумма манхэттенских расстояний с ценами ходов по направлениям), и сколько она даёт: 100 за каждую
+    (сумма манхэттенских расстояний с ценами ходов по направлениям), и сколько она даёт: 'K' за каждую
     фишку не на месте"""
     rows, cols = field.shape
     flat = field.ravel()
@@ -4018,7 +4018,7 @@ def _final_polish(field, costs, moves):
     if not moves:
         return moves
     cut = interrupted
-    _report('Доводка ответа', True)
+    _report('Финальная переоптимизация ответа', True)
     value = _score(field, costs, moves)
     for _ in range(FINAL_POLISH_ROUNDS):
         start = value
