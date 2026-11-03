@@ -1,7 +1,0 @@
-Traceback (most recent call last):
-  File "/workspace/scratch/f33a1d7551c6/15-solver/tools/gpucheck.py", line 78, in <module>
-    print(f'Проверяется: {require_backend()}', flush=True)
-                          ^^^^^^^^^^^^^^^^^
-  File "/workspace/scratch/f33a1d7551c6/15-solver/tools/gpucheck.py", line 33, in require_backend
-    raise RuntimeError('CUDA недоступна: сравнение CPU/GPU не выполнено')
-RuntimeError: CUDA недоступна: сравнение CPU/GPU не выполнено
