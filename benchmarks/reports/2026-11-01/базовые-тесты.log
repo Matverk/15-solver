@@ -1,0 +1,100 @@
+test_time_limit (test_checker.TestCommandLine.test_time_limit)
+Предел времени решения (-t, --time, --time=) в любом месте убирается из аргументов (0 - без предела, ... ok
+test_cost_per_direction (test_checker.TestCosts.test_cost_per_direction)
+Стоимости в файле в порядке U D L R ... ok
+test_empty_order (test_checker.TestExamples.test_empty_order) ... ok
+test_input_file (test_checker.TestExamples.test_input_file)
+test-input.txt: 7 U и 11 L собирают поле 3 x 4, стоимость 1 (U) + 8 (L) ... ok
+test_placed_ignores_blank (test_checker.TestExamples.test_placed_ignores_blank)
+Свободная клетка не фишка: P считается только по фишкам ... ok
+test_slide_10 (test_checker.TestExamples.test_slide_10)
+Пример из условия: поле 2 x 3, F = 100 * 5 - 1 = 499 ... ok
+test_bom_and_windows_1251 (test_checker.TestFiles.test_bom_and_windows_1251)
+Файл с меткой BOM (Блокнот) и файл в Windows-1251 с русскими комментариями читаются ... ok
+test_example_file_same_line_block_end (test_checker.TestFiles.test_example_file_same_line_block_end)
+Файл из примера условия: COST и конец блока в одной строке ... ok
+test_bad_field (test_checker.TestInvalidOrder.test_bad_field) ... ok
+test_missing_direction (test_checker.TestInvalidOrder.test_missing_direction) ... ok
+test_move_off_board (test_checker.TestInvalidOrder.test_move_off_board)
+Фишка у края не может уехать за поле, даже если свободная клетка с другой стороны ... ok
+test_no_such_tile (test_checker.TestInvalidOrder.test_no_such_tile) ... ok
+test_not_adjacent (test_checker.TestInvalidOrder.test_not_adjacent) ... ok
+test_wrong_direction (test_checker.TestInvalidOrder.test_wrong_direction) ... ok
+test_against_bfs (test_checker.TestSolvability.test_against_bfs)
+Инвариант решаемости совпадает с полным перебором на маленьких полях ... ok
+test_random_walk_is_solvable (test_checker.TestSolvability.test_random_walk_is_solvable) ... ok
+test_undo_random_walk (test_checker.TestSolvability.test_undo_random_walk)
+Обратная последовательность к случайному блужданию собирает поле: F = 100 * (N*M-1) - стоимость ... ok
+test_aliases_and_saved_score (test_force.ForceCLI.test_aliases_and_saved_score) ... ok
+test_supplied_order_must_be_complete (test_force.ForceCLI.test_supplied_order_must_be_complete) ... ok
+test_unsolvable_input_does_not_write_output (test_force.ForceCLI.test_unsolvable_input_does_not_write_output) ... ok
+test_without_flag_keeps_partial_solution (test_force.ForceCLI.test_without_flag_keeps_partial_solution) ... ok
+test_all_candidate_families_complete_partial_paths (test_force.ForceSolve.test_all_candidate_families_complete_partial_paths)
+Проверяется общая граница методов: достройка настоящая, поиск заменён коротким префиксом. ... ok
+test_construction_and_nested_methods_after_soft_deadline (test_force.ForceSolve.test_construction_and_nested_methods_after_soft_deadline)
+Исходный мягкий лимит останавливает поиски, но оставляет достройку поля. ... ok
+test_exact_search_excludes_partial_goals (test_force.ForceSolve.test_exact_search_excludes_partial_goals) ... ok
+test_expensive_solution_and_default_mode (test_force.ForceSolve.test_expensive_solution_and_default_mode)
+В обычном режиме выгоднее стоять; -f допускает отрицательную F. ... ok
+test_linear_and_solved_fields (test_force.ForceSolve.test_linear_and_solved_fields) ... ok
+test_prefix_chooses_cheapest_complete_state (test_force.ForceSolve.test_prefix_chooses_cheapest_complete_state) ... ok
+test_selection_ignores_partial_candidate_with_higher_score (test_force.ForceSolve.test_selection_ignores_partial_candidate_with_higher_score) ... ok
+test_small_fields_match_independent_minimum (test_force.ForceSolve.test_small_fields_match_independent_minimum) ... ok
+test_spawn_inherits_force (test_force.ForceSolve.test_spawn_inherits_force) ... ok
+test_unsolvable_rejected_before_search (test_force.ForceSolve.test_unsolvable_rejected_before_search) ... ok
+test_aliases_keep_best_complete_answer_in_both_orders (test_solve_all.BatchForce.test_aliases_keep_best_complete_answer_in_both_orders) ... ok
+test_failed_first_run_does_not_accept_stale_force_answer (test_solve_all.BatchForce.test_failed_first_run_does_not_accept_stale_force_answer) ... ok
+test_failed_second_run_does_not_promote_stale_part (test_solve_all.BatchForce.test_failed_second_run_does_not_promote_stale_part) ... ok
+test_force_rejects_foreign_field_costs_and_invalid_order (test_solve_all.BatchForce.test_force_rejects_foreign_field_costs_and_invalid_order) ... ok
+test_force_uses_actual_cost_not_header (test_solve_all.BatchForce.test_force_uses_actual_cost_not_header) ... ok
+test_ordinary_mode_keeps_header_and_partial_answer (test_solve_all.BatchForce.test_ordinary_mode_keeps_header_and_partial_answer) ... ok
+test_real_main_receives_force (test_solve_all.BatchForce.test_real_main_receives_force) ... ok
+test_unsolvable_test_reports_error_without_accepting_old_output (test_solve_all.BatchForce.test_unsolvable_test_reports_error_without_accepting_old_output) ... ok
+test_warmup_removes_only_force_flags (test_solve_all.BatchForce.test_warmup_removes_only_force_flags) ... ok
+test_answer_method (test_solver.TestSolve.test_answer_method)
+Какой способ дал ответ (answer_method, его выводит main.py): у поля в одну линию - свободная клетка ... ok
+test_already_solved (test_solver.TestSolve.test_already_solved) ... ok
+test_slide_10 (test_solver.TestSolve.test_slide_10) ... ok
+test_line_boards (test_solver.TestSolve.test_line_boards)
+Поле-линейка: решатель выбирает лучшее место для свободной клетки (сверка с перебором) ... ok
+test_adapt_speed (test_solver.TestBeam.test_adapt_speed)
+Скорость для пересчёта ширины луча к сроку - медиана трёх последних замеров: один медленный замер ... ok
+test_out_of_line (test_solver.TestBeam.test_out_of_line)
+Сколько своих фишек выйдут из линии (все, кроме самой длинной возрастающей цепочки) - как простым ... ok
+test_line_memo (test_solver.TestBeam.test_line_memo)
+Запомненные ответы по хешам линий: находятся все запомненные (и после роста таблицы), хеш 0 (линия ... ok
+test_code_set (test_solver.TestBeam.test_code_set)
+Множество хешей расположений: находятся все добавленные в нынешнем и прошлом поколении, других нет; ... ok
+test_sweep_target (test_solver.TestRounds.test_sweep_target)
+Куда возвращается свободная клетка: первая клетка с фишкой не на месте или ближайшая к центру таких клеток ... ok
+test_fewer_tiles_bound (test_solver.TestExactSearch.test_fewer_tiles_bound)
+Нижняя оценка решений с меньшим P: на собранном поле таких решений нет, у поля с одной фишкой ... ok
+test_full_solve_bounds (test_solver.TestProgress.test_full_solve_bounds)
+Нижняя оценка полной сборки: 2 едет вправо (цена 4), 1 - влево (3); выигрыш - за 2 фишки не на местах ... ok
+test_shared_tables (test_solver.TestProgress.test_shared_tables)
+Таблицы Board общие у полей с теми же размерами и ценами, состояние поля - своё ... ok
+test_console_file (test_solver.TestProgress.test_console_file)
+Вывод не в терминал: строка на этап, последнее сообщение о ходе этапа - перед следующим этапом ... ok
+test_console_terminal (test_solver.TestProgress.test_console_terminal)
+В терминале строка этапа обновляется на месте (возврат каретки), остаток более длинной прежней ... ok
+test_plan (test_solver.TestBigVariants.test_plan)
+Какие способы решаются: на поле 2 x 9 (точный поиск его не решает), если полная сборка окупается, - все ... ok
+test_method_name (test_solver.TestBigVariants.test_method_name)
+Названия способов для вывода (answer_method): у поисков по очереди - ширина луча, разнообразие или ... ok
+test_gpu_plan (test_solver.TestBigVariants.test_gpu_plan)
+С видеокартой (gpu_ready) в плане есть ещё вариант с самым широким из первых поисков - на видеокарте ... ok
+test_gpu_reach (test_solver.TestBigVariants.test_gpu_reach)
+Поиск по близким фишкам на видеокарте: название, а ошибка видеокарты - без его решений ... ok
+test_edge_rounds_pay (test_solver.TestBigVariants.test_edge_rounds_pay)
+Поиски по очереди там, где полная сборка не окупилась: сборка всего поля для оценки делается, только если ... ok
+test_spread_rounds_pay (test_solver.TestBigVariants.test_spread_rounds_pay)
+Поиски по очереди с разнообразием лучей там, где полная сборка не окупилась, идут, если 100 * P - ... ok
+test_worker_count (test_solver.TestBigVariants.test_worker_count)
+Процессов хотя бы один и не больше, чем ядер (физических, если их число известно, и MAX_WORKERS); если ... ok
+test_physical_cores (test_solver.TestBigVariants.test_physical_cores)
+Физических ядер не больше логических процессоров; в Linux логические процессоры одного ядра (общий список ... ok
+
+----------------------------------------------------------------------
+Ran 62 tests in 50.075s
+
+OK
