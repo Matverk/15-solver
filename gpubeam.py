@@ -16,6 +16,8 @@ import math
 import numpy as np
 from numba import config, cuda
 
+config.DISABLE_PERFORMANCE_WARNINGS = 1
+
 SIM = bool(config.ENABLE_CUDASIM)
 if SIM:
     xp = np

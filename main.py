@@ -15,7 +15,7 @@ class ConsoleProgress:
     не чаще раза в секунду; если вывод не в терминал (файл, консоль среды разработки), о ходе этапа
     выводится новая строка не чаще раза в 10 секунд"""
 
-    def __init__(self, stream=sys.stderr):
+    def __init__(self, stream=sys.stdout):
         self.stream = stream
         self.inplace = stream.isatty()
         self.period = ud.PROGRESS_TTY_PERIOD if self.inplace else ud.PROGRESS_FILE_PERIOD
@@ -244,6 +244,7 @@ if __name__ == '__main__':
         sv.workers = pop_workers_num(args)  # принудительный максимум параллельных процессов
         cpu_only = pop_flag(args, *ud.CPU_SOLVE_ARG)  # лучевой поиск только на процессоре, без видеокарты
         force = pop_flag(args, *ud.FORCE_SOLVE_ARG)   # обязательно собрать поле полностью
+        sv.all_methods = pop_flag(args, *ud.ALL_METHODS_ARG)
         for i in args:
             if i.startswith('-'):
                 raise ValueError(f'Неизвестный аргумент: \'{i}\'')
@@ -293,6 +294,8 @@ if __name__ == '__main__':
                     sv.deadline = time_start + time_limit - min(ud.TIME_LIMIT_MARGIN, time_limit / 20)
                 else:
                     print(f'{ud.INFO_LOG_KW} Без предела времени решения')
+                if sv.all_methods:
+                    print(f'{ud.WARN_LOG_KW} Решение почти всеми реализованными способами, долго')
                 if sv.fastbeam is None:
                     print(f'{ud.WARN_LOG_KW} Лучевой поиск на numpy; на numba он будет быстрее')
                 sv.GPU_BEAM = not cpu_only
@@ -303,7 +306,7 @@ if __name__ == '__main__':
                 else:
                     print(f'{ud.WARN_LOG_KW} Видеокарта недоступна (нужны NVIDIA CUDA и pip install -r requirements-gpu.txt) => все способы решения на процессоре')
                 time_solve_start = time.perf_counter()
-                order = np.array(sv.solve(field, costs, force=force), dtype=int).reshape(-1, 2)
+                order = np.array(sv.solve(field, costs, force=force), dtype=int).reshape(-1, 2)     # запуск решателя
                 time_solve_end = time.perf_counter()
                 if sv.progress is not None:
                     sv.progress.done()
@@ -328,12 +331,13 @@ if __name__ == '__main__':
             print(f'{ud.INFO_LOG_KW} Фишек на своих местах: {result.placed} из {field.size-1}')
             print(f'{ud.INFO_LOG_KW} Целевая функция F = {ud.TILE_REWARD} * {result.placed} - {result.cost} = {result.target}')
         else:
-            raise ValueError(f"\nИспользование:\n<входной файл> [<выходной файл>] [{' | '.join(ud.TIME_LIM_ARG)} <секунды>] [{' | '.join(ud.PROC_NUM_ARG)} <число>] [{' | '.join(ud.CPU_SOLVE_ARG)}] [{' | '.join(ud.FORCE_SOLVE_ARG)}]\n"
+            raise ValueError(f"\nИспользование:\n<входной файл> [<выходной файл>] [{' | '.join(ud.TIME_LIM_ARG)} <секунды>] [{' | '.join(ud.PROC_NUM_ARG)} <число>] [{' | '.join(ud.CPU_SOLVE_ARG)}] [{' | '.join(ud.FORCE_SOLVE_ARG)}] [{' | '.join(ud.ALL_METHODS_ARG)}]\n"
                              f"\t{' | '.join(ud.TIME_LIM_ARG)} - предел времени решения (по умолчанию {ud.TIME_LIMIT:g} с, 0 - без предела): "
                              "ответ - лучший из способов решения к сроку\n"
                              f"\t{' | '.join(ud.PROC_NUM_ARG)} - принудительное задание числа параллельных процессов при проверке всех способов\n"
-                             f"\t{' | '.join(ud.CPU_SOLVE_ARG)} - решать только на процессоре (по умолчанию один из способов - на видеокарте, если она есть)\n"
-                             f"\t{' | '.join(ud.FORCE_SOLVE_ARG)} - собрать все фишки; выбрать наибольшую F среди найденных полных решений")
+                             f"\t{' | '.join(ud.CPU_SOLVE_ARG)} - решать только на процессоре (по умолчанию несколько способов - на видеокарте, если она есть)\n"
+                             f"\t{' | '.join(ud.FORCE_SOLVE_ARG)} - собрать все фишки, выбрать наибольшую F среди найденных полных решений\n"
+                             f'\t{' | '.join(ud.ALL_METHODS_ARG)} - НЕ РЕКОМЕНДУЕТСЯ использовать; принудительно решать большинством способов, долго')
     except KeyboardInterrupt as ke:
         print(f'\n{ud.WARN_LOG_KW} Остановка решателя ...')
     except Exception as e:

@@ -42,6 +42,19 @@ class GenRandomField(unittest.TestCase):
         order = []
         ch_res = ch.check_order(field, costs, order)
         writeout_result(OUT_FPATH, ch_res.target, ch_res.final_field, costs, order)
+    
+    def test_write_rand_solvable_field(self):
+        """Создание 1 случайной решаемой задачи в файле"""
+        rng = random.Random()
+        rows, cols = 10, 10
+        for i in range(10000):
+            field = random_field(rng, rows, cols)
+            if ch.is_solvable(field):
+                break
+        costs = np.array([1, 1, 1, 1], dtype=int)
+        order = []
+        ch_res = ch.check_order(field, costs, order)
+        writeout_result(OUT_FPATH, ch_res.target, ch_res.final_field, costs, order)
 
 
 class TestConstruct(unittest.TestCase):

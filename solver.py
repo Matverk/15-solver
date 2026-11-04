@@ -194,9 +194,9 @@ PORTFOLIO_DEEP = 2
 # её начало бывает выгодным, даже когда вся сборка не окупается (дорогие ходы)
 SKIP_HOPELESS_MIN_CELLS = 100 * 100
 
-# поля больше PLACE_CHEAP_MAX_CELLS клеток не собираются жадной установкой с --force, так как она застревает 
-# (на поле in90.txt - 2650/8999 собрано, дальше бесконечные попытки)
-PLACE_CHEAP_MAX_CELLS = 60 * 60     # TODO: уточнить этот размер запусками с флагом --force
+# поля больше PLACE_CHEAP_MAX_CELLS клеток не собираются жадной установкой с --force, так как она идёт несколько 
+# минут (на поле in90.txt - 2650/8999 собрано, дальше ждём больше 12 мин)
+PLACE_CHEAP_MAX_CELLS = 65 * 65
 # вывод хода решения (main.py включает его на больших полях, где решение идёт долго): None - решатель
 # ничего не сообщает, иначе функция progress(text, stage), которую решатель вызывает в начале каждого этапа
 # (stage=True, text - название этапа) и по ходу этапа (stage=False, text - сколько сделано)
@@ -619,7 +619,7 @@ deadline = None
 # бросается по прогнозу после первых линий)
 reserve = 0.0
 RESERVE_BASE = 1.0
-RESERVE_FACTOR = 3.0
+RESERVE_FACTOR = 0.4    # всегда можно вручную прервать параллельные процессы (Ctrl+C), тогда наилучшее решение не потеряется
 POLISH_STOP_SHARE = 0.1
 TASK_START_SHARE = 2.0
 FIRST_START_SHARE = 1.25
@@ -630,6 +630,7 @@ interrupted = False
 answer_method = None
 _force = False     # полная сборка независимо от окупаемости; задаётся solve и передаётся процессам
 NO_MOVES_METHOD = 'Без ходов: ни один способ не дал F больше, чем у поля без ходов'
+all_methods = False # будут заноситься в план решения в процессах и те методы, обычные условия для которых не выполнены
 # память на процесс способов решения (worker_count). Пик процесса - до 0,95 ГБ: у поисков по очереди на 40 x 40 -
 # 86 x 86 - 0,45-0,95 ГБ (больше всего - 85 x 85 и 86 x 86 со всего поля с первым поиском в 10-11 раз шире),
 # у очень широкого луча (BEAM_HUGE_MAX_WIDTH; поля 5 x 5, 3 x 8) - 0,8 ГБ, на полях 6 x 6 - 20 x 20 - 0,3-0,5 ГБ.
@@ -1390,7 +1391,7 @@ class Board:
             blocks[where.pop(best_tile)].discard(best_tile)
             snap = self._snapshot()
             try:
-                self.move_tile(best_tile, best_tile-1, int(1e16) if _force else self.reward + (0 if pay_travel else best_travel))
+                self.move_tile(best_tile, best_tile-1, None if _force else self.reward + (0 if pay_travel else best_travel))
                 spent = self._cost_since(snap)
                 placed = True
             except RuntimeError:
@@ -1607,10 +1608,11 @@ def _solve(field, costs, rounds=True):
         quick, quick_method = [], None
     begun = time.monotonic()
     best, method, portfolio = _solve_general(field, costs, details=True)
-    spent = time.monotonic() - begun - portfolio     # для запаса на доделку
+    spent = time.monotonic() - begun - portfolio     # для запаса на доделку (финальную переоптимизацию)
     if score(quick) > score(best):
         best, method = quick, quick_method
-    full = ch.check_order(field, costs, best).placed >= most - 1     # полная сборка окупается, т.е. сборка по линиям собрала все фишки
+    # полная сборка окупается, т.е. сборка по линиям собрала все фишки. Если _force, то full должно быть всегда True
+    full = ch.check_order(field, costs, best).placed >= most - 1
     # сборка не окупилась, но с поисками по очереди может окупиться (ROUNDS_EDGE_RUNS)
     edge = rounds and not full and field.size >= ROUNDS_EDGE_MIN_CELLS and _edge_rounds_pay(field, costs, score(best))
     spread = rounds and field.size >= ROUNDS_MIN_CELLS and (
@@ -1665,9 +1667,9 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     None - по очереди в этом процессе"""
     solvable = ch.is_solvable(field)
     plan = []   # способы по порядку: (заголовок, вид, параметр) для _candidates
-    if field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field):
+    if all_methods or field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field):
         plan.append(('Распутывание поля', 'begin', ('unwind', {})))
-    if field.size <= BEAM_MAX_CELLS:
+    if all_methods or field.size <= BEAM_MAX_CELLS:
         plan.append(('Лучевой поиск', 'begin', ('beam', {})))
         huge = dict(states=BEAM_HUGE_STATES, max_width=BEAM_HUGE_MAX_WIDTH)
 
@@ -1675,10 +1677,10 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
             """Поиск идёт на поле от cells клеток, а меньшем - если полная сборка окупается"""
             return field.size >= cells or full
 
-        if solvable and fits(BEAM_WIDE_MIN_CELLS):
+        if all_methods or solvable and fits(BEAM_WIDE_MIN_CELLS):
             wide = dict(states=BEAM_WIDE * BEAM_STATES_PER_CELL * field.size)
             plan.append(('Широкий лучевой поиск', 'begin', ('beam', wide)))
-        if solvable and fits(BEAM_HUGE_MIN_CELLS):
+        if all_methods or solvable and fits(BEAM_HUGE_MIN_CELLS):
             plan.append(('Очень широкий лучевой поиск', 'begin', ('beam', huge)))
         to = None       # у нерешаемого поля - клетка, к фишке в которой ведут остальные поиски
         if not solvable:
@@ -1697,15 +1699,15 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
                     plan.append(('Очень широкий лучевой поиск к фишке в углу', 'begin', ('beam', dict(huge, defect=to))))
                 if fits(BEAM_FAR_MIN_CELLS):
                     plan.append(('Лучевой поиск: сначала дальние фишки', 'far', to))
-        elif fits(BEAM_FAR_MIN_CELLS):
+        elif all_methods or fits(BEAM_FAR_MIN_CELLS):
             plan.append(('Лучевой поиск: сначала дальние фишки', 'far', None))
-        if fits(BEAM_FAR_HUGE_MIN_CELLS) and (solvable or to is not None):
+        if all_methods or fits(BEAM_FAR_HUGE_MIN_CELLS) and (solvable or to is not None):
             plan += [('Очень широкий лучевой поиск: сначала дальние фишки', 'begin',
                       ('beam', dict(huge, far=far, pull=pull, even=True, defect=to)))
                      for far, pull in BEAM_FAR_VARIANTS + BEAM_FAR_HUGE_EXTRA]
-    if field.size > BEAM_MAX_CELLS and full:
+    if all_methods or field.size > BEAM_MAX_CELLS and full:
         plan.append(('Сборка краёв, середина - отдельным полем', 'middle', MIDDLE_CELLS))
-    if rounds and field.size >= ROUNDS_MIN_CELLS and full:
+    if all_methods or rounds and field.size >= ROUNDS_MIN_CELLS and full:
         runs = list(dict.fromkeys((k, min(start, field.size), 0, False, 0) for k, start in ROUNDS_RUNS))
         for sweep_runs, center in ((ROUNDS_SWEEP_RUNS, False), (ROUNDS_CENTER_RUNS, True)):
             runs += dict.fromkeys((k, min(start, field.size), ROUNDS_SWEEPS, center, 0) for k, start in sweep_runs)
@@ -1713,19 +1715,19 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
             k, start = ROUNDS_WIDEST_RUN
             runs.append((k, min(start, field.size), ROUNDS_SWEEPS, True, 0))
         plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds', run) for run in runs]
-    elif rounds and full and min(field.shape) >= ROUNDS_MID_MIN_SIDE and max(field.shape) >= ROUNDS_MID_MIN_LENGTH:
+    elif all_methods or rounds and full and min(field.shape) >= ROUNDS_MID_MIN_SIDE and max(field.shape) >= ROUNDS_MID_MIN_LENGTH:
         plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds', (k, field.size, ROUNDS_SWEEPS, False, 0))
                  for k in ROUNDS_MID_SCALES]
         plan += [('Поиски по очереди с разнообразием лучей', 'rounds', (k, field.size, ROUNDS_SWEEPS, True, s))
                  for k, s in ROUNDS_MID_SPREAD_RUNS]
-    elif rounds and edge:
+    elif all_methods or rounds and edge:
         plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds',
                   (k, min(start, field.size), ROUNDS_SWEEPS, True, 0)) for k, start in ROUNDS_EDGE_RUNS]
-    if spread:
+    if all_methods or spread:
         start = min(field.size, ROUNDS_SPREAD_MAX_CELLS)
         plan += [('Поиски по очереди с разнообразием лучей', 'rounds', (k, start, ROUNDS_SWEEPS, True, s))
                  for k, s in ROUNDS_SPREAD_RUNS]
-    if first:
+    if all_methods or first:
         # первым начинается вариант с самым широким первым поиском (самый долгий): долгих бывает больше, чем процессов
         start = min(field.size, ROUNDS_FIRST_MAX_CELLS)
         runs = _first_runs(start) + _wide_first_runs(start)[::-1]
@@ -1734,13 +1736,13 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     if auto:
         # ширина первого поиска - по замеренной скорости (_auto_first): если он шире, чем у тех, начинается до них.
         # На поле меньше ROUNDS_FIRST_MIN_CELLS клеток - самый широкий вариант ROUNDS_SPREAD_RUNS
-        if field.size >= ROUNDS_FIRST_MIN_CELLS:
+        if all_methods or field.size >= ROUNDS_FIRST_MIN_CELLS:
             param = (1, field.size, ROUNDS_SWEEPS, True, _auto_spread(field.size), ROUNDS_AUTO)
         else:
             k, s = max(ROUNDS_SPREAD_RUNS)
             param = (k, min(field.size, ROUNDS_SPREAD_MAX_CELLS), ROUNDS_SWEEPS, True, s, ROUNDS_AUTO)
         plan.append(('Поиски по очереди с разнообразием лучей', 'rounds', param))
-    if (first or auto and field.size >= ROUNDS_FIRST_MIN_CELLS) and gpu_ready():
+    if (all_methods or first or auto and field.size >= ROUNDS_FIRST_MIN_CELLS) and gpu_ready():
         # самый широкий из первых поисков, на видеокарте ещё шире; начинается раньше всех. Там, где из них идёт только
         # вариант по скорости (88 x 88 - 92 x 92), - со всего поля, как он (с области 86 x 86 и краями сборкой
         # он слабее: 88 x 88 - 53 558, на 90 x 90 полное решение дороже награды), и с самым большим разнообразием
@@ -1757,7 +1759,7 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         if gpu_ready() and not any(p[1] == 'rounds' and p[2][-1] is True for p in plan):
             plan.append(('Лучевой поиск по близким фишкам', 'reach_gpu', max(REACH_STEPS)))
         plan += [('Лучевой поиск по близким фишкам', 'reach', steps) for steps in REACH_STEPS[::-1]]
-    if not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
+    if all_methods or not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
     found = _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool)
     return [(moves, _method_name(*step, index)) for step, variant in zip(plan, found) if variant is not None
