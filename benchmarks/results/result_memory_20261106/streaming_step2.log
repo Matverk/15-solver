@@ -1,0 +1,25 @@
+test_force_keeps_negative_complete_answer_and_scalar_scores (test_candidate_streaming.CandidateStreaming.test_force_keeps_negative_complete_answer_and_scalar_scores)
+Полный ответ с отрицательной F побеждает частичный; оценки остальных не удерживают их пути. ... ok
+test_initial_answer_keeps_priority_on_equal_score (test_candidate_streaming.CandidateStreaming.test_initial_answer_keeps_priority_on_equal_score)
+Потоковая обработка не отдаёт приоритет поиску при равной F с начальным готовым ответом. ... ok
+test_methods_report_lists_all_scalar_scores (test_candidate_streaming.CandidateStreaming.test_methods_report_lists_all_scalar_scores)
+Отчёт всех способов сохраняет строки проигравших вариантов, хотя возвращается только один путь. ... ok
+test_missing_results_are_skipped_but_empty_order_is_valid (test_candidate_streaming.CandidateStreaming.test_missing_results_are_skipped_but_empty_order_is_valid)
+Отсутствующий результат не смешивается с допустимым ответом без единого хода. ... ok
+test_parallel_releases_future_and_result_before_waiting (test_candidate_streaming.CandidateStreaming.test_parallel_releases_future_and_result_before_waiting)
+После обработки завершённой задачи освобождаются и Future, и его большой результат. ... ok
+test_run_without_callback_keeps_original_result_order (test_candidate_streaming.CandidateStreaming.test_run_without_callback_keeps_original_result_order)
+Предварительные поиски сохраняют прежний общий контракт _run: все ответы в порядке плана. ... ok
+test_serial_releases_result_before_next_task (test_candidate_streaming.CandidateStreaming.test_serial_releases_result_before_next_task)
+Обработанные пути не остаются живыми до окончания последовательного набора задач. ... ok
+test_spawn_callback_runs_in_parent_and_preserves_force (test_candidate_streaming.CandidateStreaming.test_spawn_callback_runs_in_parent_and_preserves_force)
+Настоящий spawn передаёт режим -f работникам, а обработчик результатов остаётся у родителя. ... ok
+test_ties_follow_plan_and_variant_order_not_completion (test_candidate_streaming.CandidateStreaming.test_ties_follow_plan_and_variant_order_not_completion)
+При одинаковой F побеждает ранний метод и его ранний вариант, даже если они пришли позднее. ... ok
+test_timeout_keeps_already_delivered_results (test_candidate_streaming.CandidateStreaming.test_timeout_keeps_already_delivered_results)
+Истечение срока останавливает незавершённые задачи, сохраняя уже принятые результаты. ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.956s
+
+OK

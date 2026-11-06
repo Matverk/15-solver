@@ -1,0 +1,24 @@
+test_plan (test_solver.TestBigVariants.test_plan)
+Какие способы решаются: на поле 2 x 9 (точный поиск его не решает), если полная сборка окупается, - все ... FAIL
+
+======================================================================
+FAIL: test_plan (test_solver.TestBigVariants.test_plan)
+Какие способы решаются: на поле 2 x 9 (точный поиск его не решает), если полная сборка окупается, - все
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\mike0\Documents\ChatGPT\пятнашки\measurements\result_memory_20261106\baseline\tests\test_solver.py", line 965, in test_plan
+    self.assertEqual((len(beams[1]), far[1]), (1, 0))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Tuples differ: (2, 1) != (1, 0)
+
+First differing element 0:
+2
+1
+
+- (2, 1)
++ (1, 0)
+
+----------------------------------------------------------------------
+Ran 1 test in 0.005s
+
+FAILED (failures=1)

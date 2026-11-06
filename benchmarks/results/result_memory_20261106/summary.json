@@ -1,0 +1,67 @@
+{
+  "stats": {
+    "baseline": {
+      "peak_mib_median": 1837.37109375,
+      "peak_mib_min": 1837.3203125,
+      "peak_mib_max": 1837.70703125,
+      "seconds_median": 3.8214667001739144,
+      "seconds_min": 3.7987980998586863,
+      "seconds_max": 3.8335790000855923,
+      "rss_after_selection_mib_median": 1829.36328125
+    },
+    "streaming_only": {
+      "peak_mib_median": 1707.890625,
+      "peak_mib_min": 1704.09375,
+      "peak_mib_max": 1708.015625,
+      "seconds_median": 4.041266900021583,
+      "seconds_min": 4.015900200000033,
+      "seconds_max": 4.061940300045535,
+      "memory_reduction_percent": 7.047050494613782,
+      "rss_after_selection_mib_median": 333.85546875
+    },
+    "combined": {
+      "peak_mib_median": 323.01171875,
+      "peak_mib_min": 322.54296875,
+      "peak_mib_max": 323.41015625,
+      "seconds_median": 1.7832392998971045,
+      "seconds_min": 1.7539475997909904,
+      "seconds_max": 1.807647599838674,
+      "memory_reduction_percent": 82.41989765438477,
+      "transport_speedup": 2.1429915213254995,
+      "rss_after_selection_mib_median": 315.5234375
+    }
+  },
+  "tests": {
+    "baseline": {
+      "total": 128,
+      "passed": 127,
+      "failures": [
+        "test_plan (test_solver.TestBigVariants.test_plan)"
+      ],
+      "seconds": 1318.786
+    },
+    "streaming": {
+      "total": 146,
+      "passed": 145,
+      "failures": [
+        "test_plan (test_solver.TestBigVariants.test_plan)"
+      ],
+      "seconds": 1301.214
+    }
+  },
+  "winner": {
+    "name": "Распутывание поля",
+    "moves": 120000,
+    "F": 879900,
+    "cost": 120000,
+    "placed": 9999,
+    "full": true,
+    "order_sha256": "56bb5e1ea480c6041e110b3b58bc63f14f8a16840e3370614c28701a1c55a698",
+    "hash_encoding": "Пары (фишка, направление), int64, little-endian, без заголовка"
+  },
+  "task_count": 20,
+  "variant_count": 80,
+  "generated_moves": 9603120,
+  "scores_sha256": "4f5a8cdb32577e8f2d4e2447b8288a80d32ac7dd94bb873a78536b347ed2cc70",
+  "all_nine_runs_equal": true
+}
