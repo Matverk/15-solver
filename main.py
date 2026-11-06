@@ -235,6 +235,14 @@ def pop_workers_num(args):
     return None
 
 
+help_msg = f"\nИспользование:\n<входной файл> [<выходной файл>] [{' | '.join(ud.TIME_LIM_ARG)} <секунды>] [{' | '.join(ud.PROC_NUM_ARG)} <число>] [{' | '.join(ud.CPU_SOLVE_ARG)}] [{' | '.join(ud.FORCE_SOLVE_ARG)}] [{' | '.join(ud.ALL_METHODS_ARG)}]\n" +\
+    f"\t{' | '.join(ud.TIME_LIM_ARG)} - предел времени решения (по умолчанию {ud.TIME_LIMIT:g} с, 0 - без предела): " +\
+    "ответ - лучший из способов решения к сроку\n" +\
+    f"\t{' | '.join(ud.PROC_NUM_ARG)} - принудительное задание числа параллельных процессов при проверке всех способов\n" +\
+    f"\t{' | '.join(ud.CPU_SOLVE_ARG)} - решать только на процессоре (по умолчанию несколько способов - на видеокарте, если она есть)\n" +\
+    f"\t{' | '.join(ud.FORCE_SOLVE_ARG)} - собрать все фишки, выбрать наибольшую F среди найденных полных решений\n" +\
+    f'\t{' | '.join(ud.ALL_METHODS_ARG)} - НЕ РЕКОМЕНДУЕТСЯ использовать; принудительно решать большинством способов, долго'
+
 # ======================== Программа начинается тут ========================
 if __name__ == '__main__':
     try:
@@ -331,13 +339,7 @@ if __name__ == '__main__':
             print(f'{ud.INFO_LOG_KW} Фишек на своих местах: {result.placed} из {field.size-1}')
             print(f'{ud.INFO_LOG_KW} Целевая функция F = {ud.TILE_REWARD} * {result.placed} - {result.cost} = {result.target}')
         else:
-            raise ValueError(f"\nИспользование:\n<входной файл> [<выходной файл>] [{' | '.join(ud.TIME_LIM_ARG)} <секунды>] [{' | '.join(ud.PROC_NUM_ARG)} <число>] [{' | '.join(ud.CPU_SOLVE_ARG)}] [{' | '.join(ud.FORCE_SOLVE_ARG)}] [{' | '.join(ud.ALL_METHODS_ARG)}]\n"
-                             f"\t{' | '.join(ud.TIME_LIM_ARG)} - предел времени решения (по умолчанию {ud.TIME_LIMIT:g} с, 0 - без предела): "
-                             "ответ - лучший из способов решения к сроку\n"
-                             f"\t{' | '.join(ud.PROC_NUM_ARG)} - принудительное задание числа параллельных процессов при проверке всех способов\n"
-                             f"\t{' | '.join(ud.CPU_SOLVE_ARG)} - решать только на процессоре (по умолчанию несколько способов - на видеокарте, если она есть)\n"
-                             f"\t{' | '.join(ud.FORCE_SOLVE_ARG)} - собрать все фишки, выбрать наибольшую F среди найденных полных решений\n"
-                             f'\t{' | '.join(ud.ALL_METHODS_ARG)} - НЕ РЕКОМЕНДУЕТСЯ использовать; принудительно решать большинством способов, долго')
+            raise ValueError(help_msg)
     except KeyboardInterrupt as ke:
         print(f'\n{ud.WARN_LOG_KW} Остановка решателя ...')
     except Exception as e:
