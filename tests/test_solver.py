@@ -937,7 +937,7 @@ class TestBigVariants(unittest.TestCase):
 
         reach = []      # варианты 'reach' - отдельно (test_reach_plan), в plans - без них
 
-        def capture(field, costs, tasks, pool=None):
+        def capture(field, costs, tasks, pool=None, on_result=None):
             plans.append([args for _, _, args in tasks if args[0] != 'reach'])
             reach.append([args for _, _, args in tasks if args[0] == 'reach'])
             return [[None] for _ in tasks]
@@ -1247,7 +1247,7 @@ class TestBigVariants(unittest.TestCase):
 
         reach = []      # варианты 'reach' - отдельно (test_reach_plan), в plans - без них
 
-        def capture(field, costs, tasks, pool=None):
+        def capture(field, costs, tasks, pool=None, on_result=None):
             plans.append([args for _, _, args in tasks if args[0] != 'reach'])
             reach.append([args for _, _, args in tasks if args[0] == 'reach'])
             return [[None] for _ in tasks]

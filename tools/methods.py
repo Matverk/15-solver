@@ -16,9 +16,11 @@ candidates = sv._solve_candidates
 
 
 def report(field, costs, *args, **kwargs):
-    found = candidates(field, costs, *args, **kwargs)
-    scored = sorted(((sv._score(field, costs, moves), name) for moves, name in found if moves is not None),
-                    reverse=True)
+    """Возвращает лучший ответ для field и costs, печатая оценки всех вариантов без хранения их путей."""
+    scored = []
+    # Для полного отчёта достаточно оценок: сами проигравшие пути могут занимать гигабайты.
+    found = candidates(field, costs, *args, scores=scored, **kwargs)
+    scored.sort(reverse=True)
     print(f'\n[СПОСОБЫ] к {time.monotonic() - start:.0f} с дали решения ({len(scored)}):', flush=True)
     for value, name in scored:
         print(f'[СПОСОБЫ] F = {value}: {name}', flush=True)

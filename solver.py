@@ -1652,8 +1652,8 @@ def _solve(field, costs, rounds=True):
     return best
 
 
-def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False):
-    """Решения поля способами, кроме сборки и жадной установки (их даёт _solve_general), каждое доведено
+def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False, scores=None):
+    """Лучшее решение поля способами, кроме сборки и жадной установки (их даёт _solve_general), каждое доведено
     глубокой переоптимизацией (_candidates), по порядку: распутывание, лучевые поиски (у нерешаемого поля - ещё
     и к фишке в углу), поиски «сначала дальние фишки», варианты большого поля (full - полная сборка окупается,
     rounds - с поисками по очереди; edge - полная сборка не окупилась, но поиски по очереди ROUNDS_EDGE_RUNS могут
@@ -1663,7 +1663,8 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     в других порядках фишек (если полная сборка не окупается). Способы начинаются с конца (_run): сначала
     быстрые жадные установки, потом самые выгодные долгие поиски.
     pool - процессы, где способы решаются одновременно (ответы те же: каждый решается сам по себе);
-    None - по очереди в этом процессе"""
+    None - по очереди в этом процессе. Возвращает список из одного (ходы, название) либо пустой список.
+    scores - необязательный список, в который добавляются (F, название) всех готовых вариантов без их ходов."""
     solvable = ch.is_solvable(field)
     plan = []   # способы по порядку: (заголовок, вид, параметр) для _candidates
     if all_methods or field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field):
@@ -1760,9 +1761,28 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         plan += [('Лучевой поиск по близким фишкам', 'reach', steps) for steps in REACH_STEPS[::-1]]
     if all_methods or not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
-    found = _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool)
-    return [(moves, _method_name(*step, index)) for step, variant in zip(plan, found) if variant is not None
-            for index, moves in enumerate(variant)]
+    best, best_key, best_name = None, None, None
+
+    def accept(k, variant):
+        """Принимает результаты задачи k; сохраняет победителя и, если нужны, оценки остальных вариантов."""
+        nonlocal best, best_key, best_name
+        if variant is None:
+            return
+        for index, moves in enumerate(variant):
+            if moves is None:
+                continue
+            value = _score(field, costs, moves)
+            name = _method_name(*plan[k], index)
+            if scores is not None:
+                scores.append((value, name))
+            # Порядок завершения процессов не должен менять победителя при равной F.
+            key = (value, -k, -index)
+            if value > -float('inf') and (best_key is None or key > best_key):
+                best, best_key, best_name = moves, key, name
+
+    # Миллионные пути проигравших вариантов освобождаются до завершения остальных задач.
+    _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool, on_result=accept)
+    return [(best, best_name)] if best_key is not None else []
 
 
 def _method_name(title, kind, param, index=0):
@@ -2484,14 +2504,16 @@ def _available_memory():
         return None
 
 
-def _run(field, costs, tasks, pool=None):
+def _run(field, costs, tasks, pool=None, on_result=None):
     """Результаты задач tasks (заголовок, функция, параметры: функция(field, costs, *параметры)) в том же порядке:
     одновременно в процессах pool или, если pool нет, по очереди в этом процессе. Задачи в конце списка начинаются
     первыми: там самые долгие и выгодные (без предела времени в процессах в конце не ждать одной долгой,
     с пределом - к сроку готово самое выгодное). С пределом времени (deadline) задача, не начатая, когда до него
     меньше TASK_START_SHARE запасов на доделку (reserve), даёт None (первые задачи, по одной на процесс, -
     когда меньше FIRST_START_SHARE запасов), а начатые кончают поиски к сроку (_late) и дают ответ; процессы,
-    всё же не успевшие к пределу, останавливаются (_stop), и их задачи тоже дают None"""
+    всё же не успевшие к пределу, останавливаются (_stop), и их задачи тоже дают None.
+    on_result - необязательный обработчик (индекс задачи, результат) в вызывающем процессе:
+    с ним результаты сразу передаются обработчику, а возвращаемый список остаётся заполненным None."""
     global interrupted
     results = [None] * len(tasks)
     if pool is None:
@@ -2500,7 +2522,10 @@ def _run(field, costs, tasks, pool=None):
                 break
             title, func, args = tasks[k]
             _report(title, True)
-            results[k] = func(field, costs, *args)
+            if on_result is None:
+                results[k] = func(field, costs, *args)
+            else:
+                on_result(k, func(field, costs, *args))
         return results
     if _late(FIRST_START_SHARE):
         return results
@@ -2509,21 +2534,29 @@ def _run(field, costs, tasks, pool=None):
     until = None if deadline is None else time.time() + _time_left()
     futures = {pool.submit(_task, until, reserve, FIRST_START_SHARE if len(tasks) - k <= workers else TASK_START_SHARE,
                            tasks[k][1], field, costs, *tasks[k][2]): k for k in range(len(tasks) - 1, -1, -1)}
-    _report(f'Способы решения одновременно ({len(futures)})', True)
+    total = len(futures)
+    _report(f'Способы решения одновременно ({total})', True)
     done = 0
     try:
         for future in as_completed(futures, timeout=_time_left()):
-            results[futures[future]], cut = future.result()
+            k = futures.pop(future)
+            result, cut = future.result()
             interrupted = interrupted or cut
+            if on_result is None:
+                results[k] = result
+            else:
+                on_result(k, result)
+            # Future тоже хранит результат: одного отказа от списка results недостаточно.
+            del result, future
             done += 1
-            _report(f'готово {done} из {len(futures)}')
+            _report(f'готово {done} из {total}')
     except TimeoutError:
         interrupted = True
         _stop(pool)
-        _report(f'готово {done} из {len(futures)}, время вышло')
+        _report(f'готово {done} из {total}, время вышло')
     except KeyboardInterrupt:
         _stop(pool)
-        _report(f'готово {done} из {len(futures)}, остановка пользователем')
+        _report(f'готово {done} из {total}, остановка пользователем')
     return results
 
 
