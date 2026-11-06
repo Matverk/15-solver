@@ -49,7 +49,12 @@ class CandidateStreaming(unittest.TestCase):
             plan.extend(tasks)
             for index, variants in deliveries:
                 self.assertLess(index, len(tasks))
-                on_result(index, variants)
+                if variants is None:
+                    on_result(index, None)
+                else:
+                    _, function, args = tasks[index]
+                    with mock.patch.object(sv, '_candidates', return_value=variants):
+                        on_result(index, function(field, prices, *args))
             return [None] * len(tasks)
 
         with mock.patch.object(sv, '_run', side_effect=deliver):

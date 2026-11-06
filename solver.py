@@ -1768,20 +1768,20 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         nonlocal best, best_key, best_name
         if variant is None:
             return
-        for index, moves in enumerate(variant):
-            if moves is None:
-                continue
-            value = _score(field, costs, moves)
+        moves, winner, values = variant
+        for index, value in values:
             name = _method_name(*plan[k], index)
             if scores is not None:
                 scores.append((value, name))
+            if index != winner:
+                continue
             # Порядок завершения процессов не должен менять победителя при равной F.
             key = (value, -k, -index)
             if value > -float('inf') and (best_key is None or key > best_key):
                 best, best_key, best_name = moves, key, name
 
     # Миллионные пути проигравших вариантов освобождаются до завершения остальных задач.
-    _run(field, costs, [(title, _candidates, (kind, param)) for title, kind, param in plan], pool, on_result=accept)
+    _run(field, costs, [(title, _best_candidates, (kind, param)) for title, kind, param in plan], pool, on_result=accept)
     return [(best, best_name)] if best_key is not None else []
 
 
@@ -2112,6 +2112,21 @@ def _candidates(field, costs, kind, param):
             moves = best_prefix(field, costs, deep_polish(field, costs, moves))
         done.append(moves)
     return done
+
+
+def _best_candidates(field, costs, kind, param):
+    """Для поля field с ценами costs выбирает лучший окончательный вариант метода (kind, param).
+    Возвращает (ходы, индекс варианта, список (индекс, F)); при отсутствии допустимого ответа первые два
+    элемента равны None. Оценки всех полученных вариантов сохраняются для отчёта методов.
+    """
+    found = _candidates(field, costs, kind, param)
+    values = [(index, _score(field, costs, moves)) for index, moves in enumerate(found) if moves is not None]
+    winner = max(values, key=lambda pair: pair[1], default=None)
+    if winner is None or winner[1] == -float('inf'):
+        return None, None, values
+    # Остальные миллионные пути не нужны родителю: их сериализация создаёт ещё одну большую копию.
+    index = winner[0]   # max сохраняет первый вариант при равной F, как прежний выбор в _solve.
+    return found[index], index, values
 
 
 def _solve_general(field, costs, details=False):
