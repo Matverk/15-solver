@@ -2086,8 +2086,7 @@ def _reach_beam(field, costs, steps, gpu=False):
              stall=REACH_STALL, gpu=gpu)
     except Exception as e:  # ошибка видеокарты (память, драйвер) - без этого варианта, остальные идут
         if not gpu:
-            print(f'\n{e}')
-            return [None, None]
+            raise
         _report(f'Видеокарта: {type(e).__name__}: {e}', True)
         return [None, None]
     prefix = best_prefix(field, costs, board.moves)
