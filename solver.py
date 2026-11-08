@@ -500,6 +500,14 @@ ROUNDS_SPREAD_MAX_CELLS = 70 * 70
 ROUNDS_FIRST_RUNS = ((1, 700), (1, 600))
 ROUNDS_FIRST_ZONES = 32
 ROUNDS_FIRST_MIN_CELLS = 55 * 55
+# При долгом параллельном -f на перемешанных 48×48 и 51×52 добавление GPU снизило стоимость на 4,6–9,6%.
+# Граница по короткой стороне оставляет прежний план у вытянутых полей той же площади.
+ROUNDS_FORCE_MIN_SIDE = 48
+ROUNDS_FORCE_MIN_SECONDS = 15 * 60
+# На близких 48×50 — 55×56 обычные лучи повторяли или уступали готовому ответу. У всех четырёх полей
+# среднее смещение фишки было меньше 0,04. У nearly_solved предел шире, до двух клеток.
+ROUNDS_FORCE_NEAR_MAX_SIDE = 56
+ROUNDS_FORCE_NEAR_MAX_SHIFT = 0.04
 ROUNDS_FIRST_RATIO = 1.66
 ROUNDS_FIRST_MAX_CELLS = 86 * 86
 ROUNDS_FIRST_WORK = 75000
@@ -1667,7 +1675,10 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     scores - необязательный список, в который добавляются (F, название) всех готовых вариантов без их ходов."""
     solvable = ch.is_solvable(field)
     plan = []   # способы по порядку: (заголовок, вид, параметр) для _candidates
-    if all_methods or field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field):
+    try_unwind = all_methods or field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field)
+    long_force = (_force and pool is not None and min(field.shape) >= ROUNDS_FORCE_MIN_SIDE
+                  and (_time_left() or 0) > ROUNDS_FORCE_MIN_SECONDS)
+    if try_unwind:
         plan.append(('Распутывание поля', 'begin', ('unwind', {})))
     if all_methods or field.size <= BEAM_MAX_CELLS:
         plan.append(('Лучевой поиск', 'begin', ('beam', {})))
@@ -1714,7 +1725,11 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         if field.size >= ROUNDS_WIDEST_MIN_CELLS:
             k, start = ROUNDS_WIDEST_RUN
             runs.append((k, min(start, field.size), ROUNDS_SWEEPS, True, 0))
-        plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds', run) for run in runs]
+        # На 55×56 победил широкий первый поиск на GPU. Выше порога CPU сокращаем план только при наличии карты.
+        if all_methods or not (long_force and try_unwind and max(field.shape) <= ROUNDS_FORCE_NEAR_MAX_SIDE
+                               and mean_shift(field) <= ROUNDS_FORCE_NEAR_MAX_SHIFT
+                               and (field.size < ROUNDS_FIRST_MIN_CELLS or gpu_ready())):
+            plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds', run) for run in runs]
     elif all_methods or rounds and full and min(field.shape) >= ROUNDS_MID_MIN_SIDE and max(field.shape) >= ROUNDS_MID_MIN_LENGTH:
         plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds', (k, field.size, ROUNDS_SWEEPS, False, 0))
                  for k in ROUNDS_MID_SCALES]
@@ -1742,13 +1757,14 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
             k, s = max(ROUNDS_SPREAD_RUNS)
             param = (k, min(field.size, ROUNDS_SPREAD_MAX_CELLS), ROUNDS_SWEEPS, True, s, ROUNDS_AUTO)
         plan.append(('Поиски по очереди с разнообразием лучей', 'rounds', param))
-    if (all_methods or first or auto and field.size >= ROUNDS_FIRST_MIN_CELLS) and gpu_ready():
+    gpu_first = first or auto and (field.size >= ROUNDS_FIRST_MIN_CELLS or long_force and not try_unwind)
+    if (all_methods or gpu_first) and gpu_ready():
         # самый широкий из первых поисков, на видеокарте ещё шире; начинается раньше всех. Там, где из них идёт только
         # вариант по скорости (88 x 88 - 92 x 92), - со всего поля, как он (с области 86 x 86 и краями сборкой
         # он слабее: 88 x 88 - 53 558, на 90 x 90 полное решение дороже награды), и с самым большим разнообразием
         # (88 x 88: 288 и луч в 144 раза шире - F 91 592, 160 и в 160 раз - 49 826; 92 x 92: 256 и в 128 раз -
-        # 57 734, 144 и в 144 раза - полное решение дороже награды). На полях меньше ROUNDS_FIRST_MIN_CELLS клеток его
-        # нет: ширина луча там постоянная, а не к сроку, и не замерена
+        # 57 734, 144 и в 144 раза - полное решение дороже награды). Ниже порога CPU берём тот же кортеж
+        # для перемешанного поля: на близком к цели 48×50 отдельная сборка середины дала ответ дешевле GPU.
         if not first:
             start = field.size
             runs = _first_runs(start) + _wide_first_runs(start)

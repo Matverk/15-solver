@@ -1236,6 +1236,65 @@ class TestBigVariants(unittest.TestCase):
             with self.subTest(want=want):
                 self.assertEqual(sv._method_name(*step, index), want)
 
+    @staticmethod
+    def large_plan(field, *, force=True, parallel=True, seconds=1800, gpu=True, all_methods=False):
+        """Возвращает штатные кортежи плана большого поля для заданных режима, срока и наличия GPU."""
+        costs = np.ones(4, dtype=int)
+        with mock.patch.multiple(sv, _force=force, all_methods=all_methods), \
+                mock.patch.object(sv, '_time_left', return_value=seconds), \
+                mock.patch.object(sv, 'gpu_ready', return_value=gpu), \
+                mock.patch.object(sv, '_run', return_value=[]) as execute:
+            sv._solve_candidates(field, costs, True, True, object() if parallel else None, spread=True,
+                                 first=field.size >= sv.ROUNDS_FIRST_MIN_CELLS, auto=seconds is not None)
+        return [args for _, _, args in execute.call_args.args[2]]
+
+    def test_force_gpu_mid_plan(self):
+        """На перемешанном среднем поле долгий параллельный -f добавляет только широкий первый поиск на GPU."""
+        rng = random.Random(81108)
+        for rows, cols, eligible in ((48, 48, True), (51, 52, True), (47, 53, False), (16, 150, False)):
+            field = next(f for f in (random_field(rng, rows, cols) for _ in range(20)) if ch.is_solvable(f))
+            cpu = self.large_plan(field, gpu=False)
+            extra = []
+            if eligible:
+                runs = sv._first_runs(field.size) + sv._wide_first_runs(field.size)
+                k, spread, first = max(runs, key=lambda r: (r[1], r[2]))
+                extra = [('rounds', (k, field.size, sv.ROUNDS_SWEEPS, True, spread, first*sv.GPU_FIRST_SCALE, True))]
+            with self.subTest(shape=field.shape):
+                self.assertEqual(self.large_plan(field), cpu + extra)
+            if eligible:
+                for options in ({'force': False}, {'parallel': False}, {'seconds': 900}, {'seconds': None}):
+                    with self.subTest(options=options):
+                        self.assertEqual(self.large_plan(field, **options),
+                                         self.large_plan(field, gpu=False, **options))
+        near = scrambled_field(rng, 48, 50, 30)
+        self.assertEqual(self.large_plan(near), self.large_plan(near, gpu=False))
+
+    def test_force_near_rounds_plan(self):
+        """Только у очень близкого поля в измеренном диапазоне долгий -f пропускает обычные лучи."""
+        rng = random.Random(81109)
+        for rows, cols in ((48, 50), (55, 56)):
+            field = scrambled_field(rng, rows, cols, 24)
+            base = self.large_plan(field, seconds=900)
+            retained = [task for task in base if not (task[0] == 'rounds' and task[1][4] == 0)]
+            with self.subTest(shape=field.shape):
+                self.assertLess(len(retained), len(base))
+                self.assertEqual(self.large_plan(field), retained)
+                self.assertEqual(self.large_plan(field, parallel=False), base)
+                self.assertEqual(self.large_plan(field, force=False), base)
+                self.assertEqual(self.large_plan(field, all_methods=True),
+                                 self.large_plan(field, seconds=900, all_methods=True))
+                cpu = self.large_plan(field, seconds=900, gpu=False)
+                expected = retained if field.size < sv.ROUNDS_FIRST_MIN_CELLS else cpu
+                self.assertEqual(self.large_plan(field, gpu=False), expected)
+
+        # Три смещённые фишки в каждой строке всё ещё подходят для распутывания, но среднее смещение выше 0,04.
+        field = scrambled_field(rng, 48, 50, 0)
+        field[:, :3] = field[:, [1, 2, 0]]
+        self.assertTrue(sv.nearly_solved(field))
+        self.assertGreater(sv.mean_shift(field), sv.ROUNDS_FORCE_NEAR_MAX_SHIFT)
+        for other in (field, scrambled_field(rng, 47, 50, 24), scrambled_field(rng, 55, 57, 24)):
+            self.assertEqual(self.large_plan(other), self.large_plan(other, seconds=900))
+
     def test_gpu_plan(self):
         """С видеокартой (gpu_ready) в плане есть ещё вариант с самым широким из первых поисков - на видеокарте
         в GPU_FIRST_SCALE раз шире, в конце плана перед жадными установками (начинается первым); без неё его нет.
