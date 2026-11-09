@@ -161,6 +161,88 @@ class CandidateStreaming(unittest.TestCase):
         self.assertTrue(sv.interrupted)
         stop.assert_called_once_with(pool)
 
+    def test_gpu_followup_after_delivery(self):
+        """Второй GPU-вариант получает процесс после передачи первого ответа, пока CPU ещё занят."""
+        tasks = [('Задача', worker_state, (n,)) for n in range(4)]
+        for primary, cut, expected in ((self.direct, False, True), (None, False, False), (self.direct, True, False)):
+            seen, submitted = [], []
+            pool = mock.Mock()
+
+            def submit(*args):
+                """Готовит первую задачу сразу, а обычную выдаёт при следующем ожидании."""
+                n = args[-1]
+                if n == 3:
+                    self.assertIn(2, seen)
+                submitted.append(n)
+                future = Future()
+                future.index = n
+                if n == 2:
+                    future.set_result(((primary, 0, []), cut))
+                return future
+
+            def complete(pending, timeout=None):
+                """Сначала отдаёт готовую задачу, затем оставшиеся в обычном порядке."""
+                for fut in sorted(pending, key=lambda f: not f.done()):
+                    if not fut.done():
+                        fut.set_result(((self.direct, 0, []), False))
+                    yield fut
+
+            pool.submit.side_effect = submit
+            with self.subTest(cut=cut, primary=primary), mock.patch.object(sv, 'as_completed', side_effect=complete):
+                sv._run(self.field, self.costs, tasks, pool, on_result=lambda k, _: seen.append(k), gpu_pair=(2, 3))
+            self.assertEqual(submitted[:2], [2, 1])
+            self.assertEqual(3 in submitted, expected)
+            self.assertEqual(set(seen), set(submitted))
+
+    def test_gpu_followup_requires_cpu_work_and_time(self):
+        """Повтор требует незавершённой работы CPU и запаса времени на старт новой задачи."""
+        tasks = [('Задача', worker_state, (n,)) for n in range(3)]
+        for cpu_finished, remaining in ((True, 30.0), (False, 0.5)):
+            primary, cpu = Future(), Future()
+            answer = (self.direct, 0, [])
+            primary.set_result((answer, False))
+            if cpu_finished:
+                cpu.set_result((answer, False))
+            pool = mock.Mock()
+            pool.submit.side_effect = [primary, cpu]
+
+            def complete(pending, timeout=None):
+                """Сначала отдаёт GPU, затем даёт завершиться задаче CPU."""
+                yield primary
+                if not cpu.done():
+                    cpu.set_result((answer, False))
+                yield cpu
+
+            with self.subTest(cpu_finished=cpu_finished, remaining=remaining), \
+                    mock.patch.object(sv, 'reserve', 1.0), mock.patch.object(sv, '_time_left', return_value=remaining), \
+                    mock.patch.object(sv, 'as_completed', side_effect=complete):
+                self.assertEqual(sv._run(self.field, self.costs, tasks, pool, gpu_pair=(1, 2)),
+                                 [answer, answer, None])
+            self.assertEqual(pool.submit.call_count, 2)
+
+    def test_gpu_followup_timeout_keeps_primary(self):
+        """Если срок истёк во втором поиске, уже доставленный ответ первого остаётся у родителя."""
+        tasks = [('Задача', worker_state, (n,)) for n in range(3)]
+        primary, cpu, extra = Future(), Future(), Future()
+        primary.set_result(((self.direct, 0, []), False))
+        pool = mock.Mock()
+        pool.submit.side_effect = [primary, cpu, extra]
+
+        def complete(pending, timeout=None):
+            """Возвращает первый результат, затем сообщает об истечении общего срока."""
+            if primary in pending:
+                yield primary
+            else:
+                raise TimeoutError
+
+        found = []
+        with mock.patch.object(sv, 'as_completed', side_effect=complete), mock.patch.object(sv, '_stop') as stop:
+            sv._run(self.field, self.costs, tasks, pool, on_result=lambda k, result: found.append((k, result[0])),
+                    gpu_pair=(1, 2))
+        self.assertEqual(found, [(1, self.direct)])
+        self.assertEqual(pool.submit.call_count, 3)
+        stop.assert_called_once_with(pool)
+
     def test_missing_results_are_skipped_but_empty_order_is_valid(self):
         """Отсутствующий результат не смешивается с допустимым ответом без единого хода."""
         empty = []

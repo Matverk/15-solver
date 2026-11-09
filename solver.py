@@ -1675,6 +1675,7 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     scores - необязательный список, в который добавляются (F, название) всех готовых вариантов без их ходов."""
     solvable = ch.is_solvable(field)
     plan = []   # способы по порядку: (заголовок, вид, параметр) для _candidates
+    gpu_pair = None
     try_unwind = all_methods or field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field)
     long_force = (_force and pool is not None and min(field.shape) >= ROUNDS_FORCE_MIN_SIDE
                   and (_time_left() or 0) > ROUNDS_FORCE_MIN_SECONDS)
@@ -1775,6 +1776,13 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         k, s, f = max(runs, key=lambda r: r[2] if first else (r[1], r[2]))
         plan.append(('Поиски по очереди с разнообразием лучей', 'rounds',
                      (k, start, ROUNDS_SWEEPS, True, s, f * GPU_FIRST_SCALE, True)))
+        if long_force and not try_unwind:
+            # На той же доске пробуем другое штатное разнообразие, сохраняя ширину и остальные параметры.
+            other = min((z for _, z, _ in runs if 0 < z < s), key=lambda z: abs(2*z - s), default=None)
+            if other is not None:
+                title, kind, args = plan[-1]
+                gpu_pair = len(plan) - 1, len(plan)
+                plan.append((title, kind, (*args[:4], other, *args[5:])))
     if field.size >= REACH_MIN_CELLS and (not full or field.size >= REACH_FULL_MIN_CELLS):
         if gpu_ready() and not any(p[1] == 'rounds' and p[2][-1] is True for p in plan):
             plan.append(('Лучевой поиск по близким фишкам', 'reach_gpu', max(REACH_STEPS)))
@@ -1801,7 +1809,9 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
                 best, best_key, best_name = moves, key, name
 
     # Миллионные пути проигравших вариантов освобождаются до завершения остальных задач.
-    _run(field, costs, [(title, _best_candidates, (kind, param)) for title, kind, param in plan], pool, on_result=accept)
+    options = {'gpu_pair': gpu_pair} if gpu_pair else {}
+    _run(field, costs, [(title, _best_candidates, (kind, param)) for title, kind, param in plan], pool,
+         on_result=accept, **options)
     return [(best, best_name)] if best_key is not None else []
 
 
@@ -2562,7 +2572,7 @@ def _available_memory():
         return None
 
 
-def _run(field, costs, tasks, pool=None, on_result=None):
+def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None):
     """Результаты задач tasks (заголовок, функция, параметры: функция(field, costs, *параметры)) в том же порядке:
     одновременно в процессах pool или, если pool нет, по очереди в этом процессе. Задачи в конце списка начинаются
     первыми: там самые долгие и выгодные (без предела времени в процессах в конце не ждать одной долгой,
@@ -2571,7 +2581,9 @@ def _run(field, costs, tasks, pool=None, on_result=None):
     когда меньше FIRST_START_SHARE запасов), а начатые кончают поиски к сроку (_late) и дают ответ; процессы,
     всё же не успевшие к пределу, останавливаются (_stop), и их задачи тоже дают None.
     on_result - необязательный обработчик (индекс задачи, результат) в вызывающем процессе:
-    с ним результаты сразу передаются обработчику, а возвращаемый список остаётся заполненным None."""
+    с ним результаты сразу передаются обработчику, а возвращаемый список остаётся заполненным None.
+    gpu_pair — индексы двух GPU-вариантов _best_candidates одной доски. Второй получает свободный процесс
+    после доставки первого ответа, пока есть работа на CPU и время на следующую задачу."""
     global interrupted
     results = [None] * len(tasks)
     if pool is None:
@@ -2590,13 +2602,50 @@ def _run(field, costs, tasks, pool=None, on_result=None):
     # предел передаётся по часам time.time(): у процессов они общие, а отсчёт time.monotonic() может быть у каждого
     # свой. Первые workers задач (по одной на процесс) начинаются сразу
     until = None if deadline is None else time.time() + _time_left()
-    futures = {pool.submit(_task, until, reserve, FIRST_START_SHARE if len(tasks) - k <= workers else TASK_START_SHARE,
-                           tasks[k][1], field, costs, *tasks[k][2]): k for k in range(len(tasks) - 1, -1, -1)}
-    total = len(futures)
+    def submit(k, start):
+        """Отдаёт процессу штатные аргументы задачи k и границу её старта."""
+        _, func, args = tasks[k]
+        return pool.submit(_task, until, reserve, start, func, field, costs, *args)
+
+    pending = [k for k in range(len(tasks)) if not gpu_pair or k != gpu_pair[1]]
+    total = len(pending)
+    futures = {}
+    for i in range(min(workers, total) if gpu_pair else total):
+        k = pending.pop()
+        futures[submit(k, FIRST_START_SHARE if i < workers else TASK_START_SHARE)] = k
+
+    def completed():
+        """Выдаёт готовые Future. В паре GPU свободный процесс получает новый вариант сразу после первого."""
+        nonlocal total
+        if gpu_pair is None:
+            yield from as_completed(futures, timeout=_time_left())
+            return
+        while futures:
+            for future in as_completed(futures, timeout=_time_left()):
+                follow = False
+                if futures[future] == gpu_pair[0]:
+                    value, cut = future.result()
+                    follow = not cut and value is not None and value[0] is not None
+                    del value
+                yield future   # сначала передаём результат родителю, даже если второй поиск прервётся
+                del future
+                left = _time_left()
+                if follow and (pending or any(not f.done() for f in futures)) and (
+                        left is None or left > TASK_START_SHARE * reserve):
+                    k = gpu_pair[1]
+                    total += 1
+                elif pending:
+                    k = pending.pop()
+                else:
+                    continue
+                futures[submit(k, TASK_START_SHARE)] = k
+                break   # новая задача появится в следующем as_completed
+            else:
+                return
     _report(f'Способы решения одновременно ({total})', True)
     done = 0
     try:
-        for future in as_completed(futures, timeout=_time_left()):
+        for future in completed():
             k = futures.pop(future)
             result, cut = future.result()
             interrupted = interrupted or cut

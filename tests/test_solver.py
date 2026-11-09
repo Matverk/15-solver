@@ -1249,7 +1249,7 @@ class TestBigVariants(unittest.TestCase):
         return [args for _, _, args in execute.call_args.args[2]]
 
     def test_force_gpu_mid_plan(self):
-        """На перемешанном среднем поле долгий параллельный -f добавляет только широкий первый поиск на GPU."""
+        """На перемешанном среднем поле долгий параллельный -f допускает два последовательных широких поиска GPU."""
         rng = random.Random(81108)
         for rows, cols, eligible in ((48, 48, True), (51, 52, True), (47, 53, False), (16, 150, False)):
             field = next(f for f in (random_field(rng, rows, cols) for _ in range(20)) if ch.is_solvable(f))
@@ -1259,6 +1259,9 @@ class TestBigVariants(unittest.TestCase):
                 runs = sv._first_runs(field.size) + sv._wide_first_runs(field.size)
                 k, spread, first = max(runs, key=lambda r: (r[1], r[2]))
                 extra = [('rounds', (k, field.size, sv.ROUNDS_SWEEPS, True, spread, first*sv.GPU_FIRST_SCALE, True))]
+                other = min((z for _, z, _ in runs if 0 < z < spread), key=lambda z: abs(2*z - spread))
+                args = extra[0][1]
+                extra.append(('rounds', (*args[:4], other, *args[5:])))
             with self.subTest(shape=field.shape):
                 self.assertEqual(self.large_plan(field), cpu + extra)
             if eligible:
