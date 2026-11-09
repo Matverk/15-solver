@@ -187,6 +187,7 @@ CONSTRUCT_VARIANTS = tuple((away, col_first)
                            for away in ((AWAY_OTHER, AWAY_LINE), (3, 6), (5, 10), (4, 12), (6, 8), (3, 10))
                            for col_first in (False, True))
 PORTFOLIO_MAX_CELLS = 400
+LINE_LOOKAHEAD_SHARE = 0.25   # сравниваем вторую линию при разнице оценок до четверти цены первой линии
 PORTFOLIO_DEEP = 2
 # на полях больше стольких клеток (по условию поле не больше 100 x 100) полная сборка не делается, если даже
 # по нижней оценке она не окупится: там первая же её линия, после которой это видно (construct, give_up),
@@ -1719,6 +1720,8 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
                      for far, pull in BEAM_FAR_VARIANTS + BEAM_FAR_HUGE_EXTRA]
     if all_methods or field.size > BEAM_MAX_CELLS and full:
         plan.append(('Сборка краёв, середина - отдельным полем', 'middle', MIDDLE_CELLS))
+    if _force and rounds and min(field.shape) >= 3 and EXACT_SEARCH_MAX_CELLS < field.size <= PORTFOLIO_MAX_CELLS:
+        plan.append(('Выбор строки или столбца на две линии вперёд', 'lines', CONSTRUCT_VARIANTS[0]))
     if _force and rounds and field.size > MIDDLE_CELLS:
         for r0, c0 in _corner_regions(field):
             title = f'Сборка правого нижнего угла {field.shape[0] - r0} x {field.shape[1] - c0}'
@@ -2121,7 +2124,7 @@ def _candidates(field, costs, kind, param):
     и параметры для _begin); 'finish' - param - уже найденное решение; 'far' - поиски «сначала дальние фишки»
     (param - клетка для фишки в углу или None, _far_beams); 'greedy' - жадная установка в другом порядке
     (param - семя, _greedy_order); 'reach' - лучевой поиск по близким фишкам (param - шагов, _reach_beam);
-    'middle', 'corner', 'rounds' - вариант большого поля (_big_variant)"""
+    'middle', 'corner', 'lines', 'rounds' - вариант большого поля (_big_variant)"""
     if kind == 'begin':
         found = [_begin(field, costs, *param)]
     elif kind == 'finish':
@@ -2454,6 +2457,8 @@ def _big_variant(kind, field, costs, param):
     дальше в списке, так же"""
     if kind == 'middle':
         found = [solve_middle(field, costs, param)]
+    elif kind == 'lines':
+        found = [_solve_lines_ahead(field, costs, *param)]
     elif kind == 'corner':
         sub, tiles = _region_tiles(field.ravel(), *field.shape, *param)
         if min(sub.shape) == 1 and not ch.is_solvable(sub):
@@ -4276,6 +4281,84 @@ def _construct_lines(board, r0, c0, give_up=False, away_line=AWAY_LINE, col_firs
             work += h * (h + w)
             c0 += 1
     return r0, c0
+
+
+def _place_boundary_line(board, r0, c0, row, weight):
+    """Собирает строку или столбец с заданным весом фишек линии. Возвращает начало оставшейся области."""
+    cols = board.cols
+    base = r0 * cols + c0
+    inward, along, length = (cols, 1, cols - c0) if row else (1, cols, board.rows - r0)
+
+    def cell(i, j):
+        """Индекс клетки на глубине i и позиции j вдоль выбранной линии."""
+        return base + i * inward + j * along
+
+    # Пробы и обычная сборка используют одинаковую нумерацию клеток и веса фишек линии.
+    for j in range(length):
+        board.away[cell(0, j)] = weight
+    board.solve_line(cell, length)
+    return (r0 + 1, c0) if row else (r0, c0 + 1)
+
+
+def _solve_lines_ahead(field, costs, away, col_first):
+    """Выбирает границу по цене пути и остатка через одну или две линии.
+    Возвращает полные ходы для field с ценами costs или None, если истёк срок проб.
+    Веса away, предпочтение col_first и сборка последнего блока такие же, как у construct."""
+    board, r0, c0 = _construct_board(field, costs, away=away, col_first=col_first, stop_cells=field.size)
+    weight = max(2, away[1] * min(board.step_lb_v, board.step_lb_h))
+    rows, cols = field.shape
+
+    def choices(r, c):
+        """Сначала обычная ориентация. По каждой оси оставляем хотя бы две клетки."""
+        h, w = rows - r, cols - c
+        default = h > w or h == w and not col_first
+        order = (default, not default)
+        return [row for row in order if (h if row else w) > 2]
+
+    def next_cost(trial, r, c):
+        """Оценивает продолжение из сохранённого первого шага, откатывая каждую пробную линию."""
+        if (rows - r) * (cols - c) <= FINAL_BLOCK_MAX_CELLS:
+            snap = trial._snapshot()
+            try:
+                trial.solve_final_block(r, c)
+                return trial._cost_since(snap)
+            finally:
+                trial._restore(snap)
+        scores = []
+        for row in choices(r, c):
+            snap, away = trial._snapshot(), trial.away
+            trial.away = away[:]
+            try:
+                _place_boundary_line(trial, r, c, row, weight)
+                scores.append(trial._cost_since(snap) + trial.route_distance())
+            finally:
+                trial._restore(snap)
+                trial.away = away
+        return min(scores)
+
+    while (rows - r0) * (cols - c0) > FINAL_BLOCK_MAX_CELLS:
+        if _late():
+            return None
+        options = choices(r0, c0)
+        if len(options) == 1:
+            r0, c0 = _place_boundary_line(board, r0, c0, options[0], weight)
+            continue
+        trials, spent, scores = [], [], []
+        for row in options:
+            # Для каждой ориентации храним лишь новые ходы линии, а готовый префикс остаётся у board.
+            trial = Board(np.asarray(board.cells).reshape(field.shape), costs)
+            trial.locked, trial.away = board.locked[:], board.away[:]
+            r, c = _place_boundary_line(trial, r0, c0, row, weight)
+            trials.append((trial, r, c))
+            spent.append(sum(trial.route_cost[d] for _, d in trial.moves))
+            scores.append(spent[-1] + trial.route_distance())
+        if abs(scores[0] - scores[1]) <= LINE_LOOKAHEAD_SHARE * max(spent):
+            scores = [cost + next_cost(*state) for cost, state in zip(spent, trials)]
+        trial, r0, c0 = trials[scores.index(min(scores))]
+        board.apply_moves(trial.moves)
+        board.locked, board.away = trial.locked, trial.away
+    board.solve_final_block(r0, c0)
+    return board.moves
 
 
 def _line_work(h, w):

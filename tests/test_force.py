@@ -169,6 +169,26 @@ class ForceSolve(unittest.TestCase):
         dispersed[-5, -5:-2] = np.roll(dispersed[-5, -5:-2], 1)
         self.assertEqual(sv._corner_regions(dispersed), [])
 
+    def test_two_line_lookahead(self):
+        """Обе ориентации доживают до второй пробы. Ходы после отката дают полное исходное поле."""
+        field = np.arange(1, 25).reshape(4, 6)
+        field[-1, -1] = E
+        field[0, :3] = [2, 3, 1]
+        sv._force = True
+        for start in (field, field.T.copy()):
+            if not ch.is_solvable(start):
+                start.flat[1], start.flat[2] = int(start.flat[2]), int(start.flat[1])
+            with self.subTest(shape=start.shape), mock.patch.object(sv, 'LINE_LOOKAHEAD_SHARE', float('inf')), \
+                    mock.patch.object(sv, '_place_boundary_line', wraps=sv._place_boundary_line) as place:
+                moves = sv._solve_lines_ahead(start, self.costs, *sv.CONSTRUCT_VARIANTS[0])
+                self.complete(start, self.costs, moves)
+                first = [args.args for args in place.call_args_list[:6]]
+                self.assertEqual({args[3] for args in first[:2]}, {True, False})
+                self.assertTrue(any(args[1:3] == (1, 0) for args in first[2:]))
+                self.assertTrue(any(args[1:3] == (0, 1) for args in first[2:]))
+        with mock.patch.object(sv, 'deadline', time.monotonic() - 1):
+            self.assertIsNone(sv._solve_lines_ahead(field, self.costs, *sv.CONSTRUCT_VARIANTS[0]))
+
     def test_all_candidate_families_complete_partial_paths(self):
         """Проверяется общая граница методов: достройка настоящая, поиск заменён коротким префиксом."""
         sv._force = True
