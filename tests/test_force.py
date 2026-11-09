@@ -148,6 +148,27 @@ class ForceSolve(unittest.TestCase):
         sv._force = False
         self.assertEqual(sv.exact_search(field, [0, 3, 2, 7], 100), (None, False))
 
+    def test_corner_regions_and_tile_numbers(self):
+        """Узкую полосу с нарушенным порядком собирает вариант с обходом, номера ходов остаются глобальными."""
+        field = np.arange(1, 43).reshape(6, 7)
+        field[-1, -1] = E
+        self.assertEqual(sv._corner_regions(field), [])
+        field[-1, -4:-1] = np.roll(field[-1, -4:-1], 1)
+        tight, wider = sv._corner_regions(field)
+        self.assertEqual((tight, wider), ((5, 3), (4, 2)))
+        sv._force = True
+        self.assertEqual(sv._big_variant('corner', field, self.costs, tight), [None])
+        moves, = sv._big_variant('corner', field, self.costs, wider)
+        self.complete(field, self.costs, moves)
+        self.assertTrue(all((tile - 1) // 7 >= 4 and (tile - 1) % 7 >= 2 for tile, _ in moves))
+        dispersed = np.arange(1, 16 * 16 + 1).reshape(16, 16)
+        dispersed[-1, -1] = E
+        dispersed[0, :3] = [2, 3, 1]
+        self.assertEqual(sv._corner_regions(dispersed), [])
+        dispersed[0, :3] = [1, 2, 3]
+        dispersed[-5, -5:-2] = np.roll(dispersed[-5, -5:-2], 1)
+        self.assertEqual(sv._corner_regions(dispersed), [])
+
     def test_all_candidate_families_complete_partial_paths(self):
         """Проверяется общая граница методов: достройка настоящая, поиск заменён коротким префиксом."""
         sv._force = True

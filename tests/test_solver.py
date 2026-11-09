@@ -1280,7 +1280,7 @@ class TestBigVariants(unittest.TestCase):
                 self.assertLess(len(retained), len(base))
                 self.assertEqual(self.large_plan(field), retained)
                 self.assertEqual(self.large_plan(field, parallel=False), base)
-                self.assertEqual(self.large_plan(field, force=False), base)
+                self.assertEqual(self.large_plan(field, force=False), [t for t in base if t[0] != 'corner'])
                 self.assertEqual(self.large_plan(field, all_methods=True),
                                  self.large_plan(field, seconds=900, all_methods=True))
                 cpu = self.large_plan(field, seconds=900, gpu=False)

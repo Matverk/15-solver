@@ -1718,6 +1718,10 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
                      for far, pull in BEAM_FAR_VARIANTS + BEAM_FAR_HUGE_EXTRA]
     if all_methods or field.size > BEAM_MAX_CELLS and full:
         plan.append(('Сборка краёв, середина - отдельным полем', 'middle', MIDDLE_CELLS))
+    if _force and rounds and field.size > MIDDLE_CELLS:
+        for r0, c0 in _corner_regions(field):
+            title = f'Сборка правого нижнего угла {field.shape[0] - r0} x {field.shape[1] - c0}'
+            plan.append((title, 'corner', (r0, c0)))
     if all_methods or rounds and field.size >= ROUNDS_MIN_CELLS and full:
         runs = list(dict.fromkeys((k, min(start, field.size), 0, False, 0) for k, start in ROUNDS_RUNS))
         for sweep_runs, center in ((ROUNDS_SWEEP_RUNS, False), (ROUNDS_CENTER_RUNS, True)):
@@ -2107,7 +2111,7 @@ def _candidates(field, costs, kind, param):
     и параметры для _begin); 'finish' - param - уже найденное решение; 'far' - поиски «сначала дальние фишки»
     (param - клетка для фишки в углу или None, _far_beams); 'greedy' - жадная установка в другом порядке
     (param - семя, _greedy_order); 'reach' - лучевой поиск по близким фишкам (param - шагов, _reach_beam);
-    'middle', 'rounds' - вариант большого поля (_big_variant)"""
+    'middle', 'corner', 'rounds' - вариант большого поля (_big_variant)"""
     if kind == 'begin':
         found = [_begin(field, costs, *param)]
     elif kind == 'finish':
@@ -2218,6 +2222,23 @@ def solve_middle(field, costs, stop_cells):
     board, r0, c0 = _construct_board(field, costs, stop_cells=stop_cells)
     sub, tiles = _region(board, r0, c0)
     return board.moves + [[tiles[t], d] for t, d in solve(sub, costs, rounds=False, force=_force)]
+
+
+def _corner_regions(field):
+    """Возвращает начала угла со всеми смещёнными фишками и угла с запасом, если их размер допускает точный поиск."""
+    rows, cols = field.shape
+    wrong = np.flatnonzero(field.ravel()[:-1] != np.arange(1, field.size))
+    if not len(wrong):
+        return []
+    r0, c0 = int(wrong[0]) // cols, int((wrong % cols).min())
+    # Свободная клетка оканчивает путь в правом нижнем углу. Запас даёт ей обход вдоль собранных линий.
+    origins = []
+    for r, c in ((r0, c0), (max(0, r0 - 1), max(0, c0 - 1))):
+        h, w = rows - r, cols - c
+        # Большие прямоугольники повторяли результат сборки краёв, оплачивая ещё один полный поиск.
+        if (r or c) and (h * w <= EXACT_MAX_CELLS or exact_search_fits(h, w)):
+            origins.append((r, c))
+    return origins
 
 
 def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, windows=(), center=False, spread=0,
@@ -2423,6 +2444,12 @@ def _big_variant(kind, field, costs, param):
     дальше в списке, так же"""
     if kind == 'middle':
         found = [solve_middle(field, costs, param)]
+    elif kind == 'corner':
+        sub, tiles = _region_tiles(field.ravel(), *field.shape, *param)
+        if min(sub.shape) == 1 and not ch.is_solvable(sub):
+            return [None]   # в одной линии фишки не могут обогнать друг друга
+        moves = solve(sub, costs, rounds=False, force=_force)
+        found = [[[int(tiles[t]), d] for t, d in moves]]
     else:
         scale, start, sweeps, center, spread, *first = param
         gpu = first[1:] == [True]   # первый поиск на видеокарте
@@ -2634,13 +2661,18 @@ def _stop(pool):
 def _region(board, r0, c0):
     """Не собранная область поля (правый нижний угол от клетки r0, c0) как отдельное поле и номера фишек:
     номер в области -> номер на поле"""
-    rows, cols = board.rows, board.cols
+    return _region_tiles(board.cells, board.rows, board.cols, r0, c0)
+
+
+def _region_tiles(cells, rows, cols, r0, c0):
+    """Перенумеровывает прямоугольник от (r0, c0) и возвращает его поле и обратный словарь номеров.
+    Локальному поиску достаточно исходных клеток: таблицы путей Board для целого поля ему не нужны."""
     h, w = rows - r0, cols - c0
     sub = np.full((h, w), EMPTY)
     tiles = {}
     for i in range(h):
         for j in range(w):
-            t = board.cells[(r0+i)*cols + c0+j]
+            t = cells[(r0+i)*cols + c0+j]
             if t != EMPTY:
                 k = ((t-1) // cols - r0) * w + (t-1) % cols - c0 + 1
                 sub[i, j] = k
