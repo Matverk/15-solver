@@ -1620,7 +1620,15 @@ def _solve(field, costs, rounds=True):
     if score(quick) > score(best):
         best, method = quick, quick_method
     # полная сборка окупается, т.е. сборка по линиям собрала все фишки. Если _force, то full должно быть всегда True
-    full = ch.check_order(field, costs, best).placed >= most - 1
+    initial = ch.check_order(field, costs, best)
+    full = initial.placed >= most - 1
+    if _force and not all_methods and initial.placed == field.size - 1:
+        # Равенство доказывает оптимум. Для этой проверки цена пути не должна переполниться в numpy.int64.
+        price = sum(int(n) * int(c) for n, c in zip(initial.moves_count, costs))
+        if price == max(full_solve_bounds(field, costs)[0], _blank_route_bound(field, costs)):
+            answer_method = method
+            _report('Стоимость полной сборки достигла нижней границы', True)
+            return best
     # сборка не окупилась, но с поисками по очереди может окупиться (ROUNDS_EDGE_RUNS)
     edge = rounds and not full and field.size >= ROUNDS_EDGE_MIN_CELLS and _edge_rounds_pay(field, costs, score(best))
     spread = rounds and field.size >= ROUNDS_MIN_CELLS and (
@@ -2792,6 +2800,19 @@ def defect_cells(field, costs):
     pos = {v: i for i, v in enumerate(field.ravel().tolist())}
     cells = [x for x in range(n-1) if (rows-1 - x // cols + cols-1 - x % cols) % 2 == 0]
     return sorted(cells, key=lambda x: (wdist(pos[x+1], n-1) - wdist(pos[x+1], x), x))
+
+
+def _blank_route_bound(field, costs):
+    """Нижняя цена пути пустой клетки при полной сборке field с ценами ходов фишек costs (U/D/L/R).
+    Пустая клетка посещает исходное место каждой смещённой фишки и заканчивает путь в правом нижнем углу.
+    По каждой оси отдельно учитываем обязательные перемещения до крайней линии и от неё до угла."""
+    rows, cols = field.shape
+    wrong_rows, wrong_cols = np.nonzero(field != np.arange(1, field.size + 1).reshape(field.shape))
+    # Последняя клетка тоже входит в прямоугольник: её целевое значение EMPTY, а в сравнении выше — field.size.
+    top, left = int(wrong_rows.min()), int(wrong_cols.min())
+    r, c = divmod(int(np.flatnonzero(field.ravel() == EMPTY)[0]), cols)
+    up, down, west, east = map(int, costs)
+    return (rows - 1 - top) * up + (r - top) * down + (cols - 1 - left) * west + (c - left) * east
 
 
 def full_solve_bounds(field, costs):

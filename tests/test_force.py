@@ -119,6 +119,46 @@ class ForceSolve(unittest.TestCase):
         self.assertEqual(moves, direct)
         self.assertEqual(self.complete(field, self.costs, moves).cost, 1000)
 
+    def test_blank_route_bound(self):
+        """Направление хода относится к фишке. Граница пути пустой клетки не выше точного оптимума."""
+        prices = np.array([0, 4, 2, 7])
+        for field, expected in (([[1, 2, 3], [4, 5, E]], 0),
+                                ([[4, 1, 3], [2, 5, E]], 22),
+                                ([[4, 1, 3], [2, E, 5]], 15)):
+            field = np.array(field)
+            with self.subTest(field=field.tolist()):
+                lower = sv._blank_route_bound(field, prices)
+                self.assertEqual(lower, expected)
+                self.assertLessEqual(lower, minimum_cost(field, prices))
+
+    def test_full_bound_early_exit(self):
+        """Ранний выход требует полного ответа по границе и обычного плана -f, включая большие цены."""
+        field = np.arange(1, 21).reshape(4, 5)
+        field[-1, -2:] = [E, 19]
+        direct = [[19, ud.LEFT_IVAL]]
+        loop = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]]
+        prices = np.array([2, 3, 5, 7])
+        huge = np.array([2**62, 2**62, 3, 5])
+        cases = ((True, False, prices, direct, True),
+                 (True, False, prices, loop + direct, False),
+                 (True, False, prices, [], False),
+                 (False, False, prices, direct, False),
+                 (True, True, prices, direct, False),
+                 # Цена обхода равна 2**64 + 3, а в int64 выглядит как цена прямого хода.
+                 (True, False, huge, 2*loop + direct, False))
+        for force, all_methods, costs, initial, stop in cases:
+            with self.subTest(force=force, all_methods=all_methods, costs=costs, initial=initial), \
+                    mock.patch.object(sv, 'all_methods', all_methods), \
+                    mock.patch.object(sv, '_solve_general', return_value=(initial, 'Начальная сборка', 0.0)), \
+                    mock.patch.object(sv, '_solve_candidates', side_effect=RuntimeError('План запущен')) as candidates:
+                if stop:
+                    self.assertEqual(sv.solve(field, costs, force=force), direct)
+                    candidates.assert_not_called()
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'План запущен'):
+                        sv.solve(field, costs, force=force)
+                    candidates.assert_called_once()
+
     def test_exact_search_excludes_partial_goals(self):
         field = np.arange(1, 13).reshape(3, 4)
         field[-1, -2:] = [E, 11]
