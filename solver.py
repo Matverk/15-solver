@@ -3870,18 +3870,34 @@ def exact_search(field, costs, bound):
     решения). Оценка - наибольшая по двум разбиениям фишек на шаблоны сумма баз шаблонов (_pattern_db);
     для конца с фишкой в углу у шаблона с этой фишкой своя база - до ближайшего такого конца.
     Возвращает (ходы, True) - лучший конец найден, (None, True) - конца дешевле bound нет,
-    (None, False) - поиск не закончен (предел числа расположений или нулевая цена хода).
+    (None, False) - поиск не закончен (предел числа расположений или неподдерживаемые цены).
     С -f единственный допустимый конец — полностью собранное поле."""
     rows, cols = field.shape
     n = rows * cols
     costs = [int(c) for c in costs]     # U D L R - направление фишки
-    if min(costs) < 1:
-        return None, False
-    steps = _grid_steps(rows, cols)
     cells = [0 if v == EMPTY else int(v) for v in field.flatten()]
     pos = {t: i for i, t in enumerate(cells)}
     solvable = ch.is_solvable(field)
     corner = n - 1
+    paired = min(costs) < 1
+    if paired:
+        up, down, left, right = costs
+        vertical, horizontal = up + down, left + right
+        if not _force or not solvable or min(costs) < 0 or min(vertical, horizontal) == 0 or _late():
+            return None, False
+        # До фиксированного угла разности D−U и R−L заданы смещением пустой клетки.
+        # Удвоенная исходная стоимость равна стоимости с парными ценами плюс эта постоянная.
+        r, c = divmod(pos[0], cols)
+        offset = (down - up) * (r - rows + 1) + (right - left) * (c - cols + 1)
+        unit = math.gcd(vertical, horizontal)
+        costs = [vertical // unit] * 2 + [horizontal // unit] * 2
+        if math.isfinite(bound):
+            bound = -((offset - 2 * math.ceil(bound)) // unit)
+        # Стоимости g хранятся в int32, в том числе до отсева очередного соседа по bound.
+        step = max(costs)
+        if min(bound, EXACT_SEARCH_STATES * step) + step > np.iinfo(np.int32).max:
+            return None, False
+    steps = _grid_steps(rows, cols)
 
     # клетки, фишка которых может уйти в угол (свободная клетка - на её место): у нерешаемого поля -
     # на чётном расстоянии от угла, у решаемого - на нечётном
@@ -3984,7 +4000,7 @@ def exact_search(field, costs, bound):
                 best, best_code = int(g[i]) + bonus[int(keys[i])], int(code[i])
         if f >= best:
             break
-        if seen.count > EXACT_SEARCH_STATES:
+        if seen.count > EXACT_SEARCH_STATES or paired and _late():
             return None, False
         # шаги свободной клетки: фишка из соседней клетки x едет в свободную клетку z
         kids = []

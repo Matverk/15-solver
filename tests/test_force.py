@@ -128,6 +128,26 @@ class ForceSolve(unittest.TestCase):
         self.assertIsNotNone(moves)
         self.assertEqual(self.complete(field, self.costs, moves).cost, 1000)
 
+    def test_exact_zero_direction(self):
+        """При фиксированном конце A* возвращает оптимум в исходных ценах и соблюдает строгую границу."""
+        field = np.array([[3, 1, 2], [4, E, 5]])
+        sv._force = True
+        for values in ((0, 3, 2, 7), (6, 0, 0, 4), (0, 2, 5, 1)):
+            with self.subTest(values=values):
+                costs = np.array(values)
+                best = minimum_cost(field, costs)
+                for bound in (float('inf'), best + 1, best + 0.25):
+                    moves, done = sv.exact_search(field, costs, bound)
+                    self.assertTrue(done)
+                    self.assertEqual(self.complete(field, costs, moves).cost, best)
+                self.assertEqual(sv.exact_search(field, costs, best), (None, True))
+        self.assertEqual(sv.exact_search(field, [0, 0, 2, 7], 100), (None, False))
+        with mock.patch.object(sv, 'deadline', time.monotonic() - 1):
+            self.assertEqual(sv.exact_search(field, [0, 3, 2, 7], 100), (None, False))
+        self.assertEqual(sv.exact_search(field, [0, 2**32, 1, 0], float('inf')), (None, False))
+        sv._force = False
+        self.assertEqual(sv.exact_search(field, [0, 3, 2, 7], 100), (None, False))
+
     def test_all_candidate_families_complete_partial_paths(self):
         """Проверяется общая граница методов: достройка настоящая, поиск заменён коротким префиксом."""
         sv._force = True
