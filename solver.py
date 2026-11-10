@@ -102,6 +102,7 @@ from itertools import combinations
 import numpy as np
 import defines as ud
 import checker as ch
+import pathsplice
 try:
     import fastbeam     # шаги лучевого поиска в машинном коде, если установлена numba (pip install numba)
 except ImportError:
@@ -1852,7 +1853,9 @@ def _method_name(title, kind, param, index=0):
             parts.append(f'с области до {start} клеток')
             if sweeps:
                 parts.append('возврат клетки к ' + ('середине беспорядка' if center else 'первой фишке не на месте'))
-        if index:
+        if index == pathsplice.SPLICE_INDEX:
+            parts.append('склейка двух путей за один или два хода')
+        elif index:
             parts.append(f'окна до {ROUNDS_WINDOWS[index - 1][0]} линий')
         return f'{title} ({", ".join(parts)})'
     if kind == 'greedy':
@@ -2167,6 +2170,12 @@ def _best_candidates(field, costs, kind, param):
         return None, None, values
     # Остальные миллионные пути не нужны родителю: их сериализация создаёт ещё одну большую копию.
     index = winner[0]   # max сохраняет первый вариант при равной F, как прежний выбор в _solve.
+    if _force and kind == 'rounds':
+        # До отправки победителя работник ещё видит разные полные пути и может соединить их дешевле.
+        joined = pathsplice.best_splice(field, costs, found, values, index, deadline, reserve)
+        if joined is not None:
+            moves, value = joined
+            return moves, pathsplice.SPLICE_INDEX, values + [(pathsplice.SPLICE_INDEX, value)]
     return found[index], index, values
 
 

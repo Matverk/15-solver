@@ -100,6 +100,62 @@ class BestCandidates(unittest.TestCase):
             result = sv._best_candidates(self.field, self.costs, 'finish', None)
         self.assertEqual(result, (None, None, [(1, -float('inf'))]))
 
+    def test_force_splices_one_or_two_moves_before_returning_the_winner(self):
+        """Два полных пути соединяются даже при отрицательной F и при обязательной двухходовой вставке."""
+        def moves(text):
+            """Преобразует записи «фишка и направление» в обычный ORDER."""
+            return [[int(step[:-1]), ud.strdir2int[step[-1]]] for step in text.split()]
+
+        cases = [
+            ([[-1, 1, 3], [4, 2, 5]], [0, 7, 501, 2], '4U 2L 1D 4R 2U 1L 4D 2R 1U 4L 5L',
+             '1L 3L 5U 2R 3D 5L 2U 3R 5D 2L 3U', '1L 2U 5L'),
+            ([[1, 3, -1], [4, 2, 5]], [1, 1, 1, 1], '5U 2R 3D 5L 2U 3R 5D 2L 3U',
+             '3R 1R 4U 2L 1D 4R 2U 1L 4D 2R 1U 4L 5L', '3R 2U 5L'),
+        ]
+        for cells, prices, first, second, expected in cases:
+            field, costs = np.array(cells), np.array(prices)
+            variants = [[], moves(first), moves(first), moves(first), moves(second), None]
+            params = (1, field.size, 0, False, 0)
+            with self.subTest(prices=prices), mock.patch.object(sv, '_force', True), \
+                    mock.patch.object(sv, '_candidates', return_value=variants):
+                order, index, values = sv._best_candidates(field, costs, 'rounds', params)
+                self.assertEqual(order, moves(expected))
+                self.assertEqual(index, sv.pathsplice.SPLICE_INDEX)
+                self.assertIn('склейка', sv._method_name('Поиски', 'rounds', params, index))
+                check = ch.check_order(field, costs, order)
+                self.assertEqual(check.placed, field.size - 1)
+                self.assertEqual(values[:-1], [(i, sv._score(field, costs, v)) for i, v in enumerate(variants)
+                                               if v is not None])
+                self.assertEqual(values[-1], (index, check.target))
+                self.assertGreater(check.target, max(v for _, v in values[:-1]))
+
+    def test_splice_skips_duplicates_long_paths_and_reserved_time(self):
+        """Склейка начинается только в полном режиме при разных коротких путях и запасе времени."""
+        cases = [(False, None, [self.detour, self.direct], 3),
+                 (True, None, [self.direct, self.direct.copy()], 3),
+                 (True, None, [self.detour, self.direct], 1),
+                 (True, 101., [self.detour, self.direct], 3)]
+        for force, deadline, variants, limit in cases:
+            with self.subTest(force=force, deadline=deadline, limit=limit), \
+                    mock.patch.multiple(sv, _force=force, deadline=deadline, reserve=2.), \
+                    mock.patch.object(sv, '_candidates', return_value=variants), \
+                    mock.patch.object(sv.pathsplice, 'MAX_MOVES', limit), \
+                    mock.patch.object(sv.pathsplice.time, 'monotonic', return_value=100.), \
+                    mock.patch.object(sv.pathsplice, '_find_join') as search:
+                result = sv._best_candidates(self.field, self.costs, 'rounds', (1, 12, 0, False, 0))
+                search.assert_not_called()
+                self.assertIs(result[0], self.direct)
+
+    def test_splice_rechecks_the_full_board_at_the_join(self):
+        """Ложное совпадение хешей не вытесняет штатный полный ответ."""
+        variants = [self.direct, self.detour]
+        false_join = (0, (0, 0, self.direct, 1, 0))
+        with mock.patch.object(sv, '_force', True), mock.patch.object(sv, '_candidates', return_value=variants), \
+                mock.patch.object(sv.pathsplice, '_find_join', return_value=false_join):
+            result = sv._best_candidates(self.field, self.costs, 'rounds', (1, 12, 0, False, 0))
+        self.assertIs(result[0], self.direct)
+        self.assertEqual(result[1:], (0, [(0, 1099), (1, 1097)]))
+
     def test_force_selects_cheapest_complete_path_even_when_score_is_negative(self):
         """Отрицательная F не исключает полный ответ; из полных выбирается наименьшая стоимость."""
         costs = np.full(4, 5000, dtype=int)
