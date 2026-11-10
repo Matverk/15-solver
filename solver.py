@@ -1855,6 +1855,8 @@ def _method_name(title, kind, param, index=0):
                 parts.append('возврат клетки к ' + ('середине беспорядка' if center else 'первой фишке не на месте'))
         if index == pathsplice.SPLICE_INDEX:
             parts.append('склейка двух путей за один или два хода')
+        elif index == pathsplice.SHORTCUT_INDEX:
+            parts.append('сокращение внутри одного пути')
         elif index:
             parts.append(f'окна до {ROUNDS_WINDOWS[index - 1][0]} линий')
         return f'{title} ({", ".join(parts)})'
@@ -2174,8 +2176,9 @@ def _best_candidates(field, costs, kind, param):
         # До отправки победителя работник ещё видит разные полные пути и может соединить их дешевле.
         joined = pathsplice.best_splice(field, costs, found, values, index, deadline, reserve)
         if joined is not None:
-            moves, value = joined
-            return moves, pathsplice.SPLICE_INDEX, values + [(pathsplice.SPLICE_INDEX, value)]
+            # Отдельный индекс показывает, какой стык дал победителя до общей доводки.
+            moves, value, index = joined
+            return moves, index, values + [(index, value)]
     return found[index], index, values
 
 

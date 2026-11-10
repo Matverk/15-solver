@@ -1,4 +1,4 @@
-"""Склейка двух полных путей одного работника через один или два хода фишек."""
+"""Склейка участков полных путей одного работника через один или два хода фишек."""
 from functools import cache
 from hashlib import blake2b
 import time
@@ -14,6 +14,7 @@ MAX_PATHS = 3
 MAX_MOVES = 8000
 MIN_SECONDS = 3.0
 SPLICE_INDEX = -1  # обычные варианты rounds нумеруются с нуля
+SHORTCUT_INDEX = -2
 _HASH_MASK = (1 << 128) - 1
 
 
@@ -55,19 +56,18 @@ def _find_join(field, costs, routes, until):
             paid += prices[direction]
             yield key, blank, paid
 
-    best = (routes[0][1], 0)  # при равной цене сохраняем исходный путь, затем предпочитаем один вставленный ход
+    # При равной цене сохраняем исходный путь, затем прежний стык разных путей, затем более короткую вставку.
+    best = (routes[0][1], False, 0)
     witness = None
     for a, (prefix, _) in enumerate(routes):
         tails = {}
         for b, (suffix, cost) in enumerate(routes):
-            if a == b:
-                continue
             for j, (key, _, paid) in enumerate(states(suffix)):
                 left = cost - paid
                 old = tails.get(key)
-                # При бесплатных ходах равные остатки одного пути берём с его последнего посещения,
-                # у разных путей сохраняем порядок штатного отбора.
-                if old is None or left < old[0] or (left == old[0] and old[1] == b):
+                # Собственный остаток нужен здесь, пока работник ещё хранит проигравшие пути.
+                # При равной цене сохраняем стык разных путей и последнее посещение выбранного пути.
+                if old is None or left < old[0] or (left == old[0] and old[1] in (a, b)):
                     tails[key] = (left, b, j)
             if time.monotonic() >= until:
                 return None
@@ -83,25 +83,29 @@ def _find_join(field, costs, routes, until):
                 first_key = (key + tile * delta) & _HASH_MASK
                 first_cost = paid + prices[direction]
                 tail = tails.get(first_key)
-                if tail is not None and (first_cost + tail[0], 1) < best:
-                    best = (first_cost + tail[0], 1)
-                    witness = (a, i, [[tile, direction]], tail[1], tail[2])
-                if first_cost >= best[0]:
+                if tail is not None:
+                    rank = (first_cost + tail[0], a == tail[1], 1)
+                    if rank < best:
+                        best = rank
+                        witness = (a, i, [[tile, direction]], tail[1], tail[2])
+                if first_cost > best[0] or (first_cost == best[0] and not best[1]):
                     continue
                 for other, second, second_delta in neighbours(cell):
                     if other == blank:  # немедленный обратный ход возвращает исходную расстановку
                         continue
                     tile2 = int(changed.get(other, flat[other]))
                     tail = tails.get((first_key + tile2 * second_delta) & _HASH_MASK)
-                    if tail is not None and first_cost + prices[second] + tail[0] < best[0]:
-                        best = (first_cost + prices[second] + tail[0], 2)
-                        witness = (a, i, [[tile, direction], [tile2, second]], tail[1], tail[2])
+                    if tail is not None:
+                        rank = (first_cost + prices[second] + tail[0], a == tail[1], 2)
+                        if rank < best:
+                            best = rank
+                            witness = (a, i, [[tile, direction], [tile2, second]], tail[1], tail[2])
     return (best[0], witness) if witness is not None else None
 
 
 def best_splice(field, costs, found, values, winner, deadline, reserve):
     """Для поля и цен сравнивает до трёх разных полных путей из found по их оценкам (индекс, F).
-    Возвращает (ходы, F) только при выигрыше у winner. Учитывает срок deadline и запас reserve на доводку.
+    Возвращает (ходы, F, индекс способа) только при выигрыше у winner. Учитывает срок deadline и запас reserve на доводку.
     """
     if len(values) < 2 or len(found[winner]) > MAX_MOVES or min(costs) < 0:
         return None
@@ -131,11 +135,11 @@ def best_splice(field, costs, found, values, winner, deadline, reserve):
     prefix = np.asarray(routes[a][0]).reshape(-1, 2)
     suffix = np.asarray(routes[b][0]).reshape(-1, 2)
     head = np.concatenate((prefix[:stop], extra))
-    # Хеш отбирает место для стыка. Только равенство всех клеток позволяет продолжить вторым путём.
+    # Хеш отбирает место для стыка. Только равенство всех клеток позволяет продолжить выбранным остатком.
     if not np.array_equal(ch.apply_order(field, head)[0], ch.apply_order(field, suffix[:start])[0]):
         return None
     moves = np.concatenate((head, suffix[start:])).tolist()
     checked = ch.check_order(field, costs, moves)
     if checked.placed == field.size - 1 and checked.cost == cost:
-        return moves, checked.target
+        return moves, checked.target, SHORTCUT_INDEX if a == b else SPLICE_INDEX
     return None

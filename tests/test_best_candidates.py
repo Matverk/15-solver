@@ -129,6 +129,25 @@ class BestCandidates(unittest.TestCase):
                 self.assertEqual(values[-1], (index, check.target))
                 self.assertGreater(check.target, max(v for _, v in values[:-1]))
 
+    def test_shortcut_in_losing_route_can_win_before_final_polish(self):
+        """Сокращение внутри проигравшего пути даёт полную сборку даже при отрицательной F."""
+        field = np.array([[1, 3, 5], [4, -1, 2]])
+        costs = np.array([0, 3, 501, 2])
+        first, second, expected = (
+            [[int(step[:-1]), ud.strdir2int[step[-1]]] for step in path.split()]
+            for path in ('3D 3U 3D 5L 2U 3R 3L 3R 5D 2L 3U',
+                         '2L 2R 4R 4L 2L 5D 3R 1R 1L 2U 5L',
+                         '2L 5D 3R 2U 5L'))
+        params = (1, field.size, 0, False, 0)
+        with mock.patch.object(sv, '_force', True), mock.patch.object(sv, '_candidates', return_value=[first, second]):
+            order, index, values = sv._best_candidates(field, costs, 'rounds', params)
+        self.assertEqual(order, expected)
+        self.assertEqual(index, sv.pathsplice.SHORTCUT_INDEX)
+        self.assertEqual(values, [(0, -1016), (1, -2016), (index, -507)])
+        self.assertIn('внутри одного пути', sv._method_name('Поиски', 'rounds', params, index))
+        checked = ch.check_order(field, costs, order)
+        self.assertEqual((checked.placed, checked.cost), (5, 1007))
+
     def test_splice_skips_duplicates_long_paths_and_reserved_time(self):
         """Склейка начинается только в полном режиме при разных коротких путях и запасе времени."""
         cases = [(False, None, [self.detour, self.direct], 3),
