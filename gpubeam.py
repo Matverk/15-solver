@@ -16,6 +16,11 @@ import math
 import numpy as np
 from numba import config, cuda
 
+import beamprefix
+
+_mark_edge = cuda.jit(device=True, inline=True)(beamprefix.mark_edge)
+_mark_goal = cuda.jit(device=True, inline=True)(beamprefix.mark_goal)
+
 config.DISABLE_PERFORMANCE_WARNINGS = 1
 
 SIM = bool(config.ENABLE_CUDASIM)
@@ -42,7 +47,8 @@ INFO = 12
 # не больше (0 - без этого, solver.beam(..., reach))
 (P_ROWS, P_COLS, P_CU, P_CD, P_CL, P_CR, P_UNIT, P_EVEN, P_SHIFT, P_MEMO_SHIFT, P_PULL, P_BLANK, P_CAP, P_OFFS,
  P_STEP, P_N, P_REACH) = 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 17, 21, 22
-PRM = 23
+P_PREFIX = 23
+PRM = 24
 # строки geo: место фишки (строка, столбец; у свободной клетки -1), клетка (строка, столбец), зона клетки
 G_HOME_R, G_HOME_C, G_CELL_R, G_CELL_C, G_ZONE = range(5)
 # строки CI (кандидаты, int64): свободная клетка, куда она идёт, фишка, оценка, стоимость, порядок отбора, сколько
@@ -479,7 +485,7 @@ def k_copy(WI, SI, S64, LR, LC, RK, CK, info):
 
 
 @cuda.jit(cache=not SIM)
-def k_apply(WI, S, LR, LC, RK, CK, CI, CU, geo, prm, SI2, SC2, par, slot, info):
+def k_apply(WI, S, LR, LC, RK, CK, CI, CU, geo, prm, SI2, SC2, par, slot, info, goal_hashes):
     """Ход в строке потомка и следующий уровень (SI2, SC2); родитель * 4 + ход (номер кандидата) - в par[slot]"""
     s = cuda.grid(1)
     if s >= info[TAKEN]:
@@ -512,7 +518,13 @@ def k_apply(WI, S, LR, LC, RK, CK, CI, CU, geo, prm, SI2, SC2, par, slot, info):
     if prm[P_PULL] != 0:
         SI2[S_SX, s], SI2[S_SY, s], SI2[S_M, s] = CI[C_SX, i], CI[C_SY, i], CI[C_M, i]
     SI2[S_ROW, s] = rw
-    par[slot, s] = np.uint32(i)
+    link = np.uint32(i)
+    if prm[P_PREFIX]:
+        # Для выбора соседней ветви достаточно метки в возвращаемой ссылке на родителя.
+        link = _mark_edge(link, k, j, z, prm[P_COLS], prm[P_PREFIX])
+        if len(goal_hashes):
+            link = _mark_goal(link, CU[U_C, i], z, j, prm[P_N], prm[P_COLS], goal_hashes)
+    par[slot, s] = link
 
 
 @cuda.jit(cache=not SIM)
@@ -585,7 +597,7 @@ class Beam:
 
     def __init__(self, start, LR0, LC0, RK0, CK0, z0, h0, c0, sums0, width, offs, valid, step, home_r, home_c,
                  cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even, stall, generation, best,
-                 table_bits, batch_max, reach=0):
+                 table_bits, batch_max, reach=0, prefix_mode=0, goal_hashes=None):
         _blocking_sync()
         n, rows, cols = len(start), len(LR0), len(LC0)
         self.width, self.n, self.cap, self.stall, self.generation = width, n, cap, stall, generation
@@ -625,8 +637,10 @@ class Beam:
             rows, cols, cu, cd, cl, cr, unit, 1 if even else 0, 64 - table_bits, 64 - MEMO_BITS, self.pull, n - 1, cap)
         prm[P_N] = n
         prm[P_REACH] = reach
+        prm[P_PREFIX] = prefix_mode
         prm[P_OFFS:P_OFFS + 4] = offs
         prm[P_STEP:P_STEP + 4] = step
+        self.goal_hashes = _dev(a([] if goal_hashes is None else goal_hashes, dtype=np.uint64))
         self.prm = a(prm)
         self.fprm = a(np.array((far, far * unit, pull * unit), np.float64))
         geo = np.zeros((5, n), np.int64)
@@ -739,7 +753,7 @@ class Beam:
                                                               info)
         if mark: mark('copy')
         k_apply[_grid(W), TPB](WI, d['S'], d['LR'], d['LC'], d['RK'], d['CK'], CI, CU, d['geo'], d['prm'], SI2, SC2,
-                               d['par'], slot, info)
+                               d['par'], slot, info, self.goal_hashes)
         if mark: mark('apply')
         k_best[1, BEST_TPB](SI2, info, d['plen'], slot, self.pull)
         if mark: mark('best')

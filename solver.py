@@ -103,6 +103,7 @@ import numpy as np
 import defines as ud
 import checker as ch
 import pathsplice
+import beamprefix
 try:
     import fastbeam     # шаги лучевого поиска в машинном коде, если установлена numba (pip install numba)
 except ImportError:
@@ -1831,6 +1832,10 @@ def _method_name(title, kind, param, index=0):
     """Название способа решения из плана (_solve_candidates) для вывода. У поисков по очереди - ширина луча,
     разнообразие или область, с которой начинаются поиски, возврат свободной клетки и окна на поздней стадии
     (index - номер решения варианта, _big_variant), у жадной установки - номер порядка"""
+    if index == beamprefix.GOAL_INDEX:
+        return f'{_method_name(title, kind, param)} (завершающий ход луча)'
+    if index == beamprefix.PREFIX_INDEX:
+        return f'{_method_name(title, kind, param)} (соседняя ветвь луча)'
     if kind == 'rounds':
         k, start, sweeps, center, spread, *first = param
 
@@ -2165,6 +2170,39 @@ def _best_candidates(field, costs, kind, param):
     Возвращает (ходы, индекс варианта, список (индекс, F)); при отсутствии допустимого ответа первые два
     элемента равны None. Оценки всех полученных вариантов сохраняются для отчёта методов.
     """
+    eligible = kind in ('far', 'reach', 'reach_gpu', 'rounds') or (kind == 'begin' and param[0] == 'beam')
+    if not eligible:
+        return _rank_candidates(field, costs, kind, param)
+    # К моменту возврата в родительский процесс история луча уже освобождена. Сравнение делаем в работнике.
+    prefix = beamprefix.BeamPrefix(field, costs, _force, beamprefix.BY_BOUND if _force else beamprefix.BY_SCORE)
+    token = beamprefix.current.set(prefix)
+    try:
+        best, index, values = _rank_candidates(field, costs, kind, param)
+    finally:
+        beamprefix.current.reset(token)
+    top = max((v for _, v in values), default=-float('inf'))
+    # Если оба пути совпали, подтверждённая полная сборка годится и при исчерпании запаса времени.
+    extras = [] if prefix.path == prefix.goal_path else [(beamprefix.PREFIX_INDEX, prefix.path)]
+    extras.append((beamprefix.GOAL_INDEX, prefix.goal_path))
+    for candidate_index, path in extras:
+        if not path:
+            continue
+        late = _late(TASK_START_SHARE)
+        if late and candidate_index == beamprefix.PREFIX_INDEX:
+            continue
+        moves = beamprefix.moves_from(field, path)
+        if not late:
+            moves = _complete(field, costs, moves)
+            moves = best_prefix(field, costs, deep_polish(field, costs, moves))
+        value = _score(field, costs, moves)
+        values.append((candidate_index, value))
+        if value > top:
+            best, index, top = moves, candidate_index, value
+    return best, index, values
+
+
+def _rank_candidates(field, costs, kind, param):
+    """Для исходных вариантов метода возвращает лучший путь, его индекс и оценки, включая локальную склейку."""
     found = _candidates(field, costs, kind, param)
     values = [(index, _score(field, costs, moves)) for index, moves in enumerate(found) if moves is not None]
     winner = max(values, key=lambda pair: pair[1], default=None)
@@ -3357,6 +3395,11 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         else:
             width = begin
     gpu = gpu and width >= GPU_BEAM_MIN_WIDTH and levels is None
+    prefix = beamprefix.current.get()
+    if prefix is not None and not prefix.start(board, levels, width):
+        prefix = None
+    if prefix is not None and prefix.force:
+        prefix.goal_hashes = beamprefix.goal_neighbours(zob, n, cols)
     # расположения уровня - в строках row таблицы S на ширину луча: первый выбранный потомок расположения
     # берёт его строку, остальные - копии в свободных строках (копировать весь уровень дорого на больших полях)
     # (в fastbeam - всегда по два байта на номер: один вид таблицы - одна компиляция)
@@ -3420,12 +3463,12 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         best = _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, (SX, SY, M) if pull else None,
                            offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of if spread else None,
                            cap if spread else 0, (c_up, c_down, c_left, c_right), far, unit, pull, even, width, adapt,
-                           reach * unit, stall)
+                           reach * unit, stall, prefix)
     elif fast:  # те же ходы в машинном коде
         best = _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, (SX, SY, M) if pull else None,
                             offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of if spread else None,
                             cap if spread else 0, (c_up, c_down, c_left, c_right), far, unit, pull, even, levels,
-                            adapt, reach * unit, stall)
+                            adapt, reach * unit, stall, prefix)
     while (not fast and best[0] > 0 and len(parents) - best[2] <= stall and not _late()
            and (levels is None or len(parents) < levels)):
         seen.level(len(parents))
@@ -3548,7 +3591,13 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         CK[row, cs] ^= np.where(cell_c[Js] == cs, zJs, np.uint64(0)) ^ np.where(cell_c[Zs] == cs, zZs, np.uint64(0))
         BACK, Z = Zd[sel], Js
         H, G, C = NH[sel], NG[sel], NC[sel]
-        parents.append((Ps.astype(np.uint32) << np.uint32(2)) | D[sel].astype(np.uint32))
+        links = (Ps.astype(np.uint32) << np.uint32(2)) | D[sel].astype(np.uint32)
+        if prefix is not None:
+            links = beamprefix.mark_edge(links, K[sel], Js, Zd[sel], cols, prefix.mode)
+            if len(prefix.goal_hashes):
+                links = beamprefix.mark_goal(links, C, Zd[sel], Js, n, cols, prefix.goal_hashes)
+            links = prefix.retain(links, np.uint32, len(parents) + 1)
+        parents.append(links)
         i = 0
         if pull:
             SX, SY, M = NSX[sel], NSY[sel], NM[sel]
@@ -3556,27 +3605,25 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         if (int(H[i]), int(G[i])) < best[:2]:
             best = (int(H[i]), int(G[i]), len(parents), i)
         if len(parents) >= commit_at:
-            lag = len(parents) - _commit_parents(parents, common, best, len(sel))
+            lag = len(parents) - _commit_parents(parents, common, best, len(sel), prefix)
             commit_at = len(parents) + max(every, lag)
     if seen:
         seen.release()
-    path, depth, i = [], best[2], best[3]
-    while depth > len(common):
-        v = int(parents[depth-1][i])
-        path.append(v & 3)
-        i = v >> 2
-        depth -= 1
+    if prefix is not None:
+        prefix.finish(parents, common, best)
     z = board.blank
-    for d in list(common) + path[::-1]:
+    for d in beamprefix.directions(parents, common, best[2], best[3]):
         z += int(offs[d])
         board.step_blank(z)
     return len(parents)
 
 
-def _commit_parents(parents, common, best, size):
+def _commit_parents(parents, common, best, size, prefix=None):
     """Общее начало путей beam: от size расположений последнего уровня и лучшего расположения best (оценка, стоимость,
     номер хода, номер в уровне) назад по родителям, пока не останется один предок; ходы до него дописываются в common
     (там - ходы от начала поиска), а родители их уровней в parents забываются (None). Возвращает число ходов в common"""
+    if prefix is not None:
+        prefix.preserve(parents, common)
     depth, live = len(parents), np.arange(size)
     while depth > len(common):
         if depth == best[2]:
@@ -3597,7 +3644,7 @@ def _commit_parents(parents, common, best, size):
 
 def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sums, offs, valid, step, home_r, home_c,
                  cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even, levels=None, adapt=None,
-                 reach=0, stall=BEAM_STALL):
+                 reach=0, stall=BEAM_STALL, prefix=None):
     """Ходы beam в машинном коде (fastbeam.levels) пачками, между пачками - проверка предела времени (_late) и числа
     ходов levels (None - без него); пачка растёт, пока идёт меньше 5 мс. Родители и направления ходов добавляются
     в parents (общее начало путей - в common, _commit_parents), расположения - в множество seen (поколения
@@ -3636,6 +3683,7 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
     kind = np.uint16 if width <= 1 << 14 else np.uint32
     every = max(1, min(BEAM_COMMIT_LEVELS, BEAM_COMMIT_STATES // width))     # ходов между записями родителей
     batch, commit_at = 1, every
+    goal_hashes = prefix.goal_hashes if prefix is not None else np.empty(0, np.uint64)
     while not _late() and (levels is None or len(parents) < levels):
         if levels is not None:
             batch = min(batch, levels - len(parents))
@@ -3647,17 +3695,19 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
             S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PFK, par, plen, seen.tables, sieve,
             memo_keys, memo_vals, info, offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of, rows,
             cols, cu, cd, cl, cr, float(far), float(far * unit), int(unit), float(pull * unit), bool(even), float(pull),
-            int(cap), int(stall), BEAM_SEEN_GENERATION, int(limit), int(reach))
+            int(cap), int(stall), BEAM_SEEN_GENERATION, int(limit), int(reach), prefix.mode if prefix else 0, goal_hashes)
         t = time.perf_counter() - t
         steps = int(info[fastbeam.STEPS])
-        parents.extend(par[i, :plen[i]].astype(kind) for i in range(steps))
+        for i in range(steps):
+            links = par[i, :plen[i]]
+            parents.append(links.astype(kind) if prefix is None else prefix.retain(links, kind, len(parents) + 1))
         if info[fastbeam.DONE]:
             break
         if adapt:
             limit = adapt.step(len(parents), int(plen[:steps].sum()))
         if len(parents) >= commit_at:
             best = tuple(int(v) for v in info[fastbeam.BEST_H:fastbeam.BEST_I + 1])
-            lag = len(parents) - _commit_parents(parents, common, best, int(info[fastbeam.SIZE]))
+            lag = len(parents) - _commit_parents(parents, common, best, int(info[fastbeam.SIZE]), prefix)
             commit_at = len(parents) + max(every, lag)
         if t < 0.005:
             batch = min(2 * batch, FAST_BEAM_BATCH, max(1, (1 << 22) // width))
@@ -3669,7 +3719,7 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
 
 def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, sums, offs, valid, step, home_r, home_c,
                 cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even, width, adapt=None, reach=0,
-                stall=BEAM_STALL):
+                stall=BEAM_STALL, prefix=None):
     """Ходы beam на видеокарте (gpubeam.Beam) пачками, как _fast_levels: между пачками - проверка предела времени
     (_late), пачка растёт, пока идёт меньше 20 мс; память - на ширину width, а если adapt (beam(..., until)) - ширина
     меняется, как у _fast_levels (_WidthAdapt). Возвращает лучшее (оценка, стоимость, номер хода, номер в уровне)"""
@@ -3679,7 +3729,8 @@ def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, sums, 
     run = gpubeam.Beam(start, LR[0], LC[0], RK[0], CK[0], int(Z[0]), int(H[0]), int(C[0]),
                        [int(a[0]) for a in sums] if sums is not None else None, width, offs, valid, step, home_r,
                        home_c, cell_r, cell_c, zob_blank, zone_of, cap, costs, float(far), int(unit), float(pull),
-                       bool(even), stall, BEAM_SEEN_GENERATION, best, bits, GPU_BEAM_BATCH, reach)
+                       bool(even), stall, BEAM_SEEN_GENERATION, best, bits, GPU_BEAM_BATCH, reach, prefix.mode if prefix else 0,
+                       prefix.goal_hashes if prefix else None)
     kind = np.uint16 if width <= 1 << 14 else np.uint32
     every = max(1, min(GPU_COMMIT_LEVELS, BEAM_COMMIT_STATES // width))     # ходов между записями родителей
     batch, commit_at = 1, every
@@ -3690,13 +3741,15 @@ def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, sums, 
         t = time.perf_counter()
         steps, done, par, plen = run.run(batch)
         t = time.perf_counter() - t
-        parents.extend(par[i, :plen[i]].astype(kind) for i in range(steps))
+        for i in range(steps):
+            links = par[i, :plen[i]]
+            parents.append(links.astype(kind) if prefix is None else prefix.retain(links, kind, len(parents) + 1))
         if done:
             break
         if adapt:
             adapt.step(len(parents), int(plen[:steps].sum()))
         if len(parents) >= commit_at:
-            lag = len(parents) - _commit_parents(parents, common, run.best(), int(plen[-1]))
+            lag = len(parents) - _commit_parents(parents, common, run.best(), int(plen[-1]), prefix)
             commit_at = len(parents) + max(every, lag)
         if t < 0.02:
             batch = min(2 * batch, GPU_BEAM_BATCH)
