@@ -12,6 +12,93 @@ import solver as sv
 
 
 class EndSearchTests(unittest.TestCase):
+    def test_balanced_prices_keep_axis_sums_and_exact_cost(self):
+        """Поправка к стоимости полного пути определяется только начальной и конечной пустыми клетками."""
+        costs = np.array([1, 8, 12, 0])
+        other = sv._balanced_prices(costs)
+        self.assertEqual(other.tolist(), [4, 5, 6, 6])
+        self.assertIsNone(sv._balanced_prices([2, 3, 4, 4]))
+        hi = 2**63-1
+        self.assertEqual(sv._balanced_prices([hi-4, hi, 2, 2]).tolist(), [hi-2, hi-2, 2, 2])
+        f = np.array([[1, 2, 3], [4, ud.EMPTY_CELL_VALUE, 5]])
+        direct = [[5, ud.LEFT_IVAL]]
+        loop = [[2, ud.DOWN_IVAL], [2, ud.UP_IVAL]]
+        for path in (direct, loop+direct, loop+loop+direct):
+            self.assertEqual(sv._complete_cost(f, other, path)-sv._complete_cost(f, costs, path), -6)
+        self.assertEqual(sv._complete_cost(f, [2**62, 2**62, 3, 5], loop*2+direct), 2**64+3)
+        self.assertEqual(sv._complete_cost(f, costs, []), float('inf'))
+
+    def test_balanced_repeat_reuses_selected_worker_parameters(self):
+        """Второй план различает самый широкий штатный луч, адаптивный CPU и широкий первый поиск GPU."""
+        scale, spread = max(sv.ROUNDS_SPREAD_RUNS)
+        original = (scale, sv.ROUNDS_CELLS, sv.ROUNDS_SWEEPS, True, spread)
+        self.assertTrue(sv._balanced_beam('begin', ('beam', {'far': 0.1})))
+        self.assertFalse(sv._balanced_beam('begin', ('beam', {})))
+        self.assertFalse(sv._balanced_beam('middle', sv.MIDDLE_CELLS))
+        self.assertTrue(sv._balanced_beam('rounds', original))
+        self.assertTrue(sv._balanced_beam('rounds', (*original, sv.ROUNDS_AUTO)))
+        self.assertTrue(sv._balanced_beam('rounds', (*original, 2, True)))
+        self.assertFalse(sv._balanced_beam('rounds', (*original, 2)))
+
+        f = np.arange(1, 48*48+1).reshape(48,48)
+        f[-1,-1] = ud.EMPTY_CELL_VALUE
+        fees = np.array([0, 5, 8, 2])
+        selected, pool = [], object()
+        with mock.patch.multiple(sv, _force=True, all_methods=False, interrupted=False, deadline=time.monotonic()+1800), \
+             mock.patch.object(sv, 'nearly_solved', return_value=False), \
+             mock.patch.object(sv, 'gpu_ready', return_value=True), \
+             mock.patch.object(sv, '_run_candidate_plan', return_value=[]) as run:
+            sv._solve_candidates(f,fees,True,True,pool,spread=True,auto=True,repeat_plan=selected)
+            planned, gpu_pair = run.call_args.args[2], run.call_args.args[5]
+            self.assertIsNotNone(gpu_pair)
+            self.assertEqual([t for t in selected if t[1]=='rounds' and t[2][-1] is True], [planned[gpu_pair[0]]])
+            self.assertTrue(all(any(t is p for p in planned) for t in selected))
+            with mock.patch.object(sv, 'deadline', time.monotonic()+300):
+                sv._refine_answer(f,fees,[],'Первый',sv._balanced_prices(fees),selected,pool)
+            self.assertIs(run.call_args.args[2],selected)
+
+    def test_fixed_cpu_first_is_repeated_when_no_adaptive_worker_exists(self):
+        """На большой доске остаётся штатный CPU с наиболее широким первым лучом рядом с GPU."""
+        f = np.arange(1, 10001).reshape(100,100)
+        f[-1,-1] = ud.EMPTY_CELL_VALUE
+        with mock.patch.multiple(sv, _force=True, all_methods=False, deadline=time.monotonic()+1800), \
+             mock.patch.object(sv, 'nearly_solved', return_value=False), \
+             mock.patch.object(sv, 'gpu_ready', return_value=True), \
+             mock.patch.object(sv, '_run_candidate_plan', return_value=[]) as run:
+            selected = []
+            sv._solve_candidates(f,np.array([3,9,1,6]),True,True,object(),spread=True,first=True,repeat_plan=selected)
+            ordinary = [t for t in run.call_args.args[2] if t[1]=='rounds' and len(t[2])==6]
+            fixed = max(ordinary,key=lambda t:t[2][5])
+            self.assertEqual([t for t in selected if t in ordinary], [fixed])
+            self.assertTrue(any(t is fixed for t in selected))
+
+    def test_forced_repeat_compares_finished_paths_at_original_prices(self):
+        """Неполный или более дорогой второй ответ сохраняет первый; дешёвый полный его заменяет."""
+        f = np.arange(1, 21).reshape(4, 5)
+        f[-1, -2:] = [ud.EMPTY_CELL_VALUE, 19]
+        costs = np.array([0, 6, 3, 1])
+        direct = [[19, ud.LEFT_IVAL]]
+        loop = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]]
+        old = loop+direct
+        task = ('Второй', 'begin', ('beam', {'far': 0.1}))
+        for alternative, expected in (([],old),(loop+old,old),(direct,direct)):
+            def original_plan(field, fees, *args, repeat_plan):
+                np.testing.assert_array_equal(fees, costs)
+                repeat_plan.append(task)
+                return []
+            def repeat(field, fees, plan, pool):
+                self.assertEqual(fees.tolist(), [3, 3, 2, 2])
+                self.assertIs(plan[0], task)
+                return [(alternative,'Второй')]
+            with self.subTest(path=alternative), mock.patch.multiple(sv, workers=1, interrupted=False, deadline=None), \
+                 mock.patch.object(sv, '_solve_general', return_value=(old,'Первый',0)), \
+                 mock.patch.object(sv, '_solve_candidates', side_effect=original_plan), \
+                 mock.patch.object(sv, '_run_candidate_plan', side_effect=repeat), \
+                 mock.patch.object(sv, '_final_polish', side_effect=lambda f,c,m:m), \
+                 mock.patch.object(sv, '_reverse_polish', side_effect=lambda f,c,m:m):
+                result = sv.solve(f, costs, force=True)
+                self.assertEqual(sv._complete_cost(f,costs,result), sv._complete_cost(f,costs,expected))
+
     def test_reverse_polish_maps_prices_moves_and_endpoint(self):
         """Обратный поиск стартует в настоящем конце; восстановленный путь пересчитывается в исходных ценах."""
         f = np.array([[1, 2, 3], [4, ud.EMPTY_CELL_VALUE, 5]])

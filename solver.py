@@ -1647,15 +1647,21 @@ def _solve(field, costs, rounds=True):
     outer = reserve
     reserve = max(reserve, RESERVE_BASE + RESERVE_FACTOR * spent)
     pool = _pool(workers) if workers > 1 and field.size >= PARALLEL_MIN_CELLS else None
+    search_pool = pool
+    balanced = _balanced_prices(costs) if _force and rounds else None
+    repeat_plan = []
+    capture = {'repeat_plan': repeat_plan} if balanced is not None else {}
     try:
         try:
-            found = _solve_candidates(field, costs, full, rounds, pool, edge, spread, first, auto)
+            found = _solve_candidates(field, costs, full, rounds, pool, edge, spread, first, auto, **capture)
         except Exception:
             if pool is None:
                 raise
             # процессы не запустились или прервались (например, программа, вызвавшая решатель, запускает свой код
             # без проверки __name__ == '__main__') - по очереди в этом процессе
-            found = _solve_candidates(field, costs, full, rounds, None, edge, spread, first, auto)
+            search_pool = None
+            repeat_plan.clear()
+            found = _solve_candidates(field, costs, full, rounds, None, edge, spread, first, auto, **capture)
         top = _score(field, costs, best)
         for moves, name in found:   # из ответов лучший (при равной F - раньше найденный)
             if moves is not None:
@@ -1667,7 +1673,7 @@ def _solve(field, costs, rounds=True):
         best = _final_polish(field, costs, best)
         # Дополнительная работа начинается после сохранения прежнего доведённого ответа только на внешней доске.
         if rounds and (deadline is None or _time_left() > TASK_START_SHARE * reserve):
-            best, method = _refine_answer(field, costs, best, method)
+            best, method = _refine_answer(field, costs, best, method, balanced, repeat_plan, search_pool)
     finally:
         reserve = outer
         if pool is not None:
@@ -1676,8 +1682,8 @@ def _solve(field, costs, rounds=True):
     return best
 
 
-def _refine_answer(field, costs, best, method):
-    """Улучшает готовый ORDER на поле field в ценах costs и возвращает путь с названием способа."""
+def _refine_answer(field, costs, best, method, balanced, repeat_plan, pool):
+    """Улучшает готовый ORDER и возвращает его с названием метода. В режиме -f повторяет repeat_plan в ценах balanced."""
     if not _force:
         _report('Свободное окончание пути', True)
         until = None if deadline is None else deadline - POLISH_STOP_SHARE * reserve
@@ -1692,6 +1698,13 @@ def _refine_answer(field, costs, best, method):
             method = f'{method} (свободное окончание)' if len(original) else 'Свободное окончание пути'
         return best, method
 
+    if repeat_plan and not interrupted:
+        _report('Выровненные цены: повтор лучевых способов', True)
+        for moves, name in _run_candidate_plan(field, balanced, repeat_plan, pool):
+            moves = _final_polish(field, costs, moves)
+            if _complete_cost(field, costs, moves) < _complete_cost(field, costs, best):
+                best, method = moves, f'{name} (выровненные цены)'
+            del moves  # проигравший длинный путь не нужен обратной доводке
     if len(best) and (deadline is None or _time_left() > POLISH_STOP_SHARE * reserve):
         shorter = _reverse_polish(field, costs, best)
         if shorter is not best:
@@ -1699,7 +1712,38 @@ def _refine_answer(field, costs, best, method):
     return best, method
 
 
-def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False, scores=None):
+def _balanced_prices(costs):
+    """Возвращает выровненные целые цены U/D/L/R для полной сборки или None, если обе пары уже выровнены."""
+    up, down, left, right = map(int, costs)
+    if abs(up-down) <= 1 and abs(left-right) <= 1:
+        return None
+    # Суммы по осям сохраняются. Для полного пути изменение цены зависит только от концов пути пустой клетки.
+    vertical, horizontal = up + down, left + right
+    return np.array([vertical//2, (vertical+1)//2, horizontal//2, (horizontal+1)//2], dtype=np.int64)
+
+
+def _complete_cost(field, costs, moves):
+    """Считает цену проверенного полного ORDER в исходных ценах без переполнения; у неполного цена бесконечна."""
+    end, counts = ch.apply_order(field, moves)
+    if ch.count_placed(end) != field.size - 1:
+        return math.inf
+    return sum(int(n) * int(c) for n, c in zip(counts, costs))
+
+
+def _balanced_beam(kind, param, fixed_first=None):
+    """Оставляет из штатного плана дальний широкий луч и старшие варианты поисков по очереди."""
+    if kind == 'begin':
+        return param[0] == 'beam' and 'far' in param[1]
+    if kind != 'rounds':
+        return False
+    scale, _, _, _, spread, *first = param
+    if first:
+        return first == [ROUNDS_AUTO] or first[-1] is True or (scale, spread, *first) == fixed_first
+    return (scale, spread) == max(ROUNDS_SPREAD_RUNS)
+
+
+def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False, scores=None,
+                      repeat_plan=None):
     """Лучшее решение поля способами, кроме сборки и жадной установки (их даёт _solve_general), каждое доведено
     глубокой переоптимизацией (_candidates), по порядку: распутывание, лучевые поиски (у нерешаемого поля - ещё
     и к фишке в углу), поиски «сначала дальние фишки», варианты большого поля (full - полная сборка окупается,
@@ -1711,10 +1755,12 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     быстрые жадные установки, потом самые выгодные долгие поиски.
     pool - процессы, где способы решаются одновременно (ответы те же: каждый решается сам по себе);
     None - по очереди в этом процессе. Возвращает список из одного (ходы, название) либо пустой список.
-    scores - необязательный список, в который добавляются (F, название) всех готовых вариантов без их ходов."""
+    scores - необязательный список, в который добавляются (F, название) всех готовых вариантов без их ходов.
+    В repeat_plan, если он передан, записывает параметры выбранных лучей для повторного поиска с другими ценами."""
     solvable = ch.is_solvable(field)
     plan = []   # способы по порядку: (заголовок, вид, параметр) для _candidates
     gpu_pair = None
+    fixed_first = None
     try_unwind = all_methods or field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field)
     long_force = (_force and pool is not None and min(field.shape) >= ROUNDS_FORCE_MIN_SIDE
                   and (_time_left() or 0) > ROUNDS_FORCE_MIN_SECONDS)
@@ -1792,6 +1838,9 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         # первым начинается вариант с самым широким первым поиском (самый долгий): долгих бывает больше, чем процессов
         start = min(field.size, ROUNDS_FIRST_MAX_CELLS)
         runs = _first_runs(start) + _wide_first_runs(start)[::-1]
+        if repeat_plan is not None and not auto:
+            # На 100×100 за оставшееся время успел именно этот CPU-поиск, когда вариант ROUNDS_AUTO отсутствовал.
+            fixed_first = max(runs, key=lambda run: run[2])
         plan += [('Поиски по очереди с разнообразием лучей', 'rounds', (k, start, ROUNDS_SWEEPS, True, s, f))
                  for k, s, f in runs]
     if auto:
@@ -1830,6 +1879,15 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         plan += [('Лучевой поиск по близким фишкам', 'reach', steps) for steps in REACH_STEPS[::-1]]
     if all_methods or not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
+    if repeat_plan is not None:
+        # Сохраняем исходные кортежи: после первого поиска остаток времени может пересечь порог включения GPU.
+        repeat_plan.extend(task for k, task in enumerate(plan) if _balanced_beam(*task[1:], fixed_first)
+                           and (gpu_pair is None or k != gpu_pair[1]))
+    return _run_candidate_plan(field, costs, plan, pool, scores, gpu_pair)
+
+
+def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None):
+    """Выполняет переданные кортежи плана и возвращает лучшую пару (ходы, название) в списке или пустой список."""
     best, best_key, best_name = None, None, None
 
     def accept(k, variant):
