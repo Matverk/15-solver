@@ -1763,8 +1763,8 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     gpu_pair = None
     fixed_first = None
     try_unwind = all_methods or field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field)
-    long_force = (_force and pool is not None and min(field.shape) >= ROUNDS_FORCE_MIN_SIDE
-                  and (_time_left() or 0) > ROUNDS_FORCE_MIN_SECONDS)
+    long_parallel = _force and pool is not None and (_time_left() or 0) > ROUNDS_FORCE_MIN_SECONDS
+    long_force = long_parallel and min(field.shape) >= ROUNDS_FORCE_MIN_SIDE
     if try_unwind:
         plan.append(('Распутывание поля', 'begin', ('unwind', {})))
     if all_methods or field.size <= BEAM_MAX_CELLS:
@@ -1831,6 +1831,11 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     elif all_methods or rounds and edge:
         plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds',
                   (k, min(start, field.size), ROUNDS_SWEEPS, True, 0)) for k, start in ROUNDS_EDGE_RUNS]
+    if (long_parallel and rounds and not all_methods and min(field.shape) >= 10 and max(field.shape) <= 100
+            and min(costs) != max(costs)):
+        # На 16 полях с неодинаковыми ценами итоговые пути совпали, а обычные rounds заняли лишнее время.
+        # Фильтруем до назначения индексов GPU, чтобы последовательная пара и повтор получили прежние задачи.
+        plan = [task for task in plan if task[1] != 'rounds' or task[2][4] != 0]
     if all_methods or spread:
         start = min(field.size, ROUNDS_SPREAD_MAX_CELLS)
         plan += [('Поиски по очереди с разнообразием лучей', 'rounds', (k, start, ROUNDS_SWEEPS, True, s))
