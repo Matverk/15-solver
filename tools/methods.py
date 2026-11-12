@@ -66,12 +66,12 @@ def report_tasks(field, costs, tasks, pool=None, on_result=None, **options):
         title, _, args = tasks[index]
         label = f'{title} [{task_parameters(*args)}]'
         if packet is None:
-            print(f'[ЗАДАЧА] {label}: не начата', flush=True)
+            print(f'\n[ЗАДАЧА] {label}: не начата', flush=True)
             on_result(index, None)
             return
         moves, winner, values, elapsed = packet
         value = next((value for variant, value in values if variant == winner), 'нет решения')
-        print(f'[ЗАДАЧА] {label}: {elapsed:.3f} с, F работника = {value}', flush=True)
+        print(f'\n[ЗАДАЧА] {label}: {elapsed:.3f} с, F работника = {value}', flush=True)
         on_result(index, (moves, winner, values))
 
     # Из работника возвращается одно дополнительное число. Ходы проигравших не пересылаются.
@@ -87,7 +87,7 @@ def report_polish(operation, title, field, costs, moves):
     begun = time.monotonic()
     result = operation(field, costs, moves)
     elapsed = time.monotonic() - begun
-    print(f'[ДОВОДКА] {title}, исходные цены: F {before} -> {sv._score(field, costs, result)}, '
+    print(f'\n[ДОВОДКА] {title}, исходные цены: F {before} -> {sv._score(field, costs, result)}, '
           f'ходов {len(moves)} -> {len(result)}, {elapsed:.3f} с', flush=True)
     return result
 

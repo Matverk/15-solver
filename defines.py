@@ -1,3 +1,4 @@
+"""Пользовательские настройки и ключевые слова."""
 from enum import Enum
 from colorama import Fore
 
