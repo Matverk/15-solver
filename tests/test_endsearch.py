@@ -1,15 +1,46 @@
 """Проверки выровненных цен, обратной доводки и свободного окончания пути."""
 import time
 import unittest
+from unittest import mock
 
 import numpy as np
 
 import checker as ch
 import defines as ud
 import endsearch
+import solver as sv
 
 
 class EndSearchTests(unittest.TestCase):
+    def test_reverse_polish_maps_prices_moves_and_endpoint(self):
+        """Обратный поиск стартует в настоящем конце; восстановленный путь пересчитывается в исходных ценах."""
+        f = np.array([[1, 2, 3], [4, ud.EMPTY_CELL_VALUE, 5]])
+        fees = np.array([2, 7, 0, 4])
+        direct = [[5, ud.LEFT_IVAL]]
+        original = [[2, ud.DOWN_IVAL], [2, ud.UP_IVAL]] + direct
+        def replacement(end, prices, moves, *args):
+            self.assertEqual(prices.tolist(), [7,2,4,0])
+            np.testing.assert_array_equal(ch.check_order(end,prices,moves).final_field, f)
+            return [[5,ud.RIGHT_IVAL]]
+        with mock.patch.object(sv,'polish',side_effect=replacement), mock.patch.object(sv,'deadline',None):
+            self.assertEqual(sv._reverse_polish(f,fees,original),direct)
+            self.assertIs(sv._reverse_polish(f,fees,direct),direct)
+
+    def test_no_repeat_when_original_used_the_budget(self):
+        """Истёкший дедлайн сохраняет полный ответ и исключает обе дополнительные стадии."""
+        f = np.arange(1,21).reshape(4,5)
+        f[-1,-2:] = [ud.EMPTY_CELL_VALUE,19]
+        fees = np.array([0,6,3,1])
+        route = [[14,ud.DOWN_IVAL],[14,ud.UP_IVAL],[19,ud.LEFT_IVAL]]
+        with mock.patch.multiple(sv, workers=1, interrupted=False, deadline=time.monotonic()-1), \
+             mock.patch.object(sv,'_solve_general',return_value=(route,'Первый',0)), \
+             mock.patch.object(sv,'_solve_candidates',return_value=[]) as search, \
+             mock.patch.object(sv,'_reverse_polish') as polish:
+            result = sv.solve(f,fees,force=True)
+            self.assertEqual(result,route)
+            self.assertEqual(search.call_count,1)
+            polish.assert_not_called()
+
     def test_tail_matches_exhaustive_neighbourhood_and_respects_time(self):
         """Независимый перебор по полным состояниям с теми же точками старта учитывает бесплатные ходы и чётность."""
         fees = np.array([0, 11, 5, 2])

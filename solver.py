@@ -1666,7 +1666,7 @@ def _solve(field, costs, rounds=True):
         # доводка - с тем же запасом на доделку, что у способов: кончается раньше предела на долю запаса
         best = _final_polish(field, costs, best)
         # Дополнительная работа начинается после сохранения прежнего доведённого ответа только на внешней доске.
-        if rounds and not _force and (deadline is None or _time_left() > TASK_START_SHARE * reserve):
+        if rounds and (deadline is None or _time_left() > TASK_START_SHARE * reserve):
             best, method = _refine_answer(field, costs, best, method)
     finally:
         reserve = outer
@@ -1678,17 +1678,24 @@ def _solve(field, costs, rounds=True):
 
 def _refine_answer(field, costs, best, method):
     """Улучшает готовый ORDER на поле field в ценах costs и возвращает путь с названием способа."""
-    _report('Свободное окончание пути', True)
-    until = None if deadline is None else deadline - POLISH_STOP_SHARE * reserve
-    original = best
-    while until is None or time.monotonic() < until:
-        candidate = endsearch.improve_tail(field, costs, best, until)
-        if candidate is best:
-            break
-        best = candidate
-    if best is not original:
-        best = _final_polish(field, costs, best)
-        method = f'{method} (свободное окончание)' if len(original) else 'Свободное окончание пути'
+    if not _force:
+        _report('Свободное окончание пути', True)
+        until = None if deadline is None else deadline - POLISH_STOP_SHARE * reserve
+        original = best
+        while until is None or time.monotonic() < until:
+            candidate = endsearch.improve_tail(field, costs, best, until)
+            if candidate is best:
+                break
+            best = candidate
+        if best is not original:
+            best = _final_polish(field, costs, best)
+            method = f'{method} (свободное окончание)' if len(original) else 'Свободное окончание пути'
+        return best, method
+
+    if len(best) and (deadline is None or _time_left() > POLISH_STOP_SHARE * reserve):
+        shorter = _reverse_polish(field, costs, best)
+        if shorter is not best:
+            best, method = shorter, f'{method} (обратная доводка)'
     return best, method
 
 
@@ -4315,6 +4322,31 @@ def _final_polish(field, costs, moves):
             break
     interrupted = cut
     return best_prefix(field, costs, moves)
+
+
+def _reverse_polish(field, costs, moves):
+    """Проверяет один обратный круг штатных окон; возвращает moves или более дешёвый путь с тем же концом."""
+    global interrupted
+    cut = interrupted
+    _report('Обратная доводка пути', True)
+    end, counts = ch.apply_order(field, moves)
+    best_cost = sum(int(n) * int(c) for n, c in zip(counts, costs))
+    reverse_costs = np.array([costs[ud.intdir2costidx[OPPOSITE_DIR[ud.strdir2int[s]]]] for s in ud.DIRS_ORDER_KWS])
+    fees = {d: int(reverse_costs[i]) for d, i in ud.intdir2costidx.items()}
+    # При обращении последовательности направление фишки тоже меняется; цена замены считается в исходной задаче.
+    order = [(t, OPPOSITE_DIR[d]) for t, d in reversed(moves)]
+    improved = False
+    try:
+        for shapes, nodes, length, conflicts in FINAL_POLISH_STEPS:
+            if _late(POLISH_STOP_SHARE):
+                break
+            candidate = polish(end, reverse_costs, order, shapes, nodes, length, conflicts, _window_results)
+            price = sum(fees[d] for _, d in candidate)
+            if price < best_cost:
+                best_cost, order, improved = price, candidate, True
+    finally:
+        interrupted = cut
+    return [[t, OPPOSITE_DIR[d]] for t, d in reversed(order)] if improved else moves
 
 
 def construct(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), col_first=False):
