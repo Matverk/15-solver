@@ -1,4 +1,4 @@
-"""main.py с выводом F каждого способа решения (не только лучшего): какие способы что дали в пределе времени.
+"""main.py с оценками вариантов в рабочих ценах, временем задач и итогами доводки в исходных ценах.
 Аргументы - те же, что у main.py, и ещё --trace ФАЙЛ: в файл - когда каждая задача в процессах началась и кончилась,
 пробные поиски варианта по скорости (_probe_state: секунд на расположение), что выбрал _auto_first и сколько шли
 первые поиски на видеокарте и по скорости (и сколько времени процессора заняли).
@@ -7,24 +7,104 @@ import os
 import runpy
 import sys
 import time
+from functools import partial
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, root)
 import solver as sv
 
 start = time.monotonic()
-candidates = sv._solve_candidates
+solve = sv.solve
+run_plan = sv._run_candidate_plan
+run_tasks = sv._run
+outer_field = None
+outer_costs = None
 
 
-def report(field, costs, *args, **kwargs):
-    """Возвращает лучший ответ для field и costs, печатая оценки всех вариантов без хранения их путей."""
+def report(field, costs, plan, pool, scores=None, gpu_pair=None, **options):
+    """Возвращает победителя плана в его рабочих ценах и печатает оценки завершённых вариантов."""
+    if outer_field is not None and field is not outer_field:
+        return run_plan(field, costs, plan, pool, scores, gpu_pair, **options)
+    prices = tuple(map(int, costs))
+    stage = 'выровненные цены' if outer_costs is not None and prices != outer_costs else 'исходные цены'
+    print(f'\n[ПОИСК] {stage}, U/D/L/R = {prices}, задач в плане {len(plan)}', flush=True)
+    # Номер связывает каждую оценку с параметрами задачи, в том числе при совпадающих названиях и F.
+    numbered = [(f'#{k} {title}', kind, param) for k, (title, kind, param) in enumerate(plan, 1)]
     scored = []
-    # Для полного отчёта достаточно оценок: сами проигравшие пути могут занимать гигабайты.
-    found = candidates(field, costs, *args, scores=scored, **kwargs)
-    scored.sort(reverse=True)
-    print(f'\n[СПОСОБЫ] к {time.monotonic() - start:.0f} с дали решения ({len(scored)}):', flush=True)
-    for value, name in scored:
+    found = run_plan(field, costs, numbered, pool, scored, gpu_pair, **options)
+    print(f'\n[СПОСОБЫ] {stage} {prices}, к {time.monotonic() - start:.0f} с дали решения ({len(scored)}):',
+          flush=True)
+    for value, name in sorted(scored, reverse=True):
         print(f'[СПОСОБЫ] F = {value}: {name}', flush=True)
-    return found
+    if scores is not None:
+        scores.extend((value, name.split(' ', 1)[1]) for value, name in scored)
+    if not found:
+        return found
+    moves, name = found[0]
+    print(f'[ПОИСК] Победитель плана до общей доводки: {name}, ходов {len(moves)}', flush=True)
+    return [(moves, name.split(' ', 1)[1])]
+
+
+def task_parameters(kind, param):
+    """Форматирует параметры задачи для журнала, опуская содержимое готового пути для доводки."""
+    return f'finish, исходных ходов {len(param)}' if kind == 'finish' else f'{kind} {param!r}'
+
+
+def timed_candidates(field, costs, kind, param):
+    """Выполняет задачу луча или другого способа и добавляет к штатному пакету время её работы в секундах."""
+    begun = time.monotonic()
+    result = sv._best_candidates(field, costs, kind, param)
+    return (*result, time.monotonic() - begun)
+
+
+def report_tasks(field, costs, tasks, pool=None, on_result=None, **options):
+    """Передаёт пакеты задач внешнего плана штатному обработчику, печатая замер работника и его лучшую F."""
+    if field is not outer_field or on_result is None or any(func is not sv._best_candidates for _, func, _ in tasks):
+        return run_tasks(field, costs, tasks, pool, on_result=on_result, **options)
+
+    def accept(index, packet):
+        """Передаёт результат задачи index без диагностического поля и без копирования массива ходов."""
+        title, _, args = tasks[index]
+        label = f'{title} [{task_parameters(*args)}]'
+        if packet is None:
+            print(f'[ЗАДАЧА] {label}: не начата', flush=True)
+            on_result(index, None)
+            return
+        moves, winner, values, elapsed = packet
+        value = next((value for variant, value in values if variant == winner), 'нет решения')
+        print(f'[ЗАДАЧА] {label}: {elapsed:.3f} с, F работника = {value}', flush=True)
+        on_result(index, (moves, winner, values))
+
+    # Из работника возвращается одно дополнительное число. Ходы проигравших не пересылаются.
+    timed = [(title, timed_candidates, args) for title, _, args in tasks]
+    return run_tasks(field, costs, timed, pool, on_result=accept, **options)
+
+
+def report_polish(operation, title, field, costs, moves):
+    """Применяет operation к moves, печатает F внешней доски до и после доводки в исходных ценах."""
+    if field is not outer_field:
+        return operation(field, costs, moves)
+    before = sv._score(field, costs, moves)
+    begun = time.monotonic()
+    result = operation(field, costs, moves)
+    elapsed = time.monotonic() - begun
+    print(f'[ДОВОДКА] {title}, исходные цены: F {before} -> {sv._score(field, costs, result)}, '
+          f'ходов {len(moves)} -> {len(result)}, {elapsed:.3f} с', flush=True)
+    return result
+
+
+def report_solve(field, costs, *args, **kwargs):
+    """Возвращает штатный ORDER и печатает его фактическую F и источник, в том числе при раннем выходе."""
+    global outer_field, outer_costs
+    if outer_field is not None:
+        return solve(field, costs, *args, **kwargs)
+    outer_field, outer_costs = field, tuple(map(int, costs))
+    try:
+        moves = solve(field, costs, *args, **kwargs)
+        print(f'[ИТОГ] F = {sv._score(field, costs, moves)}, ходов {len(moves)}, способ: {sv.answer_method}',
+              flush=True)
+        return moves
+    finally:
+        outer_field = outer_costs = None
 
 
 def trace(text):
@@ -51,7 +131,7 @@ def traced(gpu, force=False):
     task, probe, auto, beam = sv._task, sv._probe_state, getattr(sv, '_auto_first', None), sv.beam
 
     def _task(until, share, begin, func, field, costs, *args):
-        what = repr(args)[:120]
+        what = task_parameters(*args) if len(args) == 2 and isinstance(args[0], str) else repr(args)[:120]
         trace(f'начало {what}')
         t, cpu = time.monotonic(), time.process_time()
         result = task(until, share, begin, func, field, costs, *args)
@@ -87,21 +167,27 @@ def traced(gpu, force=False):
 
 
 def pool(n):
+    """Создаёт n процессов с трассировкой и теми же настройками GPU и полноты, что у решателя."""
     return sv.ProcessPoolExecutor(n, sv.multiprocessing.get_context('spawn'), initializer=traced,
                                   initargs=(sv.GPU_BEAM, sv._force))
 
 
-if __name__ == '__main__':   # процессы способов решения (spawn) загружают этот файл не как __main__
-    sv._solve_candidates = report
+def main():
+    """Запускает обычный CLI с наблюдением за планами, задачами и финальной доводкой внешней доски."""
     args = sys.argv[1:]
     if '--trace' in args:
         k = args.index('--trace')
         os.environ['METHODS_TRACE'], os.environ['METHODS_T0'] = os.path.abspath(args[k + 1]), str(time.time())
         del args[k:k + 2]
-        # задачи процессам передаются по имени функции: initializer - из модуля methods, а не __main__ (его на время
-        # main.py подменяет runpy)
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        import methods
-        sv._pool = methods.pool
+        sv._pool = pool
+    sv.solve, sv._run_candidate_plan, sv._run = report_solve, report, report_tasks
+    sv._final_polish = partial(report_polish, sv._final_polish, 'Прямая')
+    sv._reverse_polish = partial(report_polish, sv._reverse_polish, 'Обратная')
     sys.argv = [os.path.join(root, 'main.py')] + args
     runpy.run_path(sys.argv[0], run_name='__main__')
+
+
+if __name__ == '__main__':
+    # При spawn измеряемая задача должна импортироваться по имени даже во время подмены __main__ внутри runpy.
+    from tools.methods import main
+    main()
