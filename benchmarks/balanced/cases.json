@@ -1,0 +1,22 @@
+[
+  {"name": "dense20", "shape": [20, 20], "prices": [1, 8, 12, 0], "force": true, "shuffle": "permutation", "seed": 723301, "sha256": "941da118bf2f133fd99fcd75cf99454a641885c35f25c4a1f1246b9a9fb310a2"},
+  {"name": "walk48", "shape": [48, 48], "prices": [2, 9, 0, 5], "force": true, "shuffle": "walk", "seed": 723302, "sha256": "d0b4746ec0309cbb3129ce4db979f05b2e02e7527342ad23a6144d8909e4fb1f"},
+  {"name": "walk100", "shape": [100, 100], "prices": [7, 1, 0, 4], "force": true, "shuffle": "walk", "seed": 723303, "sha256": "7045c577390b3280c3ebc15677234ac2d6172e4633f1ab086d2a3ae9c028db72"},
+  {"name": "dense48", "shape": [48, 48], "prices": [0, 5, 8, 2], "force": true, "shuffle": "permutation", "seed": 723304, "sha256": "4a12f74962b932919c263e54c46f8a29d4de644b723d88133edf9912b84dace5"},
+  {"name": "dense100", "shape": [100, 100], "prices": [3, 9, 1, 6], "force": true, "shuffle": "permutation", "seed": 723305, "sha256": "a9f668554af7869f3200bac6a31a19cfdc2ddc860fc3c3bd21fda20d66bd3e25"},
+  {"name": "equal20", "shape": [20, 20], "prices": [2, 2, 1, 1], "force": true, "shuffle": "corner", "seed": 723306, "sha256": "cd956bf435350fcb9fdac9c58a69cc395e31e3bb61fdf09ea7d6f6c618933824"},
+  {"name": "newrect", "shape": [6, 16], "prices": [2, 9, 8, 1], "force": true, "shuffle": "permutation", "seed": 723307, "sha256": "5fc0d75e60168a97fb99baf04c5a889d3217c876656c950730d63fe5e763137c"},
+  {"name": "newpartial", "shape": [8, 12], "prices": [5, 32, 28, 0], "force": false, "shuffle": "impossible", "seed": 723308, "sha256": "6a60c46ac4f729c1a28923bc6370e405b3c476d5c133ee84f6afe2298af7e30d"},
+  {"name": "newcheap", "shape": [9, 10], "prices": [0, 2, 1, 0], "force": false, "shuffle": "permutation", "seed": 723309, "sha256": "e80f0483ab62e574612aed6a34fe69c29999e7494560309f099b20640da1e16b"},
+  {"name": "force4", "shape": [4, 13], "prices": [0, 4, 8, 1], "force": true, "shuffle": "permutation", "seed": 61111001, "sha256": "f6740c8029d93a84151f34fe84e8c431256fe99cccb19e59931e00fd17a07259"},
+  {"name": "force7", "shape": [7, 9], "prices": [5, 1, 7, 2], "force": true, "shuffle": "permutation", "seed": 61111003, "sha256": "38f415ebd781614b6f8acbd503335225e425fd60898dc76d07852df5273ae5e1"},
+  {"name": "force9", "shape": [9, 9], "prices": [1, 8, 12, 0], "force": true, "shuffle": "permutation", "seed": 61111522, "sha256": "10ea6c58586138281e93d3ffe4318c4c67756497ce09080c4c81c6f84591c6ca"},
+  {"name": "force16", "shape": [16, 16], "prices": [0, 6, 1, 3], "force": true, "shuffle": "permutation", "seed": 61111006, "sha256": "8c2bce6870d9043aa22d85970a073681d0b1fa091777086e2c619fee1ef1af59"},
+  {"name": "symmetric", "shape": [5, 17], "prices": [3, 3, 1, 1], "force": true, "shuffle": "permutation", "seed": 61111523, "sha256": "61793e739831c75b674095b2c847d0d7b7a8f6e602faded816aa72cc9534c467"},
+  {"name": "part6", "shape": [6, 8], "prices": [35, 7, 22, 3], "force": false, "shuffle": "impossible", "seed": 61111002, "sha256": "e7ca7b952e7dfbf50420de0402fefabcda776edf65df33af5e63142b0a4def9f"},
+  {"name": "part8", "shape": [8, 11], "prices": [0, 31, 29, 2], "force": false, "shuffle": "permutation", "seed": 61111004, "sha256": "0fad37e0ea59d19ef76e8a3a7057440241c0ad09772ca8b022f1b4092f29f52d"},
+  {"name": "part5", "shape": [5, 12], "prices": [0, 21, 9, 14], "force": false, "shuffle": "impossible", "seed": 61111511, "sha256": "f5b8630384026922edb1e1581b2c528a906846a4f0defd146d7775170e972c8c"},
+  {"name": "part9", "shape": [9, 13], "prices": [12, 6, 21, 3], "force": false, "shuffle": "permutation", "seed": 61111512, "sha256": "a4737f7479f88bce17c0b53699af2f74af1a028390e404871c71e3887f3940bb"},
+  {"name": "exact4", "shape": [4, 4], "prices": [0, 55, 17, 40], "force": false, "shuffle": "impossible", "seed": 61111504, "sha256": "7f916061cbe6c89b8584e9be7b5b9485eaa4ff80823b835efd44240896fef8be"},
+  {"name": "uniform10", "shape": [10, 12], "prices": [1, 1, 1, 1], "force": true, "shuffle": "permutation", "seed": 61111005, "sha256": "ae2986bb842a416221e39417c2207ad56ff1ba2d94254c8d71cf8f22ffa21102"}
+]
