@@ -74,6 +74,42 @@ class ForceSolve(unittest.TestCase):
         self.assertFalse(sv._force)
         self.assertEqual(sv.solve(self.field, self.costs), [])
 
+    def test_cost_and_selection_beyond_int64(self):
+        """Цена петли не меняет знак при проверке ORDER, выборе работника и оценке расстояний."""
+        fee = 2**63 - 1
+        costs = np.array([1, 1, fee, fee])
+        field = np.array([[1, E]])
+        loop = [[1, ud.RIGHT_IVAL], [1, ud.LEFT_IVAL]]
+        checked = ch.check_order(field, costs, loop)
+        self.assertEqual((checked.cost, checked.target), (2*fee, 100 - 2*fee))
+        self.assertEqual(sv._score(field, costs, loop), checked.target)
+        with mock.patch.object(sv, '_candidates', return_value=[loop, []]):
+            moves, index, values = sv._rank_candidates(field, costs, 'begin', None)
+        self.assertEqual((moves, index, values), ([], 1, [(0, checked.target), (1, 100)]))
+        field = np.array([[1, 2, 3], [E, 4, 5]])
+        self.assertEqual(sv.full_solve_bounds(field, costs)[0], 2*fee)
+        moves = sv.solve(field, costs, force=True)
+        self.assertEqual(self.complete(field, costs, moves).cost, 2*fee)
+        self.assertEqual(sv.solve(field, costs), [])
+
+    def test_positive_costs_at_exact_search_limit(self):
+        """Дорогие ходы не переполняют таблицу A*, а короткий путь с большой границей находится точно."""
+        field = np.array([[1, 2, 3], [E, 4, 5]])
+        sv._force = True
+        self.assertEqual(sv.exact_search(field, [1, 1, 2**31, 1], float('inf')), (None, False))
+        self.assertEqual(sv.exact_search(field, [2**30]*4, float('inf')), (None, False))
+        costs = [1, 1, 1000, 1]
+        moves, done = sv.exact_search(field, costs, float('inf'))
+        self.assertTrue(done)
+        self.assertEqual(self.complete(field, costs, moves).cost, minimum_cost(field, costs))
+
+    def test_fractional_beam_penalties_fit_int64(self):
+        """При дорогих ходах коэффициент 0,1 всё ещё допускает первый уровень узкого луча."""
+        field = np.array([[6, 10, 5, 8], [1, 3, 7, 4], [E, 2, 9, 11]])
+        board = sv.Board(field, np.full(4, 20_000_000_000, dtype=np.int64))
+        with mock.patch.object(sv, 'FAST_BEAM', False):
+            self.assertEqual(sv.beam(board, max_width=2, far=0.1, pull=0.25, even=True, levels=1), 1)
+
     def test_small_fields_match_independent_minimum(self):
         fields = (self.field, np.array([[2, 3], [1, E]]),
                   np.array([[1, E, 3], [4, 2, 5]]), np.array([[4, 1, 2], [E, 5, 3]]))

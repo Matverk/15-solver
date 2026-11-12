@@ -15,7 +15,8 @@ class TestBeamPrefix(unittest.TestCase):
     def test_incremental_values(self):
         """Оценки родителей совпадают с независимым повторением ходов при нулевых и разных ценах."""
         field = np.array([[6, 10, 5, 8], [1, 3, 7, 4], [-1, 2, 9, 11]])
-        for costs in (np.array([3, 7, 11, 2]), np.array([0, 7, 0, 3]), np.zeros(4, dtype=int)):
+        for costs in (np.array([3, 7, 11, 2]), np.array([0, 7, 0, 3]), np.zeros(4, dtype=int),
+                      np.array([2**61, 1, 2**62, 17])):
             for mode in (bp.BY_SCORE, bp.BY_BOUND):
                 with self.subTest(costs=costs.tolist(), mode=mode):
                     tracker = bp.BeamPrefix(field, costs, False, mode)

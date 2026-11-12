@@ -97,14 +97,17 @@ class BeamPrefix:
         self.path = None
         self.record = None
         self.record_value = 0
-        self.values = np.zeros(1, dtype=np.int64)
         # Номер направления в родителях относится к пустой клетке. Цена относится к встречной фишке.
         up, down, left, right = map(int, costs)
-        steps = np.array((down, up, right, left), dtype=np.int64)
         if mode == BY_BOUND:
-            self.changes = np.array([[0]*4, [-up-down, -up-down, -left-right, -left-right]], dtype=np.int64).ravel()
+            changes = [0]*4 + [-up-down, -up-down, -left-right, -left-right]
         else:
-            self.changes = (np.array([0, ud.TILE_REWARD, -ud.TILE_REWARD])[:, None] - steps).ravel()
+            changes = [gain - fee for gain in (0, ud.TILE_REWARD, -ud.TILE_REWARD) for fee in (down, up, right, left)]
+        # На обычных ценах сохраняем массив int64; в экстремальном случае сумма может не поместиться уже на первом ходе.
+        self.safe_depth = int(np.iinfo(np.int64).max) // max(1, *map(abs, changes))
+        dtype = np.int64 if self.safe_depth else object
+        self.changes = np.array(changes, dtype=dtype)
+        self.values = np.zeros(1, dtype=dtype)
 
     def start(self, board, levels, width):
         """Возвращает True для первого луча с исходной доски board, если levels не ограничен и width помещается в ссылку."""
@@ -137,6 +140,8 @@ class BeamPrefix:
             for index in np.flatnonzero(marked):
                 self.pending_goals.append((depth, int(index), 1 if marked[index] == (1 << 28) else 3))
         change = ((encoded >> np.uint32(30)) << np.uint32(2)) | (links & 3)
+        if depth > self.safe_depth and self.values.dtype != object:
+            self.values = self.values.astype(object)
         self.values = self.values[links >> 2] + self.changes[change]
         if not self.force:
             index = int(self.values.argmax())

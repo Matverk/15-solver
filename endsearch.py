@@ -21,8 +21,7 @@ def improve_tail(field, costs, moves, until=None):
     cells = result.final_field.ravel().tolist()
     blank = cells.index(ud.EMPTY_CELL_VALUE)
     prices = {d: int(costs[i]) for d, i in ud.intdir2costidx.items()}
-    paid = sum(int(n) * int(c) for n, c in zip(result.moves_count, costs))
-    value = ud.TILE_REWARD * result.placed - paid
+    value = result.target
     if value == ud.TILE_REWARD * (field.size - 1):
         return moves
     best = value

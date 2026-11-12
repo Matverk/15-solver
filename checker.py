@@ -87,10 +87,16 @@ def apply_order(field, order):
     return np.array(board, dtype=int).reshape(rows, cols), np.array(moves_count, dtype=int)
 
 
+def move_cost(costs, counts):
+    """Возвращает точную стоимость по четырём ценам и числам ходов фишек в порядке U/D/L/R."""
+    # Даже при допустимой цене одного хода его произведение на число ходов может превысить int64.
+    return sum(int(c) * int(n) for c, n in zip(costs, counts, strict=True))
+
+
 def check_order(field, costs, order):
     """Режим проверки: применяет ORDER к полю и считает целевую функцию F"""
     validate_field(field)
     final_field, moves_count = apply_order(field, order)
-    cost = int(np.dot(costs, moves_count))
+    cost = move_cost(costs, moves_count)
     placed = count_placed(final_field)
     return CheckResult(final_field, moves_count, cost, placed, ud.TILE_REWARD*placed - cost)
