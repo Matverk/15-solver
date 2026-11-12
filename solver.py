@@ -104,6 +104,7 @@ import defines as ud
 import checker as ch
 import pathsplice
 import beamprefix
+import endsearch
 try:
     import fastbeam     # шаги лучевого поиска в машинном коде, если установлена numba (pip install numba)
 except ImportError:
@@ -1661,14 +1662,34 @@ def _solve(field, costs, rounds=True):
                 value = _score(field, costs, moves)
                 if value > top:
                     best, top, method = moves, value, name
+        found = moves = None  # длинный проигравший путь больше не нужен во время заключительных проходов
         # доводка - с тем же запасом на доделку, что у способов: кончается раньше предела на долю запаса
         best = _final_polish(field, costs, best)
+        # Дополнительная работа начинается после сохранения прежнего доведённого ответа только на внешней доске.
+        if rounds and not _force and (deadline is None or _time_left() > TASK_START_SHARE * reserve):
+            best, method = _refine_answer(field, costs, best, method)
     finally:
         reserve = outer
         if pool is not None:
             pool.shutdown(cancel_futures=True)
     answer_method = method if best else NO_MOVES_METHOD
     return best
+
+
+def _refine_answer(field, costs, best, method):
+    """Улучшает готовый ORDER на поле field в ценах costs и возвращает путь с названием способа."""
+    _report('Свободное окончание пути', True)
+    until = None if deadline is None else deadline - POLISH_STOP_SHARE * reserve
+    original = best
+    while until is None or time.monotonic() < until:
+        candidate = endsearch.improve_tail(field, costs, best, until)
+        if candidate is best:
+            break
+        best = candidate
+    if best is not original:
+        best = _final_polish(field, costs, best)
+        method = f'{method} (свободное окончание)' if len(original) else 'Свободное окончание пути'
+    return best, method
 
 
 def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False, scores=None):
