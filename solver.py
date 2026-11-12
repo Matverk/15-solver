@@ -1628,8 +1628,8 @@ def _solve(field, costs, rounds=True):
     initial = ch.check_order(field, costs, best)
     full = initial.placed >= most - 1
     if _force and not all_methods and initial.placed == field.size - 1:
-        # Равенство точной цены проверенного пути с нижней границей доказывает оптимум.
-        if initial.cost == max(full_solve_bounds(field, costs)[0], _blank_route_bound(field, costs)):
+        # Только равенство с точной ценой уже проверенного полного ORDER позволяет пропустить общий поиск.
+        if _full_cost_proven(field, costs, initial.cost):
             answer_method = method
             _report('Стоимость полной сборки достигла нижней границы', True)
             return best
@@ -2950,6 +2950,38 @@ def _blank_route_bound(field, costs):
     r, c = divmod(int(np.flatnonzero(field.ravel() == EMPTY)[0]), cols)
     up, down, west, east = map(int, costs)
     return (rows - 1 - top) * up + (r - top) * down + (cols - 1 - left) * west + (c - left) * east
+
+
+def _full_cost_proven(field, costs, price):
+    """Проверяет, равна ли цена price полной сборки нижней границе по обязательным пересечениям линий поля."""
+    tiles = full_solve_bounds(field, costs)[0]
+    blank = _blank_route_bound(field, costs)
+    if price == max(tiles, blank):
+        return True
+    # Каждое пересечение обязательно для фишек, для пустой клетки или для обеих.
+    # Даже объединённая граница не превосходит суммы двух оценок.
+    if price > tiles + blank:
+        return False
+
+    rows, cols = field.shape
+    flat = field.ravel()
+    start = np.flatnonzero((flat != EMPTY) & (flat != np.arange(1, flat.size + 1)))
+    end = flat[start] - 1
+    zr, zc = divmod(int(np.flatnonzero(flat == EMPTY)[0]), cols)
+
+    def uncovered(a, b, zero, size):
+        """Считает разрезы до начальной позиции пустой клетки, по которым фишкам не требуется переходить."""
+        first = int(a.min(initial=zero))
+        # Интервал между исходной и целевой координатами фишки покрывает каждый нужный ей разрез.
+        delta = np.bincount(np.minimum(a, b), minlength=size) - np.bincount(np.maximum(a, b), minlength=size)
+        return int(np.count_nonzero(np.cumsum(delta)[first:zero] == 0))
+
+    # На пути от крайней смещённой фишки до исходной позиции пустая должна пересечь каждый разрез
+    # в обе стороны. Если фишки уже пересекают такой разрез, их встречные переходы учтены в tiles.
+    up, down, left, right = map(int, costs)
+    extra_rows = uncovered(start // cols, end // cols, zr, rows)
+    extra_cols = uncovered(start % cols, end % cols, zc, cols)
+    return price == tiles + extra_rows * (up + down) + extra_cols * (left + right)
 
 
 def full_solve_bounds(field, costs):
