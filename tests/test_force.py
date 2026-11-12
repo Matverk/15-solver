@@ -167,6 +167,20 @@ class ForceSolve(unittest.TestCase):
                 self.assertEqual(lower, expected)
                 self.assertLessEqual(lower, minimum_cost(field, prices))
 
+    def test_full_cost_across_separate_cuts(self):
+        """Два оборота пустой клетки в разных местах дают более сильную границу при той же полной сборке."""
+        field = np.array([[2, 6, 8, 3, 5], [1, 7, 4, 9, E]])
+        order = [(int(s[:-1]), ud.strdir2int[s[-1]]) for s in '9R 4R 7R 6D 2R 1U 6L 7L 8D 3L 4U 9L'.split()]
+        for prices in ((1, 1, 1, 1), (0, 5, 7, 2), (2**62, 1, 0, 2**62)):
+            costs = np.array(prices)
+            with self.subTest(prices=prices):
+                checked = ch.check_order(field, costs, order)
+                self.assertEqual(checked.placed, field.size - 1)
+                self.assertGreater(checked.cost, max(sv.full_solve_bounds(field, costs)[0],
+                                                    sv._blank_route_bound(field, costs)))
+                self.assertTrue(sv._full_cost_proven(field, costs, checked.cost))
+                self.assertFalse(sv._full_cost_proven(field, costs, checked.cost + 1))
+
     def test_full_bound_early_exit(self):
         """Ранний выход требует полного ответа по границе и обычного плана -f, включая большие цены."""
         field = np.arange(1, 21).reshape(4, 5)
