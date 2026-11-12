@@ -4,6 +4,11 @@
 import numpy as np
 from numba import njit
 
+import beamprefix
+
+_mark_edge = njit(inline='always')(beamprefix.mark_edge)
+_mark_goal = njit(inline='always')(beamprefix.mark_goal)
+
 # вклад «номер t в клетке q» в хеш расположения (как zob в solver.beam) и перемешивание битов хеша (как _CodeSet._mix)
 _M1, _A1, _M2 = np.uint64(0x9E3779B97F4A7C15), np.uint64(0x632BE59BD9B4E019), np.uint64(0xBF58476D1CE4E5B9)
 _X1, _X2, _S33 = np.uint64(0xFF51AFD7ED558CCD), np.uint64(0xC4CEB9FE1A85EC53), np.uint64(33)
@@ -288,7 +293,7 @@ def _sorted_to(order, q, done, cnt, R, G, C, tmp):
 @njit(cache=True)
 def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PFK, par, plen, tables, sieve,
            memo_keys, memo_vals, info, offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of,
-           rows, cols, cu, cd, cl, cr, far, fu, unit, pu, even, pull, cap, stall, generation, limit, reach):
+           rows, cols, cu, cd, cl, cr, far, fu, unit, pu, even, pull, cap, stall, generation, limit, reach, prefix_mode=0, goal_hashes=None):
     """До len(plen) ходов лучевого поиска solver.beam (уровень - в первых info[SIZE] строках Z, H, G, C, BACK, SX, SY,
     M, PEND, PK, PF, PFK; расположения - в строках row таблиц S, LR, LC, RK, CK, но строка S потомка, кроме первого,
     заполняется, только когда у него самого будут потомки, а до того его расположение - строка PEND первого потомка
@@ -566,7 +571,13 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PF
             if pull != 0.0:
                 SX[s], SY[s], M[s] = NSX[i], NSY[i], NM[i]
             row[s] = rw
-            par[it, s] = np.uint32((NP[i] << 2) | ND[i])
+            link = np.uint32((NP[i] << 2) | ND[i])
+            if prefix_mode:
+                # Метка передаётся вместе с уже сохранённым родителем, без второй копии уровня.
+                link = _mark_edge(link, k, j, z, cols, prefix_mode)
+                if goal_hashes is not None and len(goal_hashes):
+                    link = _mark_goal(link, NC[i], z, j, n, cols, goal_hashes)
+            par[it, s] = link
         plen[it] = taken
         info[SIZE] = taken
         info[LEVEL] += 1

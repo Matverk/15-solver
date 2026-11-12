@@ -103,6 +103,8 @@ import numpy as np
 import defines as ud
 import checker as ch
 import pathsplice
+import beamprefix
+import endsearch
 try:
     import fastbeam     # шаги лучевого поиска в машинном коде, если установлена numba (pip install numba)
 except ImportError:
@@ -651,6 +653,7 @@ WORKER_MEMORY = 1024**3
 # при поиске путей стоимость хода = цена * COST_SCALE + 1: из путей одной цены выбирается самый короткий
 # (важно при нулевых ценах, иначе A* превращается в полный перебор)
 COST_SCALE = 10**6
+INT64_MAX = int(np.iinfo(np.int64).max)
 
 # стороны фишки, где может стоять свободная клетка: север (сверху), восток, юг, запад
 SIDE_N, SIDE_E, SIDE_S, SIDE_W = range(4)
@@ -756,10 +759,12 @@ class Board:
         width = 2*self.cols + 1
         self._key = [self.row_of[i]*width + self.col_of[i] for i in range(self.size)]
         self._off = self.rows*width + self.cols
-        dr = np.arange(-self.rows, self.rows+1, dtype=np.int64).reshape(-1, 1)
-        dc = np.arange(-self.cols, self.cols+1, dtype=np.int64).reshape(1, -1)
+        # Даже на малом поле масштабированная цена и поправка к оценке могут выйти за диапазон int64.
+        dtype = np.int64 if (1 + max(self.rows, self.cols)) * pair <= INT64_MAX else object
+        dr = np.arange(-self.rows, self.rows+1, dtype=dtype).reshape(-1, 1)
+        dc = np.arange(-self.cols, self.cols+1, dtype=dtype).reshape(1, -1)
         a, b = np.abs(dr), np.abs(dc)
-        ex_down, ex_up, ex_right, ex_left = self.excess_costs
+        ex_down, ex_up, ex_right, ex_left = (np.asarray(c, dtype=dtype) for c in self.excess_costs)
         est = np.where(a >= b, b*pair + (a-b)*np.where(dr > 0, ex_down, ex_up),
                        a*pair + (b-a)*np.where(dc > 0, ex_right, ex_left)).ravel()
         self._est = est.tolist()
@@ -1530,15 +1535,14 @@ def _score(field, costs, moves):
         tiles, dirs = m[:, 0], m[:, 1]
         offset = np.zeros(max(ud.intdir2costidx) + 1, np.int64)     # куда сдвигается фишка
         offset[[ud.UP_IVAL, ud.DOWN_IVAL, ud.LEFT_IVAL, ud.RIGHT_IVAL]] = -cols, cols, -1, 1
-        cost_of = np.zeros(len(offset), np.int64)
-        for d, i in ud.intdir2costidx.items():
-            cost_of[d] = costs[i]
         # свободная клетка перед каждым ходом и после последнего: фишка хода k встаёт в клетку blank[k]
         blank = int(np.flatnonzero(flat == EMPTY)[0]) - np.concatenate(([0], np.cumsum(offset[dirs])))
         cells, last = np.unique(blank[-2::-1], return_index=True)    # последний ход в каждую клетку
         flat[cells] = tiles[len(m) - 1 - last]
         flat[blank[-1]] = EMPTY
-        cost = int(cost_of[dirs].sum())
+        # Сначала считаем ходы, чтобы оценка кандидата и проверка ORDER совпадали и за пределом int64.
+        counts = np.bincount(dirs, minlength=len(offset))
+        cost = ch.move_cost(costs, counts[[ud.UP_IVAL, ud.DOWN_IVAL, ud.LEFT_IVAL, ud.RIGHT_IVAL]])
     else:
         cost = 0
     placed = int(np.count_nonzero(flat[:-1] == np.arange(1, flat.size)))
@@ -1624,9 +1628,8 @@ def _solve(field, costs, rounds=True):
     initial = ch.check_order(field, costs, best)
     full = initial.placed >= most - 1
     if _force and not all_methods and initial.placed == field.size - 1:
-        # Равенство доказывает оптимум. Для этой проверки цена пути не должна переполниться в numpy.int64.
-        price = sum(int(n) * int(c) for n, c in zip(initial.moves_count, costs))
-        if price == max(full_solve_bounds(field, costs)[0], _blank_route_bound(field, costs)):
+        # Равенство точной цены проверенного пути с нижней границей доказывает оптимум.
+        if initial.cost == max(full_solve_bounds(field, costs)[0], _blank_route_bound(field, costs)):
             answer_method = method
             _report('Стоимость полной сборки достигла нижней границы', True)
             return best
@@ -1645,23 +1648,33 @@ def _solve(field, costs, rounds=True):
     outer = reserve
     reserve = max(reserve, RESERVE_BASE + RESERVE_FACTOR * spent)
     pool = _pool(workers) if workers > 1 and field.size >= PARALLEL_MIN_CELLS else None
+    search_pool = pool
+    balanced = _balanced_prices(costs) if _force and rounds else None
+    repeat_plan = []
+    capture = {'repeat_plan': repeat_plan} if balanced is not None else {}
     try:
         try:
-            found = _solve_candidates(field, costs, full, rounds, pool, edge, spread, first, auto)
+            found = _solve_candidates(field, costs, full, rounds, pool, edge, spread, first, auto, **capture)
         except Exception:
             if pool is None:
                 raise
             # процессы не запустились или прервались (например, программа, вызвавшая решатель, запускает свой код
             # без проверки __name__ == '__main__') - по очереди в этом процессе
-            found = _solve_candidates(field, costs, full, rounds, None, edge, spread, first, auto)
+            search_pool = None
+            repeat_plan.clear()
+            found = _solve_candidates(field, costs, full, rounds, None, edge, spread, first, auto, **capture)
         top = _score(field, costs, best)
         for moves, name in found:   # из ответов лучший (при равной F - раньше найденный)
             if moves is not None:
                 value = _score(field, costs, moves)
                 if value > top:
                     best, top, method = moves, value, name
+        found = moves = None  # длинный проигравший путь больше не нужен во время заключительных проходов
         # доводка - с тем же запасом на доделку, что у способов: кончается раньше предела на долю запаса
         best = _final_polish(field, costs, best)
+        # Дополнительная работа начинается после сохранения прежнего доведённого ответа только на внешней доске.
+        if rounds and (deadline is None or _time_left() > TASK_START_SHARE * reserve):
+            best, method = _refine_answer(field, costs, best, method, balanced, repeat_plan, search_pool)
     finally:
         reserve = outer
         if pool is not None:
@@ -1670,7 +1683,68 @@ def _solve(field, costs, rounds=True):
     return best
 
 
-def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False, scores=None):
+def _refine_answer(field, costs, best, method, balanced, repeat_plan, pool):
+    """Улучшает готовый ORDER и возвращает его с названием метода. В режиме -f повторяет repeat_plan в ценах balanced."""
+    if not _force:
+        _report('Свободное окончание пути', True)
+        until = None if deadline is None else deadline - POLISH_STOP_SHARE * reserve
+        original = best
+        while until is None or time.monotonic() < until:
+            candidate = endsearch.improve_tail(field, costs, best, until)
+            if candidate is best:
+                break
+            best = candidate
+        if best is not original:
+            best = _final_polish(field, costs, best)
+            method = f'{method} (свободное окончание)' if len(original) else 'Свободное окончание пути'
+        return best, method
+
+    if repeat_plan and not interrupted:
+        _report('Выровненные цены: повтор лучевых способов', True)
+        for moves, name in _run_candidate_plan(field, balanced, repeat_plan, pool):
+            moves = _final_polish(field, costs, moves)
+            if _complete_cost(field, costs, moves) < _complete_cost(field, costs, best):
+                best, method = moves, f'{name} (выровненные цены)'
+            del moves  # проигравший длинный путь не нужен обратной доводке
+    if len(best) and (deadline is None or _time_left() > POLISH_STOP_SHARE * reserve):
+        shorter = _reverse_polish(field, costs, best)
+        if shorter is not best:
+            best, method = shorter, f'{method} (обратная доводка)'
+    return best, method
+
+
+def _balanced_prices(costs):
+    """Возвращает выровненные целые цены U/D/L/R для полной сборки или None, если обе пары уже выровнены."""
+    up, down, left, right = map(int, costs)
+    if abs(up-down) <= 1 and abs(left-right) <= 1:
+        return None
+    # Суммы по осям сохраняются. Для полного пути изменение цены зависит только от концов пути пустой клетки.
+    vertical, horizontal = up + down, left + right
+    return np.array([vertical//2, (vertical+1)//2, horizontal//2, (horizontal+1)//2], dtype=np.int64)
+
+
+def _complete_cost(field, costs, moves):
+    """Считает цену проверенного полного ORDER в исходных ценах без переполнения; у неполного цена бесконечна."""
+    end, counts = ch.apply_order(field, moves)
+    if ch.count_placed(end) != field.size - 1:
+        return math.inf
+    return ch.move_cost(costs, counts)
+
+
+def _balanced_beam(kind, param, fixed_first=None):
+    """Оставляет из штатного плана дальний широкий луч и старшие варианты поисков по очереди."""
+    if kind == 'begin':
+        return param[0] == 'beam' and 'far' in param[1]
+    if kind != 'rounds':
+        return False
+    scale, _, _, _, spread, *first = param
+    if first:
+        return first == [ROUNDS_AUTO] or first[-1] is True or (scale, spread, *first) == fixed_first
+    return (scale, spread) == max(ROUNDS_SPREAD_RUNS)
+
+
+def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False, scores=None,
+                      repeat_plan=None):
     """Лучшее решение поля способами, кроме сборки и жадной установки (их даёт _solve_general), каждое доведено
     глубокой переоптимизацией (_candidates), по порядку: распутывание, лучевые поиски (у нерешаемого поля - ещё
     и к фишке в углу), поиски «сначала дальние фишки», варианты большого поля (full - полная сборка окупается,
@@ -1682,10 +1756,12 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     быстрые жадные установки, потом самые выгодные долгие поиски.
     pool - процессы, где способы решаются одновременно (ответы те же: каждый решается сам по себе);
     None - по очереди в этом процессе. Возвращает список из одного (ходы, название) либо пустой список.
-    scores - необязательный список, в который добавляются (F, название) всех готовых вариантов без их ходов."""
+    scores - необязательный список, в который добавляются (F, название) всех готовых вариантов без их ходов.
+    В repeat_plan, если он передан, записывает параметры выбранных лучей для повторного поиска с другими ценами."""
     solvable = ch.is_solvable(field)
     plan = []   # способы по порядку: (заголовок, вид, параметр) для _candidates
     gpu_pair = None
+    fixed_first = None
     try_unwind = all_methods or field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field)
     long_force = (_force and pool is not None and min(field.shape) >= ROUNDS_FORCE_MIN_SIDE
                   and (_time_left() or 0) > ROUNDS_FORCE_MIN_SECONDS)
@@ -1763,6 +1839,9 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         # первым начинается вариант с самым широким первым поиском (самый долгий): долгих бывает больше, чем процессов
         start = min(field.size, ROUNDS_FIRST_MAX_CELLS)
         runs = _first_runs(start) + _wide_first_runs(start)[::-1]
+        if repeat_plan is not None and not auto:
+            # На 100×100 за оставшееся время успел именно этот CPU-поиск, когда вариант ROUNDS_AUTO отсутствовал.
+            fixed_first = max(runs, key=lambda run: run[2])
         plan += [('Поиски по очереди с разнообразием лучей', 'rounds', (k, start, ROUNDS_SWEEPS, True, s, f))
                  for k, s, f in runs]
     if auto:
@@ -1801,6 +1880,15 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         plan += [('Лучевой поиск по близким фишкам', 'reach', steps) for steps in REACH_STEPS[::-1]]
     if all_methods or not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
+    if repeat_plan is not None:
+        # Сохраняем исходные кортежи: после первого поиска остаток времени может пересечь порог включения GPU.
+        repeat_plan.extend(task for k, task in enumerate(plan) if _balanced_beam(*task[1:], fixed_first)
+                           and (gpu_pair is None or k != gpu_pair[1]))
+    return _run_candidate_plan(field, costs, plan, pool, scores, gpu_pair)
+
+
+def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None):
+    """Выполняет переданные кортежи плана и возвращает лучшую пару (ходы, название) в списке или пустой список."""
     best, best_key, best_name = None, None, None
 
     def accept(k, variant):
@@ -1831,6 +1919,10 @@ def _method_name(title, kind, param, index=0):
     """Название способа решения из плана (_solve_candidates) для вывода. У поисков по очереди - ширина луча,
     разнообразие или область, с которой начинаются поиски, возврат свободной клетки и окна на поздней стадии
     (index - номер решения варианта, _big_variant), у жадной установки - номер порядка"""
+    if index == beamprefix.GOAL_INDEX:
+        return f'{_method_name(title, kind, param)} (завершающий ход луча)'
+    if index == beamprefix.PREFIX_INDEX:
+        return f'{_method_name(title, kind, param)} (соседняя ветвь луча)'
     if kind == 'rounds':
         k, start, sweeps, center, spread, *first = param
 
@@ -2165,6 +2257,39 @@ def _best_candidates(field, costs, kind, param):
     Возвращает (ходы, индекс варианта, список (индекс, F)); при отсутствии допустимого ответа первые два
     элемента равны None. Оценки всех полученных вариантов сохраняются для отчёта методов.
     """
+    eligible = kind in ('far', 'reach', 'reach_gpu', 'rounds') or (kind == 'begin' and param[0] == 'beam')
+    if not eligible:
+        return _rank_candidates(field, costs, kind, param)
+    # К моменту возврата в родительский процесс история луча уже освобождена. Сравнение делаем в работнике.
+    prefix = beamprefix.BeamPrefix(field, costs, _force, beamprefix.BY_BOUND if _force else beamprefix.BY_SCORE)
+    token = beamprefix.current.set(prefix)
+    try:
+        best, index, values = _rank_candidates(field, costs, kind, param)
+    finally:
+        beamprefix.current.reset(token)
+    top = max((v for _, v in values), default=-float('inf'))
+    # Если оба пути совпали, подтверждённая полная сборка годится и при исчерпании запаса времени.
+    extras = [] if prefix.path == prefix.goal_path else [(beamprefix.PREFIX_INDEX, prefix.path)]
+    extras.append((beamprefix.GOAL_INDEX, prefix.goal_path))
+    for candidate_index, path in extras:
+        if not path:
+            continue
+        late = _late(TASK_START_SHARE)
+        if late and candidate_index == beamprefix.PREFIX_INDEX:
+            continue
+        moves = beamprefix.moves_from(field, path)
+        if not late:
+            moves = _complete(field, costs, moves)
+            moves = best_prefix(field, costs, deep_polish(field, costs, moves))
+        value = _score(field, costs, moves)
+        values.append((candidate_index, value))
+        if value > top:
+            best, index, top = moves, candidate_index, value
+    return best, index, values
+
+
+def _rank_candidates(field, costs, kind, param):
+    """Для исходных вариантов метода возвращает лучший путь, его индекс и оценки, включая локальную склейку."""
     found = _candidates(field, costs, kind, param)
     values = [(index, _score(field, costs, moves)) for index, moves in enumerate(found) if moves is not None]
     winner = max(values, key=lambda pair: pair[1], default=None)
@@ -2836,10 +2961,9 @@ def full_solve_bounds(field, costs):
     cells = np.flatnonzero(flat != EMPTY)
     goals = flat[cells] - 1     # фишка k должна стоять в клетке k-1
     dr, dc = goals // cols - cells // cols, goals % cols - cells % cols
-    cost_of = {d: int(costs[ud.intdir2costidx[d]]) for d in ud.intdir2costidx}
-    lower = (np.where(dr > 0, dr * cost_of[ud.DOWN_IVAL], -dr * cost_of[ud.UP_IVAL]).sum() +
-             np.where(dc > 0, dc * cost_of[ud.RIGHT_IVAL], -dc * cost_of[ud.LEFT_IVAL]).sum())
-    return int(lower), ud.TILE_REWARD * int(np.count_nonzero(goals != cells))
+    # Переполнение нижней оценки могло бы исказить решение о продолжении поиска.
+    counts = (-dr[dr < 0].sum(), dr[dr > 0].sum(), -dc[dc < 0].sum(), dc[dc > 0].sum())
+    return ch.move_cost(costs, counts), ud.TILE_REWARD * int(np.count_nonzero(goals != cells))
 
 
 def mean_shift(field):
@@ -3279,11 +3403,31 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     blank = n - 1   # в расположении фишка t - это номер t-1 (клетка её места), свободная клетка - n-1
     rc = board.route_cost
     c_up, c_down, c_left, c_right = (rc[d] for d in (ud.UP_IVAL, ud.DOWN_IVAL, ud.LEFT_IVAL, ud.RIGHT_IVAL))
-    step = np.array((c_down, c_up, c_right, c_left), np.int64)
+    real_steps = (c_down, c_up, c_right, c_left)
+    level_limit = (INT64_MAX // 2) // max(real_steps)
+    if not level_limit:
+        return 0
+    step = np.array(real_steps, np.int64)
     unit = min((c for c in (c_up, c_down, c_left, c_right) if c > COST_SCALE // 2), default=1)    # самый дешёвый ход
     if even:
         c_up = c_down = c_left = c_right = unit
     v_pen, h_pen = c_up + c_down, c_left + c_right
+    # В NumPy, Numba и CUDA сумма оценки и пройденного пути хранится в int64. Половины диапазона
+    # хватает каждому слагаемому; за её пределами доску продолжает собирать штатный метод по линиям.
+    span = rows + cols - 2
+    distance = span * max(c_up, c_down, c_left, c_right)
+    if max(distance, reach * unit) > INT64_MAX // 2:
+        return 0
+    if reach:
+        distance = min(distance, reach * unit)
+    elif far:
+        num, den = abs(far).as_integer_ratio()
+        divisor = den * unit
+        distance += (num * distance**2 + divisor - 1) // divisor
+    num, den = abs(pull).as_integer_ratio()
+    pull_bound = (num * unit * span + den - 1) // den
+    if n * (distance + v_pen + h_pen) + pull_bound > INT64_MAX // 2:
+        return 0
     row_of, col_of = board.row_of, board.col_of
     home = list(range(n-1))     # home[k] - клетка, куда должна приехать фишка номер k
     if defect is not None:
@@ -3357,6 +3501,12 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         else:
             width = begin
     gpu = gpu and width >= GPU_BEAM_MIN_WIDTH and levels is None
+    prefix = beamprefix.current.get()
+    if prefix is not None and not prefix.start(board, levels, width):
+        prefix = None
+    if prefix is not None and prefix.force:
+        prefix.goal_hashes = beamprefix.goal_neighbours(zob, n, cols)
+    levels = level_limit if levels is None else min(level_limit, levels)
     # расположения уровня - в строках row таблицы S на ширину луча: первый выбранный потомок расположения
     # берёт его строку, остальные - копии в свободных строках (копировать весь уровень дорого на больших полях)
     # (в fastbeam - всегда по два байта на номер: один вид таблицы - одна компиляция)
@@ -3420,12 +3570,12 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         best = _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, (SX, SY, M) if pull else None,
                            offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of if spread else None,
                            cap if spread else 0, (c_up, c_down, c_left, c_right), far, unit, pull, even, width, adapt,
-                           reach * unit, stall)
+                           reach * unit, stall, prefix, levels)
     elif fast:  # те же ходы в машинном коде
         best = _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, (SX, SY, M) if pull else None,
                             offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of if spread else None,
                             cap if spread else 0, (c_up, c_down, c_left, c_right), far, unit, pull, even, levels,
-                            adapt, reach * unit, stall)
+                            adapt, reach * unit, stall, prefix)
     while (not fast and best[0] > 0 and len(parents) - best[2] <= stall and not _late()
            and (levels is None or len(parents) < levels)):
         seen.level(len(parents))
@@ -3548,7 +3698,13 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         CK[row, cs] ^= np.where(cell_c[Js] == cs, zJs, np.uint64(0)) ^ np.where(cell_c[Zs] == cs, zZs, np.uint64(0))
         BACK, Z = Zd[sel], Js
         H, G, C = NH[sel], NG[sel], NC[sel]
-        parents.append((Ps.astype(np.uint32) << np.uint32(2)) | D[sel].astype(np.uint32))
+        links = (Ps.astype(np.uint32) << np.uint32(2)) | D[sel].astype(np.uint32)
+        if prefix is not None:
+            links = beamprefix.mark_edge(links, K[sel], Js, Zd[sel], cols, prefix.mode)
+            if len(prefix.goal_hashes):
+                links = beamprefix.mark_goal(links, C, Zd[sel], Js, n, cols, prefix.goal_hashes)
+            links = prefix.retain(links, np.uint32, len(parents) + 1)
+        parents.append(links)
         i = 0
         if pull:
             SX, SY, M = NSX[sel], NSY[sel], NM[sel]
@@ -3556,27 +3712,25 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         if (int(H[i]), int(G[i])) < best[:2]:
             best = (int(H[i]), int(G[i]), len(parents), i)
         if len(parents) >= commit_at:
-            lag = len(parents) - _commit_parents(parents, common, best, len(sel))
+            lag = len(parents) - _commit_parents(parents, common, best, len(sel), prefix)
             commit_at = len(parents) + max(every, lag)
     if seen:
         seen.release()
-    path, depth, i = [], best[2], best[3]
-    while depth > len(common):
-        v = int(parents[depth-1][i])
-        path.append(v & 3)
-        i = v >> 2
-        depth -= 1
+    if prefix is not None:
+        prefix.finish(parents, common, best)
     z = board.blank
-    for d in list(common) + path[::-1]:
+    for d in beamprefix.directions(parents, common, best[2], best[3]):
         z += int(offs[d])
         board.step_blank(z)
     return len(parents)
 
 
-def _commit_parents(parents, common, best, size):
+def _commit_parents(parents, common, best, size, prefix=None):
     """Общее начало путей beam: от size расположений последнего уровня и лучшего расположения best (оценка, стоимость,
     номер хода, номер в уровне) назад по родителям, пока не останется один предок; ходы до него дописываются в common
     (там - ходы от начала поиска), а родители их уровней в parents забываются (None). Возвращает число ходов в common"""
+    if prefix is not None:
+        prefix.preserve(parents, common)
     depth, live = len(parents), np.arange(size)
     while depth > len(common):
         if depth == best[2]:
@@ -3597,7 +3751,7 @@ def _commit_parents(parents, common, best, size):
 
 def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sums, offs, valid, step, home_r, home_c,
                  cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even, levels=None, adapt=None,
-                 reach=0, stall=BEAM_STALL):
+                 reach=0, stall=BEAM_STALL, prefix=None):
     """Ходы beam в машинном коде (fastbeam.levels) пачками, между пачками - проверка предела времени (_late) и числа
     ходов levels (None - без него); пачка растёт, пока идёт меньше 5 мс. Родители и направления ходов добавляются
     в parents (общее начало путей - в common, _commit_parents), расположения - в множество seen (поколения
@@ -3636,6 +3790,7 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
     kind = np.uint16 if width <= 1 << 14 else np.uint32
     every = max(1, min(BEAM_COMMIT_LEVELS, BEAM_COMMIT_STATES // width))     # ходов между записями родителей
     batch, commit_at = 1, every
+    goal_hashes = prefix.goal_hashes if prefix is not None else np.empty(0, np.uint64)
     while not _late() and (levels is None or len(parents) < levels):
         if levels is not None:
             batch = min(batch, levels - len(parents))
@@ -3647,17 +3802,19 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
             S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PFK, par, plen, seen.tables, sieve,
             memo_keys, memo_vals, info, offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of, rows,
             cols, cu, cd, cl, cr, float(far), float(far * unit), int(unit), float(pull * unit), bool(even), float(pull),
-            int(cap), int(stall), BEAM_SEEN_GENERATION, int(limit), int(reach))
+            int(cap), int(stall), BEAM_SEEN_GENERATION, int(limit), int(reach), prefix.mode if prefix else 0, goal_hashes)
         t = time.perf_counter() - t
         steps = int(info[fastbeam.STEPS])
-        parents.extend(par[i, :plen[i]].astype(kind) for i in range(steps))
+        for i in range(steps):
+            links = par[i, :plen[i]]
+            parents.append(links.astype(kind) if prefix is None else prefix.retain(links, kind, len(parents) + 1))
         if info[fastbeam.DONE]:
             break
         if adapt:
             limit = adapt.step(len(parents), int(plen[:steps].sum()))
         if len(parents) >= commit_at:
             best = tuple(int(v) for v in info[fastbeam.BEST_H:fastbeam.BEST_I + 1])
-            lag = len(parents) - _commit_parents(parents, common, best, int(info[fastbeam.SIZE]))
+            lag = len(parents) - _commit_parents(parents, common, best, int(info[fastbeam.SIZE]), prefix)
             commit_at = len(parents) + max(every, lag)
         if t < 0.005:
             batch = min(2 * batch, FAST_BEAM_BATCH, max(1, (1 << 22) // width))
@@ -3669,7 +3826,7 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
 
 def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, sums, offs, valid, step, home_r, home_c,
                 cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even, width, adapt=None, reach=0,
-                stall=BEAM_STALL):
+                stall=BEAM_STALL, prefix=None, levels=None):
     """Ходы beam на видеокарте (gpubeam.Beam) пачками, как _fast_levels: между пачками - проверка предела времени
     (_late), пачка растёт, пока идёт меньше 20 мс; память - на ширину width, а если adapt (beam(..., until)) - ширина
     меняется, как у _fast_levels (_WidthAdapt). Возвращает лучшее (оценка, стоимость, номер хода, номер в уровне)"""
@@ -3679,24 +3836,29 @@ def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, sums, 
     run = gpubeam.Beam(start, LR[0], LC[0], RK[0], CK[0], int(Z[0]), int(H[0]), int(C[0]),
                        [int(a[0]) for a in sums] if sums is not None else None, width, offs, valid, step, home_r,
                        home_c, cell_r, cell_c, zob_blank, zone_of, cap, costs, float(far), int(unit), float(pull),
-                       bool(even), stall, BEAM_SEEN_GENERATION, best, bits, GPU_BEAM_BATCH, reach)
+                       bool(even), stall, BEAM_SEEN_GENERATION, best, bits, GPU_BEAM_BATCH, reach, prefix.mode if prefix else 0,
+                       prefix.goal_hashes if prefix else None)
     kind = np.uint16 if width <= 1 << 14 else np.uint32
     every = max(1, min(GPU_COMMIT_LEVELS, BEAM_COMMIT_STATES // width))     # ходов между записями родителей
     batch, commit_at = 1, every
     adapt = _WidthAdapt(adapt, width) if adapt else None
-    while not _late():
+    while not _late() and (levels is None or len(parents) < levels):
+        if levels is not None:
+            batch = min(batch, levels - len(parents))
         if adapt:
             run.set_limit(adapt.limit, adapt.cap(cap))
         t = time.perf_counter()
         steps, done, par, plen = run.run(batch)
         t = time.perf_counter() - t
-        parents.extend(par[i, :plen[i]].astype(kind) for i in range(steps))
+        for i in range(steps):
+            links = par[i, :plen[i]]
+            parents.append(links.astype(kind) if prefix is None else prefix.retain(links, kind, len(parents) + 1))
         if done:
             break
         if adapt:
             adapt.step(len(parents), int(plen[:steps].sum()))
         if len(parents) >= commit_at:
-            lag = len(parents) - _commit_parents(parents, common, run.best(), int(plen[-1]))
+            lag = len(parents) - _commit_parents(parents, common, run.best(), int(plen[-1]), prefix)
             commit_at = len(parents) + max(every, lag)
         if t < 0.02:
             batch = min(2 * batch, GPU_BEAM_BATCH)
@@ -4012,10 +4174,13 @@ def exact_search(field, costs, bound):
         costs = [vertical // unit] * 2 + [horizontal // unit] * 2
         if math.isfinite(bound):
             bound = -((offset - 2 * math.ceil(bound)) // unit)
-        # Стоимости g хранятся в int32, в том числе до отсева очередного соседа по bound.
-        step = max(costs)
-        if min(bound, EXACT_SEARCH_STATES * step) + step > np.iinfo(np.int32).max:
-            return None, False
+    # Стоимость соседа вычисляется до сравнения с bound. При больших положительных ценах
+    # проверяем фактическую g уровня, чтобы короткий точный поиск с большим bound мог завершиться.
+    step = max(costs)
+    max_g = int(np.iinfo(np.int32).max)
+    check_g = min(bound, EXACT_SEARCH_STATES * step) + step > max_g
+    if step > max_g or paired and check_g:
+        return None, False
     steps = _grid_steps(rows, cols)
 
     # клетки, фишка которых может уйти в угол (свободная клетка - на её место): у нерешаемого поля -
@@ -4119,7 +4284,7 @@ def exact_search(field, costs, bound):
                 best, best_code = int(g[i]) + bonus[int(keys[i])], int(code[i])
         if f >= best:
             break
-        if seen.count > EXACT_SEARCH_STATES or paired and _late():
+        if seen.count > EXACT_SEARCH_STATES or paired and _late() or check_g and int(g.max()) > max_g - step:
             return None, False
         # шаги свободной клетки: фишка из соседней клетки x едет в свободную клетку z
         kids = []
@@ -4174,7 +4339,7 @@ def exact_search(field, costs, bound):
                 continue
             prev = code ^ board[y] << 4*y ^ board[y] << 4*x
             gp = seen.get(int(mix(np.array([prev], np.uint64))[0]))
-            if gp is not None and gp + step_cost[d ^ 1] == g:
+            if gp is not None and gp + int(step_cost[d ^ 1]) == g:
                 break
         else:
             return None, False
@@ -4241,6 +4406,31 @@ def _final_polish(field, costs, moves):
             break
     interrupted = cut
     return best_prefix(field, costs, moves)
+
+
+def _reverse_polish(field, costs, moves):
+    """Проверяет один обратный круг штатных окон; возвращает moves или более дешёвый путь с тем же концом."""
+    global interrupted
+    cut = interrupted
+    _report('Обратная доводка пути', True)
+    end, counts = ch.apply_order(field, moves)
+    best_cost = ch.move_cost(costs, counts)
+    reverse_costs = np.array([costs[ud.intdir2costidx[OPPOSITE_DIR[ud.strdir2int[s]]]] for s in ud.DIRS_ORDER_KWS])
+    fees = {d: int(reverse_costs[i]) for d, i in ud.intdir2costidx.items()}
+    # При обращении последовательности направление фишки тоже меняется; цена замены считается в исходной задаче.
+    order = [(t, OPPOSITE_DIR[d]) for t, d in reversed(moves)]
+    improved = False
+    try:
+        for shapes, nodes, length, conflicts in FINAL_POLISH_STEPS:
+            if _late(POLISH_STOP_SHARE):
+                break
+            candidate = polish(end, reverse_costs, order, shapes, nodes, length, conflicts, _window_results)
+            price = sum(fees[d] for _, d in candidate)
+            if price < best_cost:
+                best_cost, order, improved = price, candidate, True
+    finally:
+        interrupted = cut
+    return [[t, OPPOSITE_DIR[d]] for t, d in reversed(order)] if improved else moves
 
 
 def construct(field, costs, give_up=False, away=(AWAY_OTHER, AWAY_LINE), col_first=False):
@@ -4431,7 +4621,10 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
     for _, d in moves:
         path.append(path[-1] - offset[d])
     fits = {(h, w) for a, b in shapes for h in range(1, a+1) for w in range(1, b+1)}
-    if FAST_POLISH and fastpolish is not None:
+    # В окне до 16 клеток расстояние фишки не выше 15 шагов, два конфликта добавляют до четырёх.
+    # Стоимость окна ограничена исходным путём либо max_len; Python-поиск поддерживает любые суммы.
+    window_steps = len(moves) if max_len is None else max_len
+    if FAST_POLISH and fastpolish is not None and max(tile_costs) * (window_steps + 1 + 16 * (15 + 4)) <= INT64_MAX:
         return _fast_polish(state, path, cols, tuple(sorted(fits)), step_cost, tile_costs, node_limit, max_len,
                             conflicts, dir_of_step)
     geometry = {}   # (h, w) -> соседи клеток прямоугольника с ценами шагов и таблица расстояний (_box_geometry)

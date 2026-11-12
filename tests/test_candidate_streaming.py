@@ -312,19 +312,21 @@ class CandidateStreaming(unittest.TestCase):
         rows = [(10, 'Ранний'), (30, 'Лучший'), (10, 'Другой')]
         winner = [(self.direct, 'Лучший')]
 
-        def candidates(field, costs, *args, scores=None, **kwargs):
+        def candidates(field, costs, plan, pool, scores, gpu_pair=None):
             """Возвращает один путь и передаёт компактные сведения о каждом завершённом варианте."""
-            scores.extend(rows)
-            return winner
+            scores.extend((value, plan[i][0]) for i, (value, _) in enumerate(rows))
+            return [(self.direct, plan[1][0])]
 
         output = io.StringIO()
-        with mock.patch.object(methods, 'candidates', side_effect=candidates), \
+        with mock.patch.object(methods, 'run_plan', side_effect=candidates), \
                 mock.patch.object(sv, '_score', side_effect=AssertionError('Повторная оценка пути не нужна')), \
                 redirect_stdout(output):
-            result = methods.report(self.field, self.costs, True, False, None)
-        self.assertIs(result, winner)
+            result = methods.report(self.field, self.costs, [(name, 'far', None) for _, name in rows], None)
+        self.assertEqual(result, winner)
+        self.assertIs(result[0][0], self.direct)
         lines = [line for line in output.getvalue().splitlines() if line.startswith('[СПОСОБЫ] F =')]
-        self.assertEqual(lines, [f'[СПОСОБЫ] F = {value}: {name}' for value, name in sorted(rows, reverse=True)])
+        numbered = [(value, f'#{i} {name}') for i, (value, name) in enumerate(rows, 1)]
+        self.assertEqual(lines, [f'[СПОСОБЫ] F = {value}: {name}' for value, name in sorted(numbered, reverse=True)])
         self.assertIn('дали решения (3)', output.getvalue())
 
 
