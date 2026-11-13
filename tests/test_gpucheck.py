@@ -36,8 +36,8 @@ class GPUCheckBackend(unittest.TestCase):
                     for _ in range(2):
                         sv.beam(sv.Board(self.field, self.costs), gpu=True, states=1000, max_width=width)
                 self.assertEqual(backend.Beam.return_value.run.call_count, 2 if width > 1 else 0)
-                self.assertEqual(output.getvalue().count('Видеокарта используется для решения этого поля.'), int(active))
-                self.assertEqual('Поле решено без поиска на видеокарте.' in output.getvalue(), not active and not simulated)
+                self.assertEqual(output.getvalue().count('Видеокарта используется для решения этого поля'), int(active))
+                self.assertEqual('Поле решено без поиска на видеокарте' in output.getvalue(), not active and not simulated)
                 self.assertIsNone(sv.gpu_started)
 
     def test_missing_cuda_fails_before_search(self):

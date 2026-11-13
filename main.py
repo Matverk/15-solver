@@ -55,7 +55,7 @@ class ConsoleProgress:
         self.shown = time.monotonic()
         self.pending = None
         seconds = int(self.shown - self.start)
-        line = f'[{seconds // 60:2d}:{seconds % 60:02d}] {text}'
+        line = f'[{seconds // 60:3d}:{seconds % 60:02d}] {text}'
         if self.inplace:    # длиннее ширины окна строку на месте не обновить: она переносится
             line = line[:shutil.get_terminal_size().columns - 1]
             self.stream.write('\r' + line.ljust(self.width))
@@ -79,7 +79,7 @@ def report_gpu_usage(available):
         """Ждёт первого уровня на видеокарте или окончания решения и выводит подтверждение один раз."""
         event.wait()
         if not finished_without_gpu:
-            print(f'\n{ud.INFO_LOG_KW} Видеокарта используется для решения этого поля.', flush=True)
+            print(f'\n{ud.INFO_LOG_KW} Видеокарта используется для решения этого поля', flush=True)
 
     watcher = threading.Thread(target=announce)
     watcher.start()
@@ -94,7 +94,7 @@ def report_gpu_usage(available):
             event.set()
         watcher.join()
     if finished_without_gpu:
-        print(f'\n{ud.INFO_LOG_KW} Поле решено без поиска на видеокарте.')
+        print(f'\n{ud.INFO_LOG_KW} Поле решено без поиска на видеокарте')
 
 
 def process_input_data(in_fpath):
