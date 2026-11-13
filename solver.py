@@ -312,6 +312,7 @@ BEAM_ADAPT_SKIP = 32
 # один процесс. Поиски с лучом уже GPU_BEAM_MIN_WIDTH идут на процессоре: на видеокарте у хода есть постоянная доля
 # времени (запуски ядер из Python)
 GPU_BEAM = False
+gpu_started = None      # общее событие CLI для одного поля, включая поиск в рабочих процессах
 GPU_FIRST_SCALE = 16
 GPU_BEAM_MIN_WIDTH = 4096
 GPU_BEAM_BATCH = 64     # ходов за один вызов gpubeam.Beam.run (не больше): между вызовами проверяется предел времени
@@ -2643,19 +2644,22 @@ def _big_variant(kind, field, costs, param):
     return [None if moves is None else polish(field, costs, moves) for moves in found]
 
 
-def _quiet(gpu=False, force=False):
+def _quiet(gpu=False, force=False, gpu_event=None):
     """Начало процесса для способов решения: без вывода хода решения (его ведёт основной процесс),
     без своих процессов и без предела времени (его задаёт каждая задача, _task); видеокарту можно брать, если её
-    можно брать в основном процессе (GPU_BEAM); режим полной сборки передаётся через force"""
-    global progress, workers, deadline, GPU_BEAM, _force
+    можно брать в основном процессе (GPU_BEAM); режим полной сборки передаётся через force,
+    а первый выполненный уровень CUDA сообщает родителю через необязательное событие gpu_event."""
+    global progress, workers, deadline, GPU_BEAM, _force, gpu_started
     progress, workers, deadline, GPU_BEAM = None, 1, None, gpu
     _force = force
+    gpu_started = gpu_event
 
 
 def _pool(n):
     """n процессов для способов решения (_run). spawn - новый процесс Python, как в Windows, на всех системах
     одинаково"""
-    return ProcessPoolExecutor(n, multiprocessing.get_context('spawn'), initializer=_quiet, initargs=(GPU_BEAM, _force))
+    return ProcessPoolExecutor(n, multiprocessing.get_context('spawn'), initializer=_quiet,
+                               initargs=(GPU_BEAM, _force, gpu_started))
 
 
 def gpu_ready():
@@ -3887,6 +3891,9 @@ def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, sums, 
         t = time.perf_counter()
         steps, done, par, plen = run.run(batch)
         t = time.perf_counter() - t
+        # Только первый непустой пакет на устройстве подтверждает работу CUDA на этом поле.
+        if not parents and steps and gpu_started is not None and not gpubeam.SIM:
+            gpu_started.set()
         for i in range(steps):
             links = par[i, :plen[i]]
             parents.append(links.astype(kind) if prefix is None else prefix.retain(links, kind, len(parents) + 1))

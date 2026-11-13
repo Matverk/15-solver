@@ -1,7 +1,10 @@
 import math
 import shutil
 import sys
+import threading
 import time
+from contextlib import contextmanager
+from multiprocessing import get_context
 import numpy as np
 from colorama import init
 import defines as ud    # константы и типы хранить здесь
@@ -60,6 +63,38 @@ class ConsoleProgress:
         else:
             self.stream.write(line + '\n')
         self.stream.flush()
+
+
+@contextmanager
+def report_gpu_usage(available):
+    """На время решения одного поля выводит первое подтверждение работы видеокарты, если CUDA доступна."""
+    if not available or sv.gpubeam.SIM:
+        yield
+        return
+    # Работник может выполнить поиск задолго до возврата задачи. Оповещение выводит основной процесс.
+    event = get_context('spawn').Event()
+    finished_without_gpu = False
+
+    def announce():
+        """Ждёт первого уровня на видеокарте или окончания решения и выводит подтверждение один раз."""
+        event.wait()
+        if not finished_without_gpu:
+            print(f'\n{ud.INFO_LOG_KW} Видеокарта используется для решения этого поля.', flush=True)
+
+    watcher = threading.Thread(target=announce)
+    watcher.start()
+    previous, sv.gpu_started = sv.gpu_started, event
+    try:
+        yield
+    finally:
+        sv.gpu_started = previous
+        # При быстром ответе работник мог уже подать сигнал, а поток ещё не успел его вывести.
+        if not event.is_set():
+            finished_without_gpu = True
+            event.set()
+        watcher.join()
+    if finished_without_gpu:
+        print(f'\n{ud.INFO_LOG_KW} Поле решено без поиска на видеокарте.')
 
 
 def process_input_data(in_fpath):
@@ -307,14 +342,17 @@ if __name__ == '__main__':
                 if sv.fastbeam is None:
                     print(f'{ud.WARN_LOG_KW} Лучевой поиск на numpy; на numba он будет быстрее')
                 sv.GPU_BEAM = not cpu_only
-                if sv.gpu_ready():
-                    print(f'{ud.INFO_LOG_KW} Видеокарта с CUDA есть, один из способов решения - на ней')
+                cuda_available = sv.gpu_ready()
+                if cuda_available:
+                    device = 'Включён симулятор CUDA' if sv.gpubeam.SIM else 'Видеокарта с CUDA доступна'
+                    print(f'{ud.INFO_LOG_KW} {device}')
                 elif cpu_only:
                     print(f'{ud.INFO_LOG_KW} CUDA принудительно не используется')
                 else:
                     print(f'{ud.WARN_LOG_KW} Видеокарта недоступна (нужны NVIDIA CUDA и pip install -r requirements-gpu.txt) => все способы решения на процессоре')
                 time_solve_start = time.perf_counter()
-                order = np.array(sv.solve(field, costs, force=force), dtype=int).reshape(-1, 2)     # запуск решателя
+                with report_gpu_usage(cuda_available):
+                    order = np.array(sv.solve(field, costs, force=force), dtype=int).reshape(-1, 2)
                 time_solve_end = time.perf_counter()
                 if sv.progress is not None:
                     sv.progress.done()

@@ -125,9 +125,9 @@ def sync():
         return f', флаги контекста видеокарты не узнать: {type(e).__name__}'
 
 
-def traced(gpu, force=False):
-    """Начало процесса для способов решения (как solver._quiet) с записью задач и выбора варианта по скорости"""
-    sv._quiet(gpu, force)
+def traced(gpu, force=False, gpu_event=None):
+    """Настраивает работника как solver._quiet с общим событием CUDA и включает запись задач и выбора по скорости."""
+    sv._quiet(gpu, force, gpu_event)
     task, probe, auto, beam = sv._task, sv._probe_state, getattr(sv, '_auto_first', None), sv.beam
 
     def _task(until, share, begin, func, field, costs, *args):
@@ -169,7 +169,7 @@ def traced(gpu, force=False):
 def pool(n):
     """Создаёт n процессов с трассировкой и теми же настройками GPU и полноты, что у решателя."""
     return sv.ProcessPoolExecutor(n, sv.multiprocessing.get_context('spawn'), initializer=traced,
-                                  initargs=(sv.GPU_BEAM, sv._force))
+                                  initargs=(sv.GPU_BEAM, sv._force, sv.gpu_started))
 
 
 def main():

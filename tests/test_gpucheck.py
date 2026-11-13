@@ -1,10 +1,13 @@
 """Недоступная или сломанная CUDA не должна давать успешную GPU-проверку."""
+from contextlib import redirect_stdout
+import io
 from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 import numpy as np
 
+from main import report_gpu_usage
 from tools import gpucheck
 
 
@@ -17,6 +20,25 @@ class GPUCheckBackend(unittest.TestCase):
 
     def restore(self):
         gpucheck.sv.GPU_BEAM, gpucheck.sv.GPU_BEAM_MIN_WIDTH = self.settings
+
+    def test_cli_reports_only_completed_hardware_batch(self):
+        """Только непустая пачка реальной CUDA даёт одно подтверждение для двух поисков того же поля."""
+        sv = gpucheck.sv
+        for simulated, steps, width, active in ((False, 1, 32, True), (False, 0, 32, False),
+                                               (False, 1, 1, False), (True, 1, 32, False)):
+            output = io.StringIO()
+            backend = mock.Mock(SIM=simulated, MAXLINE=128)
+            backend.Beam.return_value.run.return_value = (steps, True, np.zeros((steps, 1), int), [1] * steps)
+            backend.Beam.return_value.best.return_value = (0, 0, 0, 0)
+            with self.subTest(simulated=simulated, steps=steps, width=width), redirect_stdout(output), \
+                    mock.patch.multiple(sv, gpubeam=backend, GPU_BEAM=True, GPU_BEAM_MIN_WIDTH=2, deadline=None):
+                with report_gpu_usage(True):
+                    for _ in range(2):
+                        sv.beam(sv.Board(self.field, self.costs), gpu=True, states=1000, max_width=width)
+                self.assertEqual(backend.Beam.return_value.run.call_count, 2 if width > 1 else 0)
+                self.assertEqual(output.getvalue().count('Видеокарта используется для решения этого поля.'), int(active))
+                self.assertEqual('Поле решено без поиска на видеокарте.' in output.getvalue(), not active and not simulated)
+                self.assertIsNone(sv.gpu_started)
 
     def test_missing_cuda_fails_before_search(self):
         with mock.patch.object(gpucheck.sv, 'gpubeam', None), mock.patch.object(gpucheck.sv, 'beam') as beam:
