@@ -1,4 +1,5 @@
 """Проверки выровненных цен, обратной доводки и свободного окончания пути."""
+from concurrent.futures import Future
 import time
 import unittest
 from unittest import mock
@@ -98,6 +99,64 @@ class EndSearchTests(unittest.TestCase):
                  mock.patch.object(sv, '_reverse_polish', side_effect=lambda f,c,m:m):
                 result = sv.solve(f, costs, force=True)
                 self.assertEqual(sv._complete_cost(f,costs,result), sv._complete_cost(f,costs,expected))
+
+    def test_overlap_keeps_delivered_answer_when_original_times_out(self):
+        """При истечении срока достоверный полный путь повтора участвует в выборе по исходным ценам."""
+        field = np.arange(1, 21).reshape(4, 5)
+        field[-1, -2:] = [ud.EMPTY_CELL_VALUE, 19]
+        fees = np.array([0, 6, 3, 1])
+        direct = [[19, ud.LEFT_IVAL]]
+        initial = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]] + direct
+
+        def search(board, prices, *args, repeat_plan, repeat, on_primary_done):
+            """Возвращает уже полученный ответ повтора перед остановкой последней исходной задачи."""
+            repeat_prices, selected, winners = repeat
+            np.testing.assert_array_equal(repeat_prices, sv._balanced_prices(fees))
+            self.assertIs(selected, repeat_plan)
+            winners.append((direct, 'Второй'))
+            sv.deadline = time.monotonic() - 1
+            sv.interrupted = True
+            return []
+
+        with mock.patch.multiple(sv, workers=2, deadline=time.monotonic()+1800, interrupted=False), \
+                mock.patch.object(sv, '_pool'), mock.patch.object(sv, '_solve_candidates', side_effect=search), \
+                mock.patch.object(sv, '_solve_general', return_value=(initial, 'Первый', 0)), \
+                mock.patch.object(sv, '_run_candidate_plan', side_effect=AssertionError('Повтор запущен дважды')):
+            result = sv.solve(field, fees, force=True)
+            self.assertEqual(result, direct)
+            self.assertEqual(sv.answer_method, 'Второй (выровненные цены)')
+
+    def test_primary_polish_error_stops_running_repeat_without_retry(self):
+        """Ошибка доводки в родителе прерывает работающий повтор и доходит до вызывающего solve."""
+        field = np.arange(1, 21).reshape(4, 5)
+        field[-1, -2:] = [ud.EMPTY_CELL_VALUE, 19]
+        fees = np.array([0, 6, 3, 1])
+        direct = [[19, ud.LEFT_IVAL]]
+        initial = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]] + direct
+        plan = [('Первый', 'begin', ('beam', {}))]
+
+        def search(field, prices, full, rounds, pool, *args, repeat_plan, repeat, on_primary_done):
+            """Оставляет по одной задаче в каждом плане, используя настоящий планировщик и обработку победителя."""
+            repeat_plan.extend(plan)
+            return sv._run_candidate_plan(field, prices, plan, pool, repeat=repeat, on_primary_done=on_primary_done)
+
+        for error in (MemoryError(), TimeoutError(), KeyboardInterrupt()):
+            ready, running = Future(), Future()
+            ready.set_result(((direct, 0, [(0, sv._score(field, fees, direct))]), False))
+            pool = mock.Mock()
+            pool.submit.side_effect = [ready, running]
+            with self.subTest(error=type(error).__name__), \
+                    mock.patch.multiple(sv, workers=2, deadline=time.monotonic()+1800, interrupted=False), \
+                    mock.patch.object(sv, '_pool', return_value=pool), mock.patch.object(sv, '_stop') as stop, \
+                    mock.patch.object(sv, '_solve_general', return_value=(initial, 'Первый', 0)), \
+                    mock.patch.object(sv, '_solve_candidates', side_effect=search) as searches, \
+                    mock.patch.object(sv, '_final_polish', side_effect=error) as polish:
+                with self.assertRaises(type(error)) as failure:
+                    sv.solve(field, fees, force=True)
+                self.assertIs(failure.exception, error)
+                searches.assert_called_once()
+                polish.assert_called_once()
+                stop.assert_called_once_with(pool)
 
     def test_reverse_polish_maps_prices_moves_and_endpoint(self):
         """Обратный поиск стартует в настоящем конце; восстановленный путь пересчитывается в исходных ценах."""

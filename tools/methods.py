@@ -20,18 +20,24 @@ outer_field = None
 outer_costs = None
 
 
-def report(field, costs, plan, pool, scores=None, gpu_pair=None, **options):
-    """Возвращает победителя плана в его рабочих ценах и печатает оценки завершённых вариантов."""
-    if outer_field is not None and field is not outer_field:
-        return run_plan(field, costs, plan, pool, scores, gpu_pair, **options)
+def numbered_plan(costs, plan):
+    """Нумерует задачи одного плана и возвращает их вместе с подписью рабочих цен для журнала."""
     prices = tuple(map(int, costs))
     stage = 'выровненные цены' if outer_costs is not None and prices != outer_costs else 'исходные цены'
     print(f'\n[ПОИСК] {stage}, U/D/L/R = {prices}, задач в плане {len(plan)}', flush=True)
     # Номер связывает каждую оценку с параметрами задачи, в том числе при совпадающих названиях и F.
     numbered = [(f'#{k} {title}', kind, param) for k, (title, kind, param) in enumerate(plan, 1)]
-    scored = []
-    found = run_plan(field, costs, numbered, pool, scored, gpu_pair, **options)
-    print(f'\n[СПОСОБЫ] {stage} {prices}, к {time.monotonic() - start:.0f} с дали решения ({len(scored)}):',
+    return numbered, f'{stage} {prices}'
+
+
+def unnumbered(found):
+    """Возвращает победивший путь с исходным названием способа без диагностического номера."""
+    return [(moves, name.split(' ', 1)[1]) for moves, name in found]
+
+
+def report_winner(label, scored, found, scores):
+    """Печатает оценки плана label, возвращает путь без диагностического номера, дополняя scores при запросе."""
+    print(f'\n[СПОСОБЫ] {label}, к {time.monotonic() - start:.0f} с дали решения ({len(scored)}):',
           flush=True)
     for value, name in sorted(scored, reverse=True):
         print(f'[СПОСОБЫ] F = {value}: {name}', flush=True)
@@ -41,7 +47,37 @@ def report(field, costs, plan, pool, scores=None, gpu_pair=None, **options):
         return found
     moves, name = found[0]
     print(f'[ПОИСК] Победитель плана до общей доводки: {name}, ходов {len(moves)}', flush=True)
-    return [(moves, name.split(' ', 1)[1])]
+    return unnumbered(found)
+
+
+def report(field, costs, plan, pool, scores=None, gpu_pair=None, **options):
+    """Ведёт отдельную нумерацию и оценки исходного и выровненного планов при общем пуле работников."""
+    if outer_field is not None and field is not outer_field:
+        return run_plan(field, costs, plan, pool, scores, gpu_pair, **options)
+    numbered, label = numbered_plan(costs, plan)
+    scored = []
+    repeat = options.get('repeat')
+    if repeat is not None:
+        prices, tasks, winners, *requested = repeat
+        numbered_repeat, repeat_label = numbered_plan(prices, tasks)
+        repeat_scored = []
+        options['repeat'] = (prices, numbered_repeat, winners, repeat_scored)
+    on_primary_done = options.get('on_primary_done')
+    reported = False
+    if on_primary_done is not None:
+        def primary_done(found):
+            """Возвращает основной путь доводке сразу после готовности исходного плана."""
+            nonlocal reported
+            reported = True
+            on_primary_done(report_winner(label, scored, found, scores))
+        options['on_primary_done'] = primary_done
+    try:
+        found = run_plan(field, costs, numbered, pool, scored, gpu_pair, **options)
+        return unnumbered(found) if reported else report_winner(label, scored, found, scores)
+    finally:
+        if repeat is not None:
+            # Уже доставленный путь нужен и при отказе следующего процесса и переходе к последовательному поиску.
+            winners[:] = report_winner(repeat_label, repeat_scored, winners, requested[0] if requested else None)
 
 
 def task_parameters(kind, param):
@@ -65,6 +101,14 @@ def report_tasks(field, costs, tasks, pool=None, on_result=None, **options):
         """Передаёт результат задачи index без диагностического поля и без копирования массива ходов."""
         title, _, args = tasks[index]
         label = f'{title} [{task_parameters(*args)}]'
+        repeat = options.get('repeat')
+        if repeat is not None:
+            split, prices, _ = repeat
+            if index >= split:
+                stage = f'выровненные цены {tuple(map(int, prices))}'
+            else:
+                stage = f'исходные цены {tuple(map(int, costs))}'
+            label = f'{label} ({stage})'
         if packet is None:
             print(f'\n[ЗАДАЧА] {label}: не начата', flush=True)
             on_result(index, None)
@@ -125,13 +169,14 @@ def sync():
         return f', флаги контекста видеокарты не узнать: {type(e).__name__}'
 
 
-def traced(gpu, force=False):
-    """Начало процесса для способов решения (как solver._quiet) с записью задач и выбора варианта по скорости"""
-    sv._quiet(gpu, force)
+def traced(gpu, force=False, gpu_event=None):
+    """Настраивает работника как solver._quiet с общим событием CUDA и включает запись задач и выбора по скорости."""
+    sv._quiet(gpu, force, gpu_event)
     task, probe, auto, beam = sv._task, sv._probe_state, getattr(sv, '_auto_first', None), sv.beam
 
     def _task(until, share, begin, func, field, costs, *args):
         what = task_parameters(*args) if len(args) == 2 and isinstance(args[0], str) else repr(args)[:120]
+        what += f', U/D/L/R = {tuple(map(int, costs))}'
         trace(f'начало {what}')
         t, cpu = time.monotonic(), time.process_time()
         result = task(until, share, begin, func, field, costs, *args)
@@ -169,7 +214,7 @@ def traced(gpu, force=False):
 def pool(n):
     """Создаёт n процессов с трассировкой и теми же настройками GPU и полноты, что у решателя."""
     return sv.ProcessPoolExecutor(n, sv.multiprocessing.get_context('spawn'), initializer=traced,
-                                  initargs=(sv.GPU_BEAM, sv._force))
+                                  initargs=(sv.GPU_BEAM, sv._force, sv.gpu_started))
 
 
 def main():

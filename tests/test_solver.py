@@ -1237,9 +1237,9 @@ class TestBigVariants(unittest.TestCase):
                 self.assertEqual(sv._method_name(*step, index), want)
 
     @staticmethod
-    def large_plan(field, *, force=True, parallel=True, seconds=1800, gpu=True, all_methods=False):
-        """Возвращает штатные кортежи плана большого поля для заданных режима, срока и наличия GPU."""
-        costs = np.ones(4, dtype=int)
+    def large_plan(field, *, force=True, parallel=True, seconds=1800, gpu=True, all_methods=False, prices=(1, 1, 1, 1)):
+        """Возвращает штатные кортежи плана для заданных поля, цен, режима, срока и наличия GPU."""
+        costs = np.array(prices, dtype=int)
         with mock.patch.multiple(sv, _force=force, all_methods=all_methods), \
                 mock.patch.object(sv, '_time_left', return_value=seconds), \
                 mock.patch.object(sv, 'gpu_ready', return_value=gpu), \
@@ -1297,6 +1297,30 @@ class TestBigVariants(unittest.TestCase):
         self.assertGreater(sv.mean_shift(field), sv.ROUNDS_FORCE_NEAR_MAX_SHIFT)
         for other in (field, scrambled_field(rng, 47, 50, 24), scrambled_field(rng, 55, 57, 24)):
             self.assertEqual(self.large_plan(other), self.large_plan(other, seconds=900))
+
+    def test_force_plain_rounds_with_unequal_prices(self):
+        """Долгий параллельный -f удаляет только обычные rounds в проверенном диапазоне размеров и цен."""
+        rng = random.Random(111216)
+        prices = (0, 6, 1, 3)
+        field = scrambled_field(rng, 16, 16, 60)
+
+        def plain(task):
+            """Возвращает признак обычного поиска со сборкой линий по виду задачи и разнообразию луча."""
+            return task[0] == 'rounds' and task[1][4] == 0
+
+        base = self.large_plan(field, prices=prices, seconds=900)
+        retained = [task for task in base if not plain(task)]
+        self.assertLess(len(retained), len(base))
+        for gpu in (True, False):
+            self.assertEqual(self.large_plan(field, prices=prices, seconds=3000, gpu=gpu), retained)
+        for options in ({'parallel': False}, {'force': False}, {'all_methods': True}, {'seconds': None}):
+            with self.subTest(options=options):
+                self.assertTrue(any(map(plain, self.large_plan(field, prices=prices, **options))))
+        self.assertTrue(any(map(plain, self.large_plan(field))))
+        for rows, cols in ((9, 25), (101, 14)):
+            with self.subTest(shape=(rows, cols)):
+                other = scrambled_field(rng, rows, cols, 60)
+                self.assertTrue(any(map(plain, self.large_plan(other, prices=prices))))
 
     def test_gpu_plan(self):
         """С видеокартой (gpu_ready) в плане есть ещё вариант с самым широким из первых поисков - на видеокарте
