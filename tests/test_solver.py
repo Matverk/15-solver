@@ -1120,7 +1120,9 @@ class TestBigVariants(unittest.TestCase):
             return []
 
         try:
-            with mock.patch.object(sv, '_solve_candidates', side_effect=capture):
+            # Флаги плана уже записаны в capture, последующая доводка пути их не меняет.
+            with mock.patch.object(sv, '_solve_candidates', side_effect=capture), \
+                 mock.patch.object(sv.endsearch, 'improve_tail', side_effect=lambda f, c, m, *args: m):
                 for rows in (12, 11):
                     sv.deadline = time.monotonic() + 1800
                     sv.solve(random_field(rng, rows, rows), np.array([1] * 4))
@@ -1140,7 +1142,8 @@ class TestBigVariants(unittest.TestCase):
             return []
 
         try:
-            with mock.patch.object(sv, '_solve_candidates', side_effect=capture):
+            with mock.patch.object(sv, '_solve_candidates', side_effect=capture), \
+                 mock.patch.object(sv.endsearch, 'improve_tail', side_effect=lambda f, c, m, *args: m):
                 for cost, limit in ((2, 1800), (4, 1800), (2, None)):
                     sv.deadline = None if limit is None else time.monotonic() + limit
                     sv.solve(field, np.array([cost] * 4))

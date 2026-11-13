@@ -1719,11 +1719,13 @@ def _refine_answer(field, costs, best, method, balanced, repeat_plan, pool):
         _report('Свободное окончание пути', True)
         until = None if deadline is None else deadline - POLISH_STOP_SHARE * reserve
         original = best
-        while until is None or time.monotonic() < until:
-            candidate = endsearch.improve_tail(field, costs, best, until)
-            if candidate is best:
-                break
-            best = candidate
+        # Каждая глубина доходит до первого равенства; следующий поиск начинает с уже улучшенного пути.
+        for depth in endsearch.TAIL_DEPTHS:
+            while until is None or time.monotonic() < until:
+                candidate = endsearch.improve_tail(field, costs, best, until, depth)
+                if candidate is best:
+                    break
+                best = candidate
         if best is not original:
             best = _final_polish(field, costs, best)
             method = f'{method} (свободное окончание)' if len(original) else 'Свободное окончание пути'

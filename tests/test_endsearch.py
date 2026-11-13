@@ -187,6 +187,39 @@ class EndSearchTests(unittest.TestCase):
             self.assertEqual(search.call_count,1)
             polish.assert_not_called()
 
+    def test_tail_deepens_after_each_depth_stops_improving(self):
+        """Следующая глубина получает последний улучшенный путь, общая доводка выполняется один раз."""
+        field = np.array([[1, 2, 3], [4, ud.EMPTY_CELL_VALUE, 5]])
+        fees = np.array([0, 4, 2, 3])
+        initial = [[2, ud.DOWN_IVAL], [2, ud.UP_IVAL]]
+        shallow = []
+        deep = [[5, ud.LEFT_IVAL]]
+
+        def one_pass(_field, _costs, path, _until, depth):
+            """Имитирует улучшения на глубинах 12 и 22 для проверки порядка вызовов."""
+            if depth == 12 and path is initial:
+                return shallow
+            if depth == 22 and path is shallow:
+                return deep
+            return path
+
+        with mock.patch.multiple(sv, _force=False, deadline=None), \
+             mock.patch.object(endsearch, 'improve_tail', side_effect=one_pass) as tail, \
+             mock.patch.object(sv, '_final_polish', side_effect=lambda f, c, m: m) as polish:
+            answer, _ = sv._refine_answer(field, fees, initial, 'Начальный путь', None, [], None)
+        self.assertIs(answer, deep)
+        self.assertEqual([call.args[4] for call in tail.call_args_list], [12, 12, 16, 22, 22])
+        polish.assert_called_once_with(field, fees, deep)
+
+    def test_deep_tail_checks_time_inside_the_subtree(self):
+        """Истечение срока внутри глубокого поиска сохраняет уже достигнутое улучшение."""
+        field = np.array([[1, 2, 3], [ud.EMPTY_CELL_VALUE, 4, 5]])
+        clock = mock.Mock(side_effect=(0.0, 0.0, 2.0))
+        with mock.patch.object(endsearch.time, 'monotonic', clock):
+            moves = endsearch.improve_tail(field, [0, 0, 0, 0], [], until=1.0, depth=22)
+        self.assertEqual(clock.call_count, 3)
+        self.assertEqual(ch.check_order(field, [0, 0, 0, 0], moves).target, ud.TILE_REWARD * (field.size - 1))
+
     def test_tail_matches_exhaustive_neighbourhood_and_respects_time(self):
         """Независимый перебор по полным состояниям с теми же точками старта учитывает бесплатные ходы и чётность."""
         fees = np.array([0, 11, 5, 2])
