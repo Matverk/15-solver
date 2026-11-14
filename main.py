@@ -276,18 +276,18 @@ def pop_opencl(args):
     selector = None
     for i in reversed(range(len(args))):
         token = args[i]
-        if token != ud.OPENCL_ARG and not token.startswith(ud.OPENCL_ARG + '='):
+        if token not in ud.OPENCL_ARG and not token.startswith(ud.OPENCL_ARG[-1] + '='):
             continue
         if selector is not None:
             raise ValueError('Укажите только одно устройство OpenCL')
-        if token == ud.OPENCL_ARG:
+        if token in ud.OPENCL_ARG:
             selector = args.pop(i + 1) if i + 1 < len(args) else ''
         else:
             selector = token.partition('=')[2]
         args.pop(i)
         parts = selector.split(':')
         if len(parts) != 2 or not all(part.isascii() and part.isdigit() for part in parts):
-            raise ValueError(f'Укажите устройство как {ud.OPENCL_ARG} ПЛАТФОРМА:УСТРОЙСТВО, например 0:0')
+            raise ValueError(f'Укажите устройство как ПЛАТФОРМА:УСТРОЙСТВО, например 0:0')
     return selector
 
 
@@ -299,17 +299,19 @@ def list_opencl():
         raise RuntimeError('Для списка устройств установите зависимости из requirements-opencl.txt') from exc
     cards = devices()
     if not cards:
-        print('Доступные видеокарты OpenCL не найдены')
+        print(f'{ud.WARN_LOG_KW} Доступные видеокарты OpenCL не найдены')
     for selector, vendor, name in cards:
-        print(f'{selector}\t{vendor}\t{name}')
+        print(f'{ud.INFO_LOG_KW} {selector}\t{vendor}\t{name}')
 
 
-help_msg = f"\nИспользование:\n<входной файл> [<выходной файл>] [{' | '.join(ud.TIME_LIM_ARG)} <секунды>] [{' | '.join(ud.PROC_NUM_ARG)} <число>] [{' | '.join(ud.CPU_SOLVE_ARG)}] [{' | '.join(ud.FORCE_SOLVE_ARG)}] [{' | '.join(ud.ALL_METHODS_ARG)}]\n" +\
-    f"\t{' | '.join(ud.TIME_LIM_ARG)} - предел времени решения (по умолчанию {ud.TIME_LIMIT:g} с, 0 - без предела): " +\
-    "ответ - лучший из способов решения к сроку\n" +\
-    f"\t{' | '.join(ud.PROC_NUM_ARG)} - принудительное задание числа параллельных процессов при проверке всех способов\n" +\
-    f"\t{' | '.join(ud.CPU_SOLVE_ARG)} - решать только на процессоре (по умолчанию несколько способов - на видеокарте, если она есть)\n" +\
-    f"\t{ud.OPENCL_ARG} ПЛАТФОРМА:УСТРОЙСТВО - использовать выбранную видеокарту OpenCL; список: {ud.LIST_OPENCL_ARG}\n" +\
+help_msg = f"\nИспользование: <входной файл> [<выходной файл>] [<параметры>] [<флаги>]\n" +\
+    'Параметры:\n' +\
+    f"\t{' | '.join(ud.TIME_LIM_ARG)} <число секунд> - предел времени решения (по умолчанию {ud.TIME_LIMIT:g} с, 0 - без предела): ответ - лучший из способов решения к сроку\n" +\
+    f"\t{' | '.join(ud.PROC_NUM_ARG)} <число> - принудительное задание числа параллельных процессов при проверке всех способов\n" +\
+    f"\t{' | '.join(ud.OPENCL_ARG)} <устройство> - использовать выбранную видеокарту OpenCL\n" +\
+    'Флаги:\n' +\
+    f"\t{' | '.join(ud.LIST_OPENCL_ARG)} - вывести список устройств OpenCL и выйти\n" +\
+    f"\t{' | '.join(ud.CPU_SOLVE_ARG)} - решать только на процессоре (по умолчанию несколько способов - на видеокарте CUDA, если она есть)\n" +\
     f"\t{' | '.join(ud.FORCE_SOLVE_ARG)} - собрать все фишки, выбрать наибольшую F среди найденных полных решений\n" +\
     f'\t{' | '.join(ud.ALL_METHODS_ARG)} - НЕ РЕКОМЕНДУЕТСЯ использовать; принудительно решать большинством способов, долго'
 
@@ -318,7 +320,7 @@ if __name__ == '__main__':
     try:
         time_start = time.monotonic()
         args = sys.argv[1:]
-        if args == [ud.LIST_OPENCL_ARG]:
+        if pop_flag(args, *ud.LIST_OPENCL_ARG):  # перечисляем устройства и выходим
             list_opencl()
             sys.exit(0)
         time_limit = pop_time_limit(args)   # предел времени решения, с
@@ -326,7 +328,7 @@ if __name__ == '__main__':
         cpu_only = pop_flag(args, *ud.CPU_SOLVE_ARG)  # лучевой поиск только на процессоре, без видеокарты
         sv.opencl_device = pop_opencl(args)
         if cpu_only and sv.opencl_device is not None:
-            raise ValueError(f'{ud.CPU_SOLVE_ARG[0]} и {ud.OPENCL_ARG} несовместимы')
+            raise ValueError(f'\'{ud.CPU_SOLVE_ARG[-1]}\' и \'{ud.OPENCL_ARG[-1]}\' несовместимы')
         force = pop_flag(args, *ud.FORCE_SOLVE_ARG)   # обязательно собрать поле полностью
         sv.all_methods = pop_flag(args, *ud.ALL_METHODS_ARG)
         for i in args:
