@@ -1,0 +1,393 @@
+test_context_reset_after_error (test_beam_prefix.TestBeamPrefix.test_context_reset_after_error)
+Ошибка работника восстанавливает контекст и не переносит историю в следующую задачу. ... ok
+test_expensive_goal_before_pruning (test_beam_prefix.TestBeamPrefix.test_expensive_goal_before_pruning)
+Дорогой последний ход восстанавливается из корня и из удержанного родителя даже при отрицательной F. ... ok
+test_goal_available_at_deadline (test_beam_prefix.TestBeamPrefix.test_goal_available_at_deadline)
+Если достройка уже не успеет начаться, совпадающий с ней проверенный полный путь всё равно участвует. ... ok
+test_incremental_values (test_beam_prefix.TestBeamPrefix.test_incremental_values)
+Оценки родителей совпадают с независимым повторением ходов при нулевых и разных ценах. ... ok
+test_original_board_only (test_beam_prefix.TestBeamPrefix.test_original_board_only)
+Проба ширины и поиск с изменённой доски сохраняют возможность захватить исходный луч. ... ok
+test_same_paths_after_history_release (test_beam_prefix.TestBeamPrefix.test_same_paths_after_history_release)
+NumPy и Numba дают одинаковые основной и дополнительный пути при освобождении родителей. ... ok
+test_best_nonzero_variant_preserves_all_scores_and_arguments (test_best_candidates.BestCandidates.test_best_nonzero_variant_preserves_all_scores_and_arguments)
+Выбор не ограничен первым вариантом, а кортеж параметров существующего метода сохраняется. ... ok
+test_empty_order_can_be_best_in_ordinary_mode (test_best_candidates.BestCandidates.test_empty_order_can_be_best_in_ordinary_mode)
+При дорогих ходах допустимый пустой путь выигрывает у полной сборки с отрицательной F. ... ok
+test_equal_scores_keep_first_available_variant (test_best_candidates.BestCandidates.test_equal_scores_keep_first_available_variant)
+Равная F сохраняет исходный приоритет, включая пропуски перед первым пригодным вариантом. ... ok
+test_force_rejects_only_partial_candidates (test_best_candidates.BestCandidates.test_force_rejects_only_partial_candidates)
+Если с -f нет полного пути, возвращается отсутствие победителя, а не частичный ответ. ... ok
+test_force_selects_cheapest_complete_path_even_when_score_is_negative (test_best_candidates.BestCandidates.test_force_selects_cheapest_complete_path_even_when_score_is_negative)
+Отрицательная F не исключает полный ответ; из полных выбирается наименьшая стоимость. ... ok
+test_force_splices_one_or_two_moves_before_returning_the_winner (test_best_candidates.BestCandidates.test_force_splices_one_or_two_moves_before_returning_the_winner)
+Два полных пути соединяются даже при отрицательной F и при обязательной двухходовой вставке. ... ok
+test_losing_paths_are_released_before_returned_packet_is_sent (test_best_candidates.BestCandidates.test_losing_paths_are_released_before_returned_packet_is_sent)
+Пакет удерживает только победителя: проигравшие пути освобождаются ещё в рабочем процессе. ... ok
+test_missing_candidates_return_no_path_and_no_scores (test_best_candidates.BestCandidates.test_missing_candidates_return_no_path_and_no_scores)
+Не начатые или отсутствующие варианты не превращаются в искусственный пустой ответ. ... ok
+test_shortcut_in_losing_route_can_win_before_final_polish (test_best_candidates.BestCandidates.test_shortcut_in_losing_route_can_win_before_final_polish)
+Сокращение внутри проигравшего пути даёт полную сборку даже при отрицательной F. ... ok
+test_spawn_serializes_real_finish_and_reduced_multiple_variants (test_best_candidates.BestCandidates.test_spawn_serializes_real_finish_and_reduced_multiple_variants)
+Через настоящий spawn передаются пакет реального finish и один путь из нескольких вариантов. ... ok
+test_splice_rechecks_the_full_board_at_the_join (test_best_candidates.BestCandidates.test_splice_rechecks_the_full_board_at_the_join)
+Ложное совпадение хешей не вытесняет штатный полный ответ. ... ok
+test_splice_skips_duplicates_long_paths_and_reserved_time (test_best_candidates.BestCandidates.test_splice_skips_duplicates_long_paths_and_reserved_time)
+Склейка начинается только в полном режиме при разных коротких путях и запасе времени. ... ok
+test_cpu_and_gpu_repeats_overlap_unfinished_primary (test_candidate_streaming.CandidateStreaming.test_cpu_and_gpu_repeats_overlap_unfinished_primary)
+CPU начинает повтор при занятом GPU; GPU начинает свой повтор, пока ещё идёт исходный CPU-поиск. ... ok
+test_cpu_repeat_accepted_before_timeout_of_primary (test_candidate_streaming.CandidateStreaming.test_cpu_repeat_accepted_before_timeout_of_primary)
+Успешный CPU-повтор уже доставлен при остановке длинной исходной задачи общим сроком. ... ok
+test_force_keeps_negative_complete_answer_and_scalar_scores (test_candidate_streaming.CandidateStreaming.test_force_keeps_negative_complete_answer_and_scalar_scores)
+Полный ответ с отрицательной F побеждает частичный; оценки остальных не удерживают их пути. ... ok
+test_free_gpu_runs_repeat_while_primary_cpu_is_queued (test_candidate_streaming.CandidateStreaming.test_free_gpu_runs_repeat_while_primary_cpu_is_queued)
+Свободная карта начинает повтор, даже если исходной очереди ещё предстоит выдать задачи CPU. ... ok
+test_gpu_followup_after_delivery (test_candidate_streaming.CandidateStreaming.test_gpu_followup_after_delivery)
+Второй GPU-вариант получает процесс после передачи первого ответа, пока CPU ещё занят. ... ok
+test_gpu_followup_requires_cpu_work_and_time (test_candidate_streaming.CandidateStreaming.test_gpu_followup_requires_cpu_work_and_time)
+Повтор требует незавершённой работы CPU и запаса времени на старт новой задачи. ... ok
+test_gpu_followup_timeout_keeps_primary (test_candidate_streaming.CandidateStreaming.test_gpu_followup_timeout_keeps_primary)
+Если срок истёк во втором поиске, уже доставленный ответ первого остаётся у родителя. ... ok
+test_initial_answer_keeps_priority_on_equal_score (test_candidate_streaming.CandidateStreaming.test_initial_answer_keeps_priority_on_equal_score)
+Потоковая обработка не отдаёт приоритет поиску при равной F с начальным готовым ответом. ... ok
+test_methods_report_lists_all_scalar_scores (test_candidate_streaming.CandidateStreaming.test_methods_report_lists_all_scalar_scores)
+Отчёт всех способов сохраняет строки проигравших вариантов, хотя возвращается только один путь. ... ok
+test_missing_results_are_skipped_but_empty_order_is_valid (test_candidate_streaming.CandidateStreaming.test_missing_results_are_skipped_but_empty_order_is_valid)
+Отсутствующий результат не смешивается с допустимым ответом без единого хода. ... ok
+test_parallel_releases_future_and_result_before_waiting (test_candidate_streaming.CandidateStreaming.test_parallel_releases_future_and_result_before_waiting)
+После обработки завершённой задачи освобождаются и Future, и его большой результат. ... ok
+test_primary_cut_keeps_running_repeat (test_candidate_streaming.CandidateStreaming.test_primary_cut_keeps_running_repeat)
+Оборванный исходный метод отдаёт свой путь, а уже занятый CPU доставляет результат повтора. ... ok
+test_repeat_cpu_alone_does_not_enable_optional_primary_gpu (test_candidate_streaming.CandidateStreaming.test_repeat_cpu_alone_does_not_enable_optional_primary_gpu)
+Занятый повтором CPU не создаёт ложного повода для второго опционального GPU исходного плана. ... ok
+test_run_without_callback_keeps_original_result_order (test_candidate_streaming.CandidateStreaming.test_run_without_callback_keeps_original_result_order)
+Предварительные поиски сохраняют прежний общий контракт _run: все ответы в порядке плана. ... ok
+test_serial_releases_result_before_next_task (test_candidate_streaming.CandidateStreaming.test_serial_releases_result_before_next_task)
+Обработанные пути не остаются живыми до окончания последовательного набора задач. ... ok
+test_spawn_callback_runs_in_parent_and_preserves_force (test_candidate_streaming.CandidateStreaming.test_spawn_callback_runs_in_parent_and_preserves_force)
+Настоящий spawn передаёт режим -f работникам, а обработчик результатов остаётся у родителя. ... ok
+test_ties_follow_plan_and_variant_order_not_completion (test_candidate_streaming.CandidateStreaming.test_ties_follow_plan_and_variant_order_not_completion)
+При одинаковой F побеждает ранний метод и его ранний вариант, даже если они пришли позднее. ... ok
+test_timeout_keeps_already_delivered_results (test_candidate_streaming.CandidateStreaming.test_timeout_keeps_already_delivered_results)
+Истечение срока останавливает незавершённые задачи, сохраняя уже принятые результаты. ... ok
+test_time_limit (test_checker.TestCommandLine.test_time_limit)
+Предел времени решения (-t, --time, --time=) в любом месте убирается из аргументов (0 - без предела, ... ok
+test_cost_per_direction (test_checker.TestCosts.test_cost_per_direction)
+Стоимости в файле в порядке U D L R ... ok
+test_empty_order (test_checker.TestExamples.test_empty_order) ... ok
+test_input_file (test_checker.TestExamples.test_input_file)
+test-input.txt: 7 U и 11 L собирают поле 3 x 4, стоимость 1 (U) + 8 (L) ... ok
+test_placed_ignores_blank (test_checker.TestExamples.test_placed_ignores_blank)
+Свободная клетка не фишка: P считается только по фишкам ... ok
+test_slide_10 (test_checker.TestExamples.test_slide_10)
+Пример из условия: поле 2 x 3, F = 100 * 5 - 1 = 499 ... ok
+test_bom_and_windows_1251 (test_checker.TestFiles.test_bom_and_windows_1251)
+Файл с меткой BOM (Блокнот) и файл в Windows-1251 с русскими комментариями читаются ... ok
+test_example_file_same_line_block_end (test_checker.TestFiles.test_example_file_same_line_block_end)
+Файл из примера условия: COST и конец блока в одной строке ... ok
+test_bad_field (test_checker.TestInvalidOrder.test_bad_field) ... ok
+test_missing_direction (test_checker.TestInvalidOrder.test_missing_direction) ... ok
+test_move_off_board (test_checker.TestInvalidOrder.test_move_off_board)
+Фишка у края не может уехать за поле, даже если свободная клетка с другой стороны ... ok
+test_no_such_tile (test_checker.TestInvalidOrder.test_no_such_tile) ... ok
+test_not_adjacent (test_checker.TestInvalidOrder.test_not_adjacent) ... ok
+test_wrong_direction (test_checker.TestInvalidOrder.test_wrong_direction) ... ok
+test_against_bfs (test_checker.TestSolvability.test_against_bfs)
+Инвариант решаемости совпадает с полным перебором на маленьких полях ... ok
+test_random_walk_is_solvable (test_checker.TestSolvability.test_random_walk_is_solvable) ... ok
+test_undo_random_walk (test_checker.TestSolvability.test_undo_random_walk)
+Обратная последовательность к случайному блужданию собирает поле: F = 100 * (N*M-1) - стоимость ... ok
+test_balanced_prices_keep_axis_sums_and_exact_cost (test_endsearch.EndSearchTests.test_balanced_prices_keep_axis_sums_and_exact_cost)
+Поправка к стоимости полного пути определяется только начальной и конечной пустыми клетками. ... ok
+test_balanced_repeat_reuses_selected_worker_parameters (test_endsearch.EndSearchTests.test_balanced_repeat_reuses_selected_worker_parameters)
+Второй план различает самый широкий штатный луч, адаптивный CPU и широкий первый поиск GPU. ... ok
+test_fixed_cpu_first_is_repeated_when_no_adaptive_worker_exists (test_endsearch.EndSearchTests.test_fixed_cpu_first_is_repeated_when_no_adaptive_worker_exists)
+На большой доске остаётся штатный CPU с наиболее широким первым лучом рядом с GPU. ... ok
+test_forced_repeat_compares_finished_paths_at_original_prices (test_endsearch.EndSearchTests.test_forced_repeat_compares_finished_paths_at_original_prices)
+Неполный или более дорогой второй ответ сохраняет первый; дешёвый полный его заменяет. ... ok
+test_no_repeat_when_original_used_the_budget (test_endsearch.EndSearchTests.test_no_repeat_when_original_used_the_budget)
+Истёкший дедлайн сохраняет полный ответ и исключает обе дополнительные стадии. ... ok
+test_overlap_keeps_delivered_answer_when_original_times_out (test_endsearch.EndSearchTests.test_overlap_keeps_delivered_answer_when_original_times_out)
+При истечении срока достоверный полный путь повтора участвует в выборе по исходным ценам. ... ok
+test_primary_polish_error_stops_running_repeat_without_retry (test_endsearch.EndSearchTests.test_primary_polish_error_stops_running_repeat_without_retry)
+Ошибка доводки в родителе прерывает работающий повтор и доходит до вызывающего solve. ... ok
+test_reverse_polish_maps_prices_moves_and_endpoint (test_endsearch.EndSearchTests.test_reverse_polish_maps_prices_moves_and_endpoint)
+Обратный поиск стартует в настоящем конце; восстановленный путь пересчитывается в исходных ценах. ... ok
+test_tail_matches_exhaustive_neighbourhood_and_respects_time (test_endsearch.EndSearchTests.test_tail_matches_exhaustive_neighbourhood_and_respects_time)
+Независимый перебор по полным состояниям с теми же точками старта учитывает бесплатные ходы и чётность. ... ok
+test_aliases_and_saved_score (test_force.ForceCLI.test_aliases_and_saved_score) ... ok
+test_supplied_order_must_be_complete (test_force.ForceCLI.test_supplied_order_must_be_complete) ... ok
+test_unsolvable_input_does_not_write_output (test_force.ForceCLI.test_unsolvable_input_does_not_write_output) ... ok
+test_without_flag_keeps_partial_solution (test_force.ForceCLI.test_without_flag_keeps_partial_solution) ... ok
+test_all_candidate_families_complete_partial_paths (test_force.ForceSolve.test_all_candidate_families_complete_partial_paths)
+Проверяется общая граница методов: достройка настоящая, поиск заменён коротким префиксом. ... ok
+test_blank_route_bound (test_force.ForceSolve.test_blank_route_bound)
+Направление хода относится к фишке. Граница пути пустой клетки не выше точного оптимума. ... ok
+test_construction_and_nested_methods_after_soft_deadline (test_force.ForceSolve.test_construction_and_nested_methods_after_soft_deadline)
+Исходный мягкий лимит останавливает поиски, но оставляет достройку поля. ... ok
+test_corner_regions_and_tile_numbers (test_force.ForceSolve.test_corner_regions_and_tile_numbers)
+Узкую полосу с нарушенным порядком собирает вариант с обходом, номера ходов остаются глобальными. ... ok
+test_cost_and_selection_beyond_int64 (test_force.ForceSolve.test_cost_and_selection_beyond_int64)
+Цена петли не меняет знак при проверке ORDER, выборе работника и оценке расстояний. ... ok
+test_exact_search_excludes_partial_goals (test_force.ForceSolve.test_exact_search_excludes_partial_goals) ... ok
+test_exact_zero_direction (test_force.ForceSolve.test_exact_zero_direction)
+При фиксированном конце A* возвращает оптимум в исходных ценах и соблюдает строгую границу. ... ok
+test_expensive_solution_and_default_mode (test_force.ForceSolve.test_expensive_solution_and_default_mode)
+В обычном режиме выгоднее стоять; -f допускает отрицательную F. ... ok
+test_fractional_beam_penalties_fit_int64 (test_force.ForceSolve.test_fractional_beam_penalties_fit_int64)
+При дорогих ходах коэффициент 0,1 всё ещё допускает первый уровень узкого луча. ... ok
+test_full_bound_early_exit (test_force.ForceSolve.test_full_bound_early_exit)
+Ранний выход требует полного ответа по границе и обычного плана -f, включая большие цены. ... ok
+test_full_cost_across_separate_cuts (test_force.ForceSolve.test_full_cost_across_separate_cuts)
+Два оборота пустой клетки в разных местах дают более сильную границу при той же полной сборке. ... ok
+test_linear_and_solved_fields (test_force.ForceSolve.test_linear_and_solved_fields) ... ok
+test_positive_costs_at_exact_search_limit (test_force.ForceSolve.test_positive_costs_at_exact_search_limit)
+Дорогие ходы не переполняют таблицу A*, а короткий путь с большой границей находится точно. ... ok
+test_prefix_chooses_cheapest_complete_state (test_force.ForceSolve.test_prefix_chooses_cheapest_complete_state) ... ok
+test_selection_ignores_partial_candidate_with_higher_score (test_force.ForceSolve.test_selection_ignores_partial_candidate_with_higher_score) ... ok
+test_small_fields_match_independent_minimum (test_force.ForceSolve.test_small_fields_match_independent_minimum) ... ok
+test_spawn_inherits_force (test_force.ForceSolve.test_spawn_inherits_force) ... ok
+test_two_line_lookahead (test_force.ForceSolve.test_two_line_lookahead)
+Обе ориентации доживают до второй пробы. Ходы после отката дают полное исходное поле. ... ok
+test_unsolvable_rejected_before_search (test_force.ForceSolve.test_unsolvable_rejected_before_search) ... ok
+test_cli_reports_only_completed_hardware_batch (test_gpucheck.GPUCheckBackend.test_cli_reports_only_completed_hardware_batch)
+Только непустая пачка реальной CUDA даёт одно подтверждение для двух поисков того же поля. ... ok
+test_fallback_does_not_count_as_gpu_check (test_gpucheck.GPUCheckBackend.test_fallback_does_not_count_as_gpu_check) ... ok
+test_gpu_error_after_success_also_rejects_fallback (test_gpucheck.GPUCheckBackend.test_gpu_error_after_success_also_rejects_fallback) ... ok
+test_missing_cuda_fails_before_search (test_gpucheck.GPUCheckBackend.test_missing_cuda_fails_before_search) ... ok
+test_opencl_selector_is_valid_and_unique (test_gpucheck.GPUCheckBackend.test_opencl_selector_is_valid_and_unique)
+Индексы платформы и устройства задаются явно, независимо от порядка остальных аргументов. ... ok
+test_opencl_start_is_reported_with_selected_device (test_gpucheck.GPUCheckBackend.test_opencl_start_is_reported_with_selected_device)
+Событие первого уровня отображает имя именно запрошенной карты при двух доступных устройствах. ... ok
+test_pool_forwards_device_without_gpu_context (test_gpucheck.GPUCheckBackend.test_pool_forwards_device_without_gpu_context)
+В spawn передаётся простой идентификатор, контекст видеокарты остаётся локальным для работника. ... ok
+test_simulator_is_named_and_completed_batch_is_required (test_gpucheck.GPUCheckBackend.test_simulator_is_named_and_completed_batch_is_required) ... ok
+test_bad_header_move_and_incomplete_file (test_measure.MeasureValidation.test_bad_header_move_and_incomplete_file) ... ok
+test_foreign_field_and_costs_rejected (test_measure.MeasureValidation.test_foreign_field_and_costs_rejected) ... ok
+test_full_and_partial_with_actual_cost (test_measure.MeasureValidation.test_full_and_partial_with_actual_cost) ... ok
+test_gpu_request_without_search_is_excluded (test_measure.MeasureValidation.test_gpu_request_without_search_is_excluded) ... ok
+test_gpu_requires_hardware_and_rejects_simulator (test_measure.MeasureValidation.test_gpu_requires_hardware_and_rejects_simulator) ... ok
+test_real_cli_series_and_profile (test_measure.MeasureValidation.test_real_cli_series_and_profile) ... ok
+test_spawn_preserves_force_and_instruments_child (test_measure.MeasureValidation.test_spawn_preserves_force_and_instruments_child) ... ok
+test_finish_parameter_only_reads_path_length (test_methods.MethodsReport.test_finish_parameter_only_reads_path_length)
+Название задачи доводки не сериализует путь даже при включённой трассировке. ... ok
+test_original_and_balanced_plans_report_their_own_prices (test_methods.MethodsReport.test_original_and_balanced_plans_report_their_own_prices)
+Одинаковые названия задач различимы по параметрам, а F работника подписана ценами его плана. ... ok
+test_overlapping_plans_keep_scores_and_callbacks_separate (test_methods.MethodsReport.test_overlapping_plans_keep_scores_and_callbacks_separate)
+Два одноимённых способа завершаются вперемешку; отчёт возвращает пути и оценки в свои планы. ... ok
+test_polish_and_early_exit_show_actual_scores (test_methods.MethodsReport.test_polish_and_early_exit_show_actual_scores)
+Доводка сравнивает свои вход и выход; ранний ответ без планов сохраняет название и итоговую F. ... ok
+test_candidate_order_and_scan (test_opencl_order.OpenCLOrder.test_candidate_order_and_scan)
+Проверяет совпадающие ключи, крайние биты, разную ширину и смену стоимости. ... ok
+test_rows_cross_buffer_boundaries (test_opencl_rows.OpenCLRows.test_rows_cross_buffer_boundaries)
+Нечётное поле требует выравнивания строк, ширина 31 оставляет неполный последний буфер. ... ok
+test_aliases_keep_best_complete_answer_in_both_orders (test_solve_all.BatchForce.test_aliases_keep_best_complete_answer_in_both_orders) ... ok
+test_failed_first_run_does_not_accept_stale_force_answer (test_solve_all.BatchForce.test_failed_first_run_does_not_accept_stale_force_answer) ... ok
+test_failed_second_run_does_not_promote_stale_part (test_solve_all.BatchForce.test_failed_second_run_does_not_promote_stale_part) ... ok
+test_force_rejects_foreign_field_costs_and_invalid_order (test_solve_all.BatchForce.test_force_rejects_foreign_field_costs_and_invalid_order) ... ok
+test_force_uses_actual_cost_not_header (test_solve_all.BatchForce.test_force_uses_actual_cost_not_header) ... ok
+test_ordinary_mode_keeps_header_and_partial_answer (test_solve_all.BatchForce.test_ordinary_mode_keeps_header_and_partial_answer) ... ok
+test_real_main_receives_force (test_solve_all.BatchForce.test_real_main_receives_force) ... ok
+test_unsolvable_test_reports_error_without_accepting_old_output (test_solve_all.BatchForce.test_unsolvable_test_reports_error_without_accepting_old_output) ... ok
+test_warmup_removes_only_force_flags (test_solve_all.BatchForce.test_warmup_removes_only_force_flags) ... ok
+test_write_rand_field_to_file (test_solver.GenRandomField.test_write_rand_field_to_file)
+Создание 1 случайной задачи в новом файле ... ok
+test_write_rand_solvable_field (test_solver.GenRandomField.test_write_rand_solvable_field)
+Создание 1 случайной решаемой задачи в файле ... ok
+test_adapt_speed (test_solver.TestBeam.test_adapt_speed)
+Скорость для пересчёта ширины луча к сроку - медиана трёх последних замеров: один медленный замер ... ok
+test_beam_commit (test_solver.TestBeam.test_beam_commit)
+Общее начало путей beam, записанное ходами (_commit_parents, здесь - после каждой пачки ходов: по ... ok
+test_beam_levels (test_solver.TestBeam.test_beam_levels)
+Поиск с levels проходит столько ходов (на numpy и в машинном коде - одни и те же) и возвращает их число, ... ok
+test_beam_until (test_solver.TestBeam.test_beam_until)
+Поиск со сроком (until): срок прошёл - с самого начала наименьшая ширина (ходы те же, что у луча такой ... ok
+test_code_set (test_solver.TestBeam.test_code_set)
+Множество хешей расположений: находятся все добавленные в нынешнем и прошлом поколении, других нет; ... ok
+test_defect (test_solver.TestBeam.test_defect)
+Нерешаемое поле: поиск к расположению «фишка клетки x в правом нижнем углу, свободная клетка в x» ... ok
+test_far_even (test_solver.TestBeam.test_far_even)
+Поле 10 x 10: обычный поиск застревает, поставив 62 фишки (при ценах 2 1 1 1 - всего 8: свободная клетка ... ok
+test_fast_beam (test_solver.TestBeam.test_fast_beam)
+Лучевой поиск в машинном коде (fastbeam) делает те же ходы, что на numpy: разные цены, far, pull, even, ... ok
+test_gpu_beam (test_solver.TestBeam.test_gpu_beam)
+Лучевой поиск на видеокарте (gpubeam) делает те же ходы, что в машинном коде: разные цены, far, pull, ... ok
+test_gpu_beam_adapt (test_solver.TestBeam.test_gpu_beam_adapt)
+Луч с шириной к сроку (beam(..., until)) на видеокарте делает те же ходы, что в машинном коде, когда ширина ... ok
+test_line_memo (test_solver.TestBeam.test_line_memo)
+Запомненные ответы по хешам линий: находятся все запомненные (и после роста таблицы), хеш 0 (линия ... ok
+test_out_of_line (test_solver.TestBeam.test_out_of_line)
+Сколько своих фишек выйдут из линии (все, кроме самой длинной возрастающей цепочки) - как простым ... ok
+test_reach_beam (test_solver.TestBeam.test_reach_beam)
+Лучевой поиск по близким фишкам (_reach_beam) на поле, где полная сборка не окупается: ходы корректны, ... ok
+test_small_boards (test_solver.TestBeam.test_small_boards)
+Малые поля, нерешаемые тоже, с разными ценами (и нулевыми): поиск кончается, ходы корректны, ... ok
+test_solves_6x6 (test_solver.TestBeam.test_solves_6x6)
+Лучевой поиск сам собирает случайное поле 6 x 6, и ходов у него на треть меньше, чем у сборки ... ok
+test_anytime (test_solver.TestBigVariants.test_anytime)
+С пределом времени долгие поиски кончаются к сроку: вариант поисков по очереди с разнообразием лучей ... ok
+test_auto_first (test_solver.TestBigVariants.test_auto_first)
+Первый поиск варианта ROUNDS_AUTO (_auto_first): без предела времени - None (вариант не идёт, пробного ... ok
+test_auto_first_more (test_solver.TestBigVariants.test_auto_first_more)
+Второй раз варианта ROUNDS_AUTO (_auto_first(..., more=True)): пробные поиски - лучом ... ok
+test_auto_first_scale (test_solver.TestBigVariants.test_auto_first_scale)
+На поле меньше ROUNDS_FIRST_MIN_CELLS клеток луч остальных поисков варианта ROUNDS_AUTO - как у варианта ... ok
+test_auto_mid_costs (test_solver.TestBigVariants.test_auto_mid_costs)
+С пределом времени вариант ROUNDS_AUTO идёт и на поле 40 x 40 с ценами 2, где разнообразие лучей ... ok
+test_auto_small (test_solver.TestBigVariants.test_auto_small)
+С пределом времени вариант ROUNDS_AUTO идёт и на поле 12 x 12 (разнообразия лучей там нет), если по сумме ... ok
+test_auto_variant (test_solver.TestBigVariants.test_auto_variant)
+Вариант ROUNDS_AUTO идёт с шириной, сроком и наибольшей шириной первого поиска и лучом остальных поисков ... ok
+test_deadline (test_solver.TestBigVariants.test_deadline)
+Предел времени: по очереди задачи после срока не начинаются (первой идёт последняя задача списка, ... ok
+test_edge_rounds_pay (test_solver.TestBigVariants.test_edge_rounds_pay)
+Поиски по очереди там, где полная сборка не окупилась: сборка всего поля для оценки делается, только если ... ok
+test_first_runs (test_solver.TestBigVariants.test_first_runs)
+Ширина первого поиска - по размеру области (ROUNDS_FIRST_RUNS): на 58 x 58 луч первого поиска в 5 и 6 раз ... ok
+test_force_gpu_mid_plan (test_solver.TestBigVariants.test_force_gpu_mid_plan)
+На перемешанном среднем поле долгий параллельный -f допускает два последовательных широких поиска GPU. ... ok
+test_force_near_rounds_plan (test_solver.TestBigVariants.test_force_near_rounds_plan)
+Только у очень близкого поля в измеренном диапазоне долгий -f пропускает обычные лучи. ... ok
+test_force_plain_rounds_with_unequal_prices (test_solver.TestBigVariants.test_force_plain_rounds_with_unequal_prices)
+Долгий параллельный -f удаляет только обычные rounds в проверенном диапазоне размеров и цен. ... ok
+test_gpu_plan (test_solver.TestBigVariants.test_gpu_plan)
+С видеокартой (gpu_ready) в плане есть ещё вариант с самым широким из первых поисков - на видеокарте ... ok
+test_gpu_reach (test_solver.TestBigVariants.test_gpu_reach)
+Поиск по близким фишкам на видеокарте: название, а ошибка видеокарты - без его решений ... ok
+test_method_name (test_solver.TestBigVariants.test_method_name)
+Названия способов для вывода (answer_method): у поисков по очереди - ширина луча, разнообразие или ... ok
+test_parallel (test_solver.TestBigVariants.test_parallel)
+Способы решения в отдельных процессах дают те же ходы, что по очереди: варианты большого поля (8 x 8: ... ok
+test_physical_cores (test_solver.TestBigVariants.test_physical_cores)
+Физических ядер не больше логических процессоров; в Linux логические процессоры одного ядра (общий список ... ok
+test_plan (test_solver.TestBigVariants.test_plan)
+Какие способы решаются: на поле 2 x 9 (точный поиск его не решает), если полная сборка окупается, - все ... ok
+test_rounds_until (test_solver.TestBigVariants.test_rounds_until)
+Поиски по очереди со сроком первого поиска (until): первый поиск - со сроком, начальной шириной first ... ok
+test_spread_rounds_pay (test_solver.TestBigVariants.test_spread_rounds_pay)
+Поиски по очереди с разнообразием лучей там, где полная сборка не окупилась, идут, если 100 * P - ... ok
+test_wide_first_runs (test_solver.TestBigVariants.test_wide_first_runs)
+Первый поиск шире (ROUNDS_WIDE_FIRST_RUNS): first - наибольший, при котором first * клеток не больше ... ok
+test_worker_count (test_solver.TestBigVariants.test_worker_count)
+Процессов хотя бы один и не больше, чем ядер (физических, если их число известно, и MAX_WORKERS); если ... ok
+test_cost_20x20 (test_solver.TestConstruct.test_cost_20x20)
+Полная сборка случайного поля 20 x 20 при единичных ценах с переоптимизацией дешевле 1.8 * 20^3 ходов ... ok
+test_give_up (test_solver.TestConstruct.test_give_up)
+Сборка бросается на большом случайном поле, где она не окупится, и доводится до конца там, где окупается ... ok
+test_narrow_boards (test_solver.TestConstruct.test_narrow_boards)
+Поля шириной или высотой 2: последние две фишки линии часто требуют перебора в окне ... ok
+test_random_boards (test_solver.TestConstruct.test_random_boards)
+Сборка без обрезки: решаемое поле собирается целиком, нерешаемое - кроме одной фишки. ... ok
+test_variants (test_solver.TestConstruct.test_variants)
+Все варианты сборки (веса добавки, сначала столбец у квадратной области) собирают поле так же полно ... ok
+test_bound (test_solver.TestExactSearch.test_bound)
+Поле 3 x 5, перемешанное ходами: поиск находит решение не длиннее перемешивания (цены 1), ... ok
+test_fewer_tiles_bound (test_solver.TestExactSearch.test_fewer_tiles_bound)
+Нижняя оценка решений с меньшим P: на собранном поле таких решений нет, у поля с одной фишкой ... ok
+test_optimum_4x4 (test_solver.TestExactSearch.test_optimum_4x4)
+Поля 4 x 4 с оптимумом, найденным отдельным точным решателем (IDA* на C с базами шаблонов): нерешаемое ... ok
+test_small_shapes (test_solver.TestExactSearch.test_small_shapes)
+Поля 3 x 4, 2 x 6, 5 x 3, 2 x 7 (и нерешаемые): решение не хуже быстрого и ставит все фишки, ... ok
+test_middle (test_solver.TestMiddle.test_middle)
+Края поля 7 x 7 - сборкой по линиям, середина 4 x 4 - отдельным полем (точным поиском): ходы ... ok
+test_box_path_conflicts (test_solver.TestPolish.test_box_path_conflicts)
+Поиск в окне с конфликтами в линиях находит пути той же стоимости, что и без них (оценка ... ok
+test_deep_polish (test_solver.TestPolish.test_deep_polish)
+Глубокая переоптимизация тоже не меняет конечное поле и не повышает стоимость, а на 4 x 4 заметно ... ok
+test_fast_polish (test_solver.TestPolish.test_fast_polish)
+Переоптимизация в машинном коде (fastpolish) даёт те же ходы, что на Python: цены с нулями и разные по ... ok
+test_final_polish (test_solver.TestPolish.test_final_polish)
+Доводка ответа (_final_polish) удешевляет сборку 9 x 9 сверх deep_polish, не меняя конечного поля; ... ok
+test_same_final_field (test_solver.TestPolish.test_same_final_field)
+Переоптимизация не меняет конечное поле и не повышает стоимость (цены с нулями и разные по направлениям) ... ok
+test_score (test_solver.TestPolish.test_score)
+Быстрый подсчёт F (_score) совпадает с проверкой ORDER: решения сборкой, их начала и пустой ORDER ... ok
+test_console_file (test_solver.TestProgress.test_console_file)
+Вывод не в терминал: строка на этап, последнее сообщение о ходе этапа - перед следующим этапом ... FAIL
+test_console_terminal (test_solver.TestProgress.test_console_terminal)
+В терминале строка этапа обновляется на месте (возврат каретки), остаток более длинной прежней ... FAIL
+test_full_solve_bounds (test_solver.TestProgress.test_full_solve_bounds)
+Нижняя оценка полной сборки: 2 едет вправо (цена 4), 1 - влево (3); выигрыш - за 2 фишки не на местах ... ok
+test_shared_tables (test_solver.TestProgress.test_shared_tables)
+Таблицы Board общие у полей с теми же размерами и ценами, состояние поля - своё ... ok
+test_solver_reports (test_solver.TestProgress.test_solver_reports)
+Решатель сообщает об этапах и ходе сборки. На поле больше 100 x 100, где полная сборка заведомо ... ok
+test_first (test_solver.TestRounds.test_first)
+Луч первого поиска в first раз шире обычного (и число расположений, и наибольшая ширина), у остальных - ... ok
+test_rounds (test_solver.TestRounds.test_rounds)
+Лучевые поиски по оставшейся области по очереди со сборкой линий (на 7 x 7 - с области 4 x 4): ходы ... ok
+test_sweep_target (test_solver.TestRounds.test_sweep_target)
+Куда возвращается свободная клетка: первая клетка с фишкой не на месте или ближайшая к центру таких клеток ... ok
+test_sweeps (test_solver.TestRounds.test_sweeps)
+Поиски по очереди с возвратом свободной клетки в угол области или к центру беспорядка (на 12 x 12 - ... ok
+test_windows (test_solver.TestRounds.test_windows)
+Поиски по очереди с окнами на поздней стадии (ROUNDS_WINDOWS): первое решение - то же, что без окон, ... ok
+test_already_solved (test_solver.TestSolve.test_already_solved) ... ok
+test_answer_method (test_solver.TestSolve.test_answer_method)
+Какой способ дал ответ (answer_method, его выводит main.py): у поля в одну линию - свободная клетка ... ok
+test_cheap_tiles (test_solver.TestSolve.test_cheap_tiles)
+Жадная установка: ходы корректны, закреплённые клетки заняты своими фишками, ... ok
+test_greedy_orders (test_solver.TestSolve.test_greedy_orders)
+Жадная установка в другом порядке (_greedy_order): ходы корректны, ответ тот же при том же семени, ... ok
+test_hardest_3x3 (test_solver.TestSolve.test_hardest_3x3)
+Поля до 9 клеток решаются перебором: самые трудные расположения 3 x 3 - за оптимальный 31 ход ... ok
+test_line_boards (test_solver.TestSolve.test_line_boards)
+Поле-линейка: решатель выбирает лучшее место для свободной клетки (сверка с перебором) ... ok
+test_not_worse_than_full_or_nothing (test_solver.TestSolve.test_not_worse_than_full_or_nothing)
+Обрезка до лучшего префикса не хуже ни полной сборки, ни пустого ORDER ... ok
+test_polish_both_searches (test_solver.TestSolve.test_polish_both_searches)
+Короткие решения доводятся поиском с конфликтами в линиях и без них, берётся лучшее: на этом поле ... ok
+test_slide_10 (test_solver.TestSolve.test_slide_10) ... ok
+test_unsolvable_optimum (test_solver.TestSolve.test_unsolvable_optimum)
+Нерешаемое поле 4 x 4 (поле Миши): точный оптимум 1357 (проверен отдельным решателем на C) - раньше ... ok
+test_random_board_skipped (test_solver.TestUnwind.test_random_board_skipped)
+Случайные поля распутывание не пробует (у 10 x 10 фишки смещены в среднем на 6,6 клетки, у 4 x 4 - ... ok
+test_scrambled (test_solver.TestUnwind.test_scrambled)
+Перемешанные поля 6 x 6: решение с распутыванием дешевле обычного ... ok
+test_scrambled_large (test_solver.TestUnwind.test_scrambled_large)
+Распутывание полей 10 x 10 и 8 x 12 (случайные цены), перемешанных 300 ходами ... ok
+test_zero_cost_stops (test_solver.TestUnwind.test_zero_cost_stops)
+При нулевой цене хода вверх расположение повторяется (после начала пути оценка может вырасти), ... ok
+
+======================================================================
+FAIL: test_console_file (test_solver.TestProgress.test_console_file)
+Вывод не в терминал: строка на этап, последнее сообщение о ходе этапа - перед следующим этапом
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\mike0\Documents\ChatGPT\пятнашки\.codex-opencl\tests\test_solver.py", line 1655, in test_console_file
+    self.assertEqual(lines, ['Этап 1', 'Этап 1: сделано 2', 'Этап 2', 'Решение готово'])
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: [' Этап 1', ' Этап 1: сделано 2', ' Этап 2', ' Решение готово'] != ['Этап 1', 'Этап 1: сделано 2', 'Этап 2', 'Решение готово']
+
+First differing element 0:
+' Этап 1'
+'Этап 1'
+
+- [' Этап 1', ' Этап 1: сделано 2', ' Этап 2', ' Решение готово']
+?   -          -                     -          -
+
++ ['Этап 1', 'Этап 1: сделано 2', 'Этап 2', 'Решение готово']
+
+======================================================================
+FAIL: test_console_terminal (test_solver.TestProgress.test_console_terminal)
+В терминале строка этапа обновляется на месте (возврат каретки), остаток более длинной прежней
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\mike0\Documents\ChatGPT\пятнашки\.codex-opencl\tests\test_solver.py", line 1677, in test_console_terminal
+    self.assertEqual(screen, ['Этап 1: сделано 2', 'Этап 2', 'Решение готово', ''])
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: [' Этап 1: сделано 2', ' Этап 2', ' Решение готово', ''] != ['Этап 1: сделано 2', 'Этап 2', 'Решение готово', '']
+
+First differing element 0:
+' Этап 1: сделано 2'
+'Этап 1: сделано 2'
+
+- [' Этап 1: сделано 2', ' Этап 2', ' Решение готово', '']
+?   -                     -          -
+
++ ['Этап 1: сделано 2', 'Этап 2', 'Решение готово', '']
+
+----------------------------------------------------------------------
+Ran 195 tests in 1124.624s
+
+FAILED (failures=2)

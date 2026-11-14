@@ -72,6 +72,8 @@ python main.py input.txt result.txt -f -mp 8 -t 3600 --opencl 0:0
 python tools/gpucheck.py --compare --opencl 0:0 --opencl 1:0
 ```
 
+[Проверка OpenCL на 20 полях с часовым пределом](benchmarks/opencl60/README.md) содержит сравнение F, времени, памяти и фактической работы обеих видеокарт.
+
 ### Дополнительные инструменты измерения
 
 Для измерителя производительности и связанных с ним проверок:
