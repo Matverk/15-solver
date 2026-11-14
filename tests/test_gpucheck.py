@@ -7,7 +7,7 @@ from unittest import mock
 
 import numpy as np
 
-from main import report_gpu_usage
+from main import pop_opencl, report_gpu_usage
 from tools import gpucheck
 
 
@@ -45,6 +45,40 @@ class GPUCheckBackend(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'CUDA недоступна'):
                 gpucheck.run(self.field, self.costs, True)
             beam.assert_not_called()
+
+    def test_opencl_selector_is_valid_and_unique(self):
+        """Индексы платформы и устройства задаются явно, независимо от порядка остальных аргументов."""
+        for option in (['--opencl=1:2'], ['--opencl', '1:2']):
+            args = ['input.txt', *option, '-f']
+            self.assertEqual(pop_opencl(args), '1:2')
+            self.assertEqual(args, ['input.txt', '-f'])
+        for args in (['--opencl'], ['--opencl', '0'], ['--opencl=-1:0'], ['--opencl=0:0', '--opencl', '1:0']):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                pop_opencl(args)
+
+    def test_opencl_start_is_reported_with_selected_device(self):
+        """Событие первого уровня отображает имя именно запрошенной карты при двух доступных устройствах."""
+        sv = gpucheck.sv
+        selected = mock.Mock(SIM=False, device_name=lambda: 'Тестовая Radeon')
+        output = io.StringIO()
+        with mock.patch.object(sv, 'opencl_device', '1:0'), mock.patch.object(sv, '_opencl_backend', return_value=selected), \
+                redirect_stdout(output), report_gpu_usage(True):
+            sv.gpu_started.set()
+        self.assertIn('Видеокарта используется для решения этого поля (OpenCL 1:0, Тестовая Radeon)', output.getvalue())
+
+    def test_pool_forwards_device_without_gpu_context(self):
+        """В spawn передаётся простой идентификатор, контекст видеокарты остаётся локальным для работника."""
+        sv = gpucheck.sv
+        with mock.patch.object(sv, 'opencl_device', '1:0'), mock.patch.object(sv, 'ProcessPoolExecutor') as pool:
+            sv._pool(2)
+            self.assertEqual(pool.call_args.kwargs['initargs'][-1], '1:0')
+        with mock.patch.multiple(sv, opencl_device=None, workers=None, GPU_BEAM=False, progress=None,
+                                 _force=False, gpu_started=None, deadline=None), mock.patch.object(sv, '_opencl_backend') as build:
+            sv._quiet(True, True, None, '1:0')
+            self.assertEqual(sv.opencl_device, '1:0')
+            build.assert_not_called()
+            sv.gpu_backend()
+            build.assert_called_once_with('1:0')
 
     def test_fallback_does_not_count_as_gpu_check(self):
         backend = SimpleNamespace(available=lambda: True, SIM=False, Beam=SimpleNamespace(run=lambda *_: (1,)))

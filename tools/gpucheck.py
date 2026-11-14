@@ -1,12 +1,16 @@
 """Проверка gpubeam без видеокарты: те же ходы лучевого поиска, что у fastbeam.
 Запуск: NUMBA_ENABLE_CUDASIM=1 python tools/gpucheck.py (ядра идут в симуляторе numba, медленно)
 или на машине с видеокартой: python tools/gpucheck.py [семя] [номера случаев через запятую]"""
+import argparse
+from contextlib import ExitStack
 import os
 import sys
 import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import warnings
+from unittest import mock
 import numpy as np
+import beamprefix
 import checker as ch
 import solver as sv
 
@@ -28,10 +32,15 @@ def random_field(rows, cols, rng, shuffle_moves=None):
 
 
 def require_backend():
-    """Проверка CUDA не должна молча сравнивать CPU с ним же после подмены."""
-    if sv.gpubeam is None or not sv.gpubeam.available():
+    """Возвращает название выбранной реализации и отклоняет подмену проверки GPU поиском на CPU."""
+    backend = sv.gpu_backend()
+    if sv.opencl_device is not None:
+        if not backend.available():
+            raise RuntimeError(f'Устройство OpenCL {sv.opencl_device} недоступно')
+        return f'OpenCL {sv.opencl_device}, {backend.device_name()}'
+    if backend is None or not backend.available():
         raise RuntimeError('CUDA недоступна: сравнение CPU/GPU не выполнено')
-    return 'симулятор CUDA' if sv.gpubeam.SIM else 'настоящая CUDA'
+    return 'симулятор CUDA' if backend.SIM else 'настоящая CUDA'
 
 
 def run(field, costs, gpu, **kw):
@@ -39,7 +48,8 @@ def run(field, costs, gpu, **kw):
     original = None
     if gpu:
         require_backend()
-        original = sv.gpubeam.Beam.run
+        backend = sv.gpu_backend()
+        original = backend.Beam.run
 
         def checked(self, batch):
             try:
@@ -50,7 +60,7 @@ def run(field, costs, gpu, **kw):
                 errors.append(exc)
                 raise
 
-        sv.gpubeam.Beam.run = checked
+        backend.Beam.run = checked
     sv.GPU_BEAM, sv.GPU_BEAM_MIN_WIDTH = gpu, 0
     try:
         board = sv.Board(field, costs)
@@ -58,9 +68,9 @@ def run(field, costs, gpu, **kw):
         sv.beam(board, gpu=gpu, **kw)
     finally:
         if original is not None:
-            sv.gpubeam.Beam.run = original
+            backend.Beam.run = original
     if gpu and (not sum(completed) or errors):
-        raise RuntimeError('GPU-поиск не выполнен или завершился ошибкой; ответ CPU не подтверждает CUDA')
+        raise RuntimeError('GPU-поиск не выполнен или завершился ошибкой; ответ CPU не подтверждает работу GPU')
     return [tuple(m) for m in board.moves], time.perf_counter() - t
 
 
@@ -74,7 +84,119 @@ CASES = [   # (строк, столбцов, цены, перемешивани�
     (3, 9, (3, 1, 2, 2), None, dict(max_width=30, far=0.3)),
 ]
 
+
+class TracePrefix(beamprefix.BeamPrefix):
+    """Сохраняет перед распаковкой точные ссылки, направления и метки каждого кандидата уровня."""
+
+    def __init__(self, field, costs, force):
+        """Готовит трассу корневого луча поля field с исходными ценами costs и режимом полноты force."""
+        super().__init__(field, costs, force, beamprefix.BY_BOUND if force else beamprefix.BY_SCORE)
+        self.history = []
+
+    def retain(self, encoded, kind, depth):
+        """Сохраняет копию encoded уровня depth и возвращает штатные ссылки типа kind."""
+        self.history.append(encoded.copy())
+        return super().retain(encoded, kind, depth)
+
+
+def trace_backend(label, selector, field, costs, options, force, levels, adapt=False):
+    """Возвращает ссылки, пути и время для реализации label на одном поле при фиксированном объёме работы."""
+    trace = TracePrefix(field, costs, force)
+    use_gpu = label in ('CUDA', 'OpenCL')
+    if label == 'Numba' and sv.fastbeam is None:
+        raise RuntimeError('Для сравнения требуется Numba')
+    with ExitStack() as stack:
+        stack.enter_context(mock.patch.multiple(sv, opencl_device=selector, FAST_BEAM=label != 'NumPy',
+                            GPU_BEAM=False, GPU_BEAM_MIN_WIDTH=0, GPU_BEAM_BATCH=1, FAST_BEAM_BATCH=1,
+                            BEAM_SEEN_GENERATION=7, deadline=None))
+        # Параметр levels запрещает штатный GPU. Останавливаем общий цикл после заданного числа
+        # пройденных уровней; пачка из одного уровня даёт всем устройствам одинаковый объём работы.
+        stack.enter_context(mock.patch.object(sv, '_late', side_effect=lambda *args: len(trace.history) >= levels))
+        if use_gpu:
+            require_backend()
+        if use_gpu and sv.gpu_backend().SIM:
+            raise RuntimeError('Для сравнения требуется настоящая видеокарта')
+        if adapt:
+            def change_width(self, depth, states):
+                """Задаёт следующий предел по глубине depth; число состояний states на расписание не влияет."""
+                self.limit = min(self.width, (24, 9, 17, 3, 32, 12)[depth // 5 % 6])
+                return self.limit
+            stack.enter_context(mock.patch.object(sv._WidthAdapt, 'step', change_width))
+            options = dict(options, until=(time.monotonic() + 10**6, 20, 2))
+        token = beamprefix.current.set(trace)
+        stack.callback(beamprefix.current.reset, token)
+        moves, elapsed = run(field, costs, use_gpu, **options)
+    if not trace.history:
+        raise RuntimeError(f'{label}: не выполнено ни одного уровня')
+    ch.check_order(field, costs, moves)
+    return trace.history, (moves, trace.path, trace.goal_path), elapsed
+
+
+def compare_trace(reference, result, name):
+    """Сверяет историю и пути result с reference, указывает первый отличающийся уровень и кандидата."""
+    expected, actual = reference[0], result[0]
+    for depth, (a, b) in enumerate(zip(expected, actual), 1):
+        if len(a) != len(b):
+            raise ValueError(f'{name}, уровень {depth}: выбрано {len(b)} вместо {len(a)}')
+        if not np.array_equal(a, b):
+            i = int(np.flatnonzero(a != b)[0])
+            raise ValueError(f'{name}, уровень {depth}, кандидат {i}: ссылка {int(b[i]):#x} вместо {int(a[i]):#x}')
+    if len(expected) != len(actual) or reference[1] != result[1]:
+        raise ValueError(f'{name}: различаются число уровней или восстановленные пути')
+
+
+def compare_devices(args):
+    """Сравнивает CPU, настоящую CUDA и выбранные в args устройства OpenCL на одинаковых полях."""
+    if not args.opencl:
+        raise ValueError('Для сравнения укажите хотя бы одно устройство через --opencl ПЛАТФОРМА:УСТРОЙСТВО')
+    backends = [('NumPy', None), ('Numba', None), ('CUDA', None)]
+    for selector in dict.fromkeys(args.opencl):
+        print(f'{selector}: {sv._opencl_backend(selector).device_name()}', flush=True)
+        backends.append(('OpenCL', selector))
+    cases = CASES + [(3, 70, (0, 2, 0, 7), None, dict(max_width=17, reach=4, spread=4, even=True)),
+                     (4, 4, (0, 0, 0, 0), 1, dict(max_width=9)),
+                     (8, 8, (0, 0, 3, 8), 50, dict(max_width=32, spread=4, far=0.1, even=True))]
+    rng = np.random.default_rng(args.seed)
+    selected = set(range(len(cases))) if args.cases is None else {int(i) for i in args.cases.split(',')}
+    if selected - set(range(len(cases))):
+        raise ValueError('Номер случая за пределами набора')
+    for index, (rows, cols, prices, mix, options) in enumerate(cases):
+        field = random_field(rows, cols, rng, mix)
+        if index not in selected:
+            continue
+        costs = np.array(prices)
+        options = dict(options, states=10**9)
+        if 'defect' in options and not ch.is_solvable(field):
+            options['defect'] = sv.defect_cells(field, costs)[0]
+        for adapt in ((False, True) if index == len(cases)-1 else (False,)):
+            reference = None
+            for label, selector in backends:
+                # NumPy оставляет стартовую ширину постоянной, изменение ширины проверяем по Numba.
+                if adapt and label == 'NumPy':
+                    continue
+                name = label if selector is None else f'{label} {selector}'
+                result = trace_backend(label, selector, field, costs, options, bool(index % 2), args.levels, adapt)
+                if reference is None:
+                    reference = result
+                else:
+                    compare_trace(reference, result, name)
+                print(f'{index} {rows}x{cols} {prices}, {name}, смена ширины {int(adapt)}: '
+                      f'{len(result[0])} уровней, {len(result[1][0])} ходов, {result[2]:.3f} с', flush=True)
+
 if __name__ == '__main__':
+    if '--compare' in sys.argv:
+        parser = argparse.ArgumentParser(description='Сверка ходов и родителей луча на реальных видеокартах')
+        parser.add_argument('--compare', action='store_true')
+        parser.add_argument('--opencl', action='append')
+        parser.add_argument('--seed', type=int, default=1)
+        parser.add_argument('--levels', type=int, default=48)
+        parser.add_argument('--cases')
+        options = parser.parse_args()
+        if options.levels < 1:
+            parser.error('Число уровней должно быть положительным')
+        compare_devices(options)
+        print('Ходы, родители и префиксы совпали')
+        sys.exit(0)
     print(f'Проверяется: {require_backend()}', flush=True)
     warnings.simplefilter('ignore', RuntimeWarning)    # переполнения uint64 в хешах симулятора - так и задумано
     rng = np.random.default_rng(int(sys.argv[1]) if len(sys.argv) > 1 else 1)

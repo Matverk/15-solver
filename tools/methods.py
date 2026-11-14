@@ -161,6 +161,8 @@ def trace(text):
 def sync():
     """Как процесс ждёт видеокарту (флаги контекста: 4 - засыпает, BLOCKING_SYNC; 0 - сам решает драйвер, обычно
     опрос в цикле)"""
+    if sv.opencl_device is not None:
+        return f', устройство OpenCL {sv.opencl_device}'
     try:
         from cuda.bindings import driver as cd
         err, flags = cd.cuCtxGetFlags()
@@ -169,9 +171,9 @@ def sync():
         return f', флаги контекста видеокарты не узнать: {type(e).__name__}'
 
 
-def traced(gpu, force=False, gpu_event=None):
-    """Настраивает работника как solver._quiet с общим событием CUDA и включает запись задач и выбора по скорости."""
-    sv._quiet(gpu, force, gpu_event)
+def traced(gpu, force=False, gpu_event=None, device=None):
+    """Настраивает работника как solver._quiet с общим событием, выбором GPU и записью задач."""
+    sv._quiet(gpu, force, gpu_event, device)
     task, probe, auto, beam = sv._task, sv._probe_state, getattr(sv, '_auto_first', None), sv.beam
 
     def _task(until, share, begin, func, field, costs, *args):
@@ -214,7 +216,7 @@ def traced(gpu, force=False, gpu_event=None):
 def pool(n):
     """Создаёт n процессов с трассировкой и теми же настройками GPU и полноты, что у решателя."""
     return sv.ProcessPoolExecutor(n, sv.multiprocessing.get_context('spawn'), initializer=traced,
-                                  initargs=(sv.GPU_BEAM, sv._force, sv.gpu_started))
+                                  initargs=(sv.GPU_BEAM, sv._force, sv.gpu_started, sv.opencl_device))
 
 
 def main():
