@@ -1,5 +1,6 @@
 @echo off
-chcp 1251
+chcp 65001
+set "PYTHONIOENCODING=utf-8"
 cd %~dp0
 set "testsDir=benchmarks\test2_boards/"
 set "logFname=runs.log"
@@ -12,9 +13,9 @@ cd %~dp0
 
 echo.>%testsDir%%logFname%
 for /r "%testsDir%" %%t in (*.txt) do (
-    echo Ðåøåíèå "%%~nxt" ...
+    echo Ð ÐµÑˆÐµÐ½Ð¸Ðµ "%%~nxt" ...
     echo ------------------------------------------------------------------------------>> %testsDir%%logFname%
-    echo                          vvv Ðåøåíèå %%~nxt vvv>> %testsDir%%logFname%
+    echo                          vvv Ð ÐµÑˆÐµÐ½Ð¸Ðµ %%~nxt vvv>> %testsDir%%logFname%
     echo.>> %testsDir%%logFname%
     python tools/methods.py "%%~ft" --force -t 4300 >> %testsDir%%logFname%
 )
