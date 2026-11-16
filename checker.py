@@ -1,3 +1,4 @@
+"""Проверяльщик порядка перемещений (ORDER)."""
 from typing import NamedTuple
 import numpy as np
 import defines as ud    # константы и типы хранить здесь

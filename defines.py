@@ -1,3 +1,4 @@
+"""Пользовательские настройки и ключевые слова."""
 from enum import Enum
 from colorama import Fore
 
@@ -6,6 +7,8 @@ DEFAULT_OUT_FNAME_SUFFIX = '_SOLVED.txt'
 TIME_LIM_ARG = ('-t', '--time')         # имя аргумента для задания времени решения
 PROC_NUM_ARG = ('-mp', '--processes')   # имя аргумента для задания числа процессов
 CPU_SOLVE_ARG = ('--cpu',)  # имя аргумента решения только на ЦП
+OPENCL_ARG = '--opencl'
+LIST_OPENCL_ARG = '--list-opencl'
 FORCE_SOLVE_ARG = ('-f', '--force')  # обязательная полная сборка
 ALL_METHODS_ARG = ('-am', '--allMethods')   # увеличенный набор способов решения
 

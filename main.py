@@ -55,7 +55,7 @@ class ConsoleProgress:
         self.shown = time.monotonic()
         self.pending = None
         seconds = int(self.shown - self.start)
-        line = f'[{seconds // 60:2d}:{seconds % 60:02d}] {text}'
+        line = f'[{seconds // 60:3d}:{seconds % 60:02d}] {text}'
         if self.inplace:    # длиннее ширины окна строку на месте не обновить: она переносится
             line = line[:shutil.get_terminal_size().columns - 1]
             self.stream.write('\r' + line.ljust(self.width))
@@ -67,10 +67,11 @@ class ConsoleProgress:
 
 @contextmanager
 def report_gpu_usage(available):
-    """На время решения одного поля выводит первое подтверждение работы видеокарты, если CUDA доступна."""
-    if not available or sv.gpubeam.SIM:
+    """На время решения одного поля выводит первое подтверждение работы доступной видеокарты."""
+    if not available or sv.gpu_backend().SIM:
         yield
         return
+    suffix = '' if sv.opencl_device is None else f' (OpenCL {sv.opencl_device}, {sv.gpu_backend().device_name()})'
     # Работник может выполнить поиск задолго до возврата задачи. Оповещение выводит основной процесс.
     event = get_context('spawn').Event()
     finished_without_gpu = False
@@ -79,7 +80,7 @@ def report_gpu_usage(available):
         """Ждёт первого уровня на видеокарте или окончания решения и выводит подтверждение один раз."""
         event.wait()
         if not finished_without_gpu:
-            print(f'\n{ud.INFO_LOG_KW} Видеокарта используется для решения этого поля.', flush=True)
+            print(f'\n{ud.INFO_LOG_KW} Видеокарта используется для решения этого поля{suffix}', flush=True)
 
     watcher = threading.Thread(target=announce)
     watcher.start()
@@ -94,7 +95,7 @@ def report_gpu_usage(available):
             event.set()
         watcher.join()
     if finished_without_gpu:
-        print(f'\n{ud.INFO_LOG_KW} Поле решено без поиска на видеокарте.')
+        print(f'\n{ud.INFO_LOG_KW} Поле решено без поиска на видеокарте')
 
 
 def process_input_data(in_fpath):
@@ -270,11 +271,45 @@ def pop_workers_num(args):
     return None
 
 
+def pop_opencl(args):
+    """Удаляет ключ OpenCL из args и возвращает идентификатор платформы и устройства или None."""
+    selector = None
+    for i in reversed(range(len(args))):
+        token = args[i]
+        if token != ud.OPENCL_ARG and not token.startswith(ud.OPENCL_ARG + '='):
+            continue
+        if selector is not None:
+            raise ValueError('Укажите только одно устройство OpenCL')
+        if token == ud.OPENCL_ARG:
+            selector = args.pop(i + 1) if i + 1 < len(args) else ''
+        else:
+            selector = token.partition('=')[2]
+        args.pop(i)
+        parts = selector.split(':')
+        if len(parts) != 2 or not all(part.isascii() and part.isdigit() for part in parts):
+            raise ValueError(f'Укажите устройство как {ud.OPENCL_ARG} ПЛАТФОРМА:УСТРОЙСТВО, например 0:0')
+    return selector
+
+
+def list_opencl():
+    """Выводит доступные идентификаторы GPU для передачи ключу выбора OpenCL."""
+    try:
+        from openclbeam import devices
+    except ImportError as exc:
+        raise RuntimeError('Для списка устройств установите зависимости из requirements-opencl.txt') from exc
+    cards = devices()
+    if not cards:
+        print('Доступные видеокарты OpenCL не найдены')
+    for selector, vendor, name in cards:
+        print(f'{selector}\t{vendor}\t{name}')
+
+
 help_msg = f"\nИспользование:\n<входной файл> [<выходной файл>] [{' | '.join(ud.TIME_LIM_ARG)} <секунды>] [{' | '.join(ud.PROC_NUM_ARG)} <число>] [{' | '.join(ud.CPU_SOLVE_ARG)}] [{' | '.join(ud.FORCE_SOLVE_ARG)}] [{' | '.join(ud.ALL_METHODS_ARG)}]\n" +\
     f"\t{' | '.join(ud.TIME_LIM_ARG)} - предел времени решения (по умолчанию {ud.TIME_LIMIT:g} с, 0 - без предела): " +\
     "ответ - лучший из способов решения к сроку\n" +\
     f"\t{' | '.join(ud.PROC_NUM_ARG)} - принудительное задание числа параллельных процессов при проверке всех способов\n" +\
     f"\t{' | '.join(ud.CPU_SOLVE_ARG)} - решать только на процессоре (по умолчанию несколько способов - на видеокарте, если она есть)\n" +\
+    f"\t{ud.OPENCL_ARG} ПЛАТФОРМА:УСТРОЙСТВО - использовать выбранную видеокарту OpenCL; список: {ud.LIST_OPENCL_ARG}\n" +\
     f"\t{' | '.join(ud.FORCE_SOLVE_ARG)} - собрать все фишки, выбрать наибольшую F среди найденных полных решений\n" +\
     f'\t{' | '.join(ud.ALL_METHODS_ARG)} - НЕ РЕКОМЕНДУЕТСЯ использовать; принудительно решать большинством способов, долго'
 
@@ -283,9 +318,15 @@ if __name__ == '__main__':
     try:
         time_start = time.monotonic()
         args = sys.argv[1:]
+        if args == [ud.LIST_OPENCL_ARG]:
+            list_opencl()
+            sys.exit(0)
         time_limit = pop_time_limit(args)   # предел времени решения, с
         sv.workers = pop_workers_num(args)  # принудительный максимум параллельных процессов
         cpu_only = pop_flag(args, *ud.CPU_SOLVE_ARG)  # лучевой поиск только на процессоре, без видеокарты
+        sv.opencl_device = pop_opencl(args)
+        if cpu_only and sv.opencl_device is not None:
+            raise ValueError(f'{ud.CPU_SOLVE_ARG[0]} и {ud.OPENCL_ARG} несовместимы')
         force = pop_flag(args, *ud.FORCE_SOLVE_ARG)   # обязательно собрать поле полностью
         sv.all_methods = pop_flag(args, *ud.ALL_METHODS_ARG)
         for i in args:
@@ -342,8 +383,10 @@ if __name__ == '__main__':
                 if sv.fastbeam is None:
                     print(f'{ud.WARN_LOG_KW} Лучевой поиск на numpy; на numba он будет быстрее')
                 sv.GPU_BEAM = not cpu_only
-                cuda_available = sv.gpu_ready()
-                if cuda_available:
+                gpu_available = sv.gpu_ready()
+                if sv.opencl_device is not None:
+                    print(f'{ud.INFO_LOG_KW} Доступна видеокарта OpenCL {sv.opencl_device}, {sv.gpu_backend().device_name()}')
+                elif gpu_available:
                     device = 'Включён симулятор CUDA' if sv.gpubeam.SIM else 'Видеокарта с CUDA доступна'
                     print(f'{ud.INFO_LOG_KW} {device}')
                 elif cpu_only:
@@ -351,7 +394,7 @@ if __name__ == '__main__':
                 else:
                     print(f'{ud.WARN_LOG_KW} Видеокарта недоступна (нужны NVIDIA CUDA и pip install -r requirements-gpu.txt) => все способы решения на процессоре')
                 time_solve_start = time.perf_counter()
-                with report_gpu_usage(cuda_available):
+                with report_gpu_usage(gpu_available):
                     order = np.array(sv.solve(field, costs, force=force), dtype=int).reshape(-1, 2)
                 time_solve_end = time.perf_counter()
                 if sv.progress is not None:

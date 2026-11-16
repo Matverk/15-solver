@@ -1654,7 +1654,7 @@ class TestProgress(unittest.TestCase):
         progress('сделано 2')
         progress('Этап 2', True)
         progress.done()
-        lines = [line[8:] for line in out.getvalue().splitlines()]     # без времени «[ 0:00] »
+        lines = [line[9:] for line in out.getvalue().splitlines()]     # без времени «[  0:00] »
         self.assertEqual(lines, ['Этап 1', 'Этап 1: сделано 2', 'Этап 2', 'Решение готово'])
 
     def test_console_terminal(self):
@@ -1676,7 +1676,7 @@ class TestProgress(unittest.TestCase):
             shown = ''
             for part in line.split('\r'):
                 shown = part + shown[len(part):]
-            screen.append(shown[8:].rstrip())
+            screen.append(shown[9:].rstrip())
         self.assertEqual(screen, ['Этап 1: сделано 2', 'Этап 2', 'Решение готово', ''])
 
 

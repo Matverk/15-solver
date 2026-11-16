@@ -1,4 +1,4 @@
-"""Решение всех тестов папки за общий предел времени: python solve_all.py ПАПКА [-T СЕКУНДЫ] [-mp N] [--cpu] [-f]
+"""Решение всех тестов папки за общий предел времени: python solve_all.py ПАПКА [-T СЕКУНДЫ] [-mp N] [--cpu | --opencl П:У] [-f]
 
 Каждый тест решается отдельным запуском main.py с ключом -t (свой предел времени), ответ - в файле
 <тест>_SOLVED.txt рядом с тестом, как у main.py. Время делится в два круга:
@@ -180,7 +180,7 @@ def main(args):
         a = args[k]
         if a in ('-T', '--total') and k + 1 < len(args):
             total, k = float(args[k+1]), k + 2
-        elif a in ud.PROC_NUM_ARG and k + 1 < len(args):
+        elif (a in ud.PROC_NUM_ARG or a == ud.OPENCL_ARG) and k + 1 < len(args):
             extra += [a, args[k+1]]
             k += 2
         elif a in ud.CPU_SOLVE_ARG or a in ud.FORCE_SOLVE_ARG:

@@ -313,6 +313,7 @@ BEAM_ADAPT_SKIP = 32
 # времени (запуски ядер из Python)
 GPU_BEAM = False
 gpu_started = None      # общее событие CLI для одного поля, включая поиск в рабочих процессах
+opencl_device = None    # номер платформы и устройства явного выбора OpenCL; без него действует выбор CUDA
 GPU_FIRST_SCALE = 16
 GPU_BEAM_MIN_WIDTH = 4096
 GPU_BEAM_BATCH = 64     # ходов за один вызов gpubeam.Beam.run (не больше): между вызовами проверяется предел времени
@@ -2278,7 +2279,7 @@ def _reach_beam(field, costs, steps, gpu=False):
     except Exception as e:  # ошибка видеокарты (память, драйвер) - без этого варианта, остальные идут
         if not gpu:
             raise
-        _report(f'Видеокарта: {type(e).__name__}: {e}', True)
+        _report_gpu_error(e)
         return [None, None]
     prefix = best_prefix(field, costs, board.moves)
     found = [prefix]
@@ -2692,7 +2693,7 @@ def _big_variant(kind, field, costs, param):
             except Exception as e:  # ошибка видеокарты (память, драйвер) - без этого варианта, остальные идут
                 if not gpu:
                     raise
-                _report(f'Видеокарта: {type(e).__name__}: {e}', True)
+                _report_gpu_error(e)
                 return [None] * (1 + len(ROUNDS_WINDOWS))
         else:
             found = []
@@ -2707,27 +2708,60 @@ def _big_variant(kind, field, costs, param):
     return [None if moves is None else polish(field, costs, moves) for moves in found]
 
 
-def _quiet(gpu=False, force=False, gpu_event=None):
+def _quiet(gpu=False, force=False, gpu_event=None, device=None):
     """Начало процесса для способов решения: без вывода хода решения (его ведёт основной процесс),
     без своих процессов и без предела времени (его задаёт каждая задача, _task); видеокарту можно брать, если её
     можно брать в основном процессе (GPU_BEAM); режим полной сборки передаётся через force,
-    а первый выполненный уровень CUDA сообщает родителю через необязательное событие gpu_event."""
-    global progress, workers, deadline, GPU_BEAM, _force, gpu_started
+    а первый выполненный уровень GPU сообщает родителю через необязательное событие gpu_event.
+    Для OpenCL передаётся строка выбора device: контекст создаёт только процесс с поиском на видеокарте."""
+    global progress, workers, deadline, GPU_BEAM, _force, gpu_started, opencl_device
     progress, workers, deadline, GPU_BEAM = None, 1, None, gpu
     _force = force
     gpu_started = gpu_event
+    opencl_device = device
 
 
 def _pool(n):
     """n процессов для способов решения (_run). spawn - новый процесс Python, как в Windows, на всех системах
     одинаково"""
     return ProcessPoolExecutor(n, multiprocessing.get_context('spawn'), initializer=_quiet,
-                               initargs=(GPU_BEAM, _force, gpu_started))
+                               initargs=(GPU_BEAM, _force, gpu_started, opencl_device))
+
+
+@lru_cache(maxsize=1)
+def _opencl_backend(selector):
+    """Возвращает модуль луча для устройства selector после проверки доступности драйвера и PyOpenCL."""
+    try:
+        import openclbeam
+    except ImportError as exc:
+        raise RuntimeError('Для OpenCL установите зависимости из requirements-opencl.txt') from exc
+    openclbeam.select_device(selector)
+    if not openclbeam.available():
+        raise RuntimeError(f'Устройство OpenCL {selector} недоступно')
+    return openclbeam
+
+
+def gpu_backend():
+    """Возвращает модуль луча для текущего процесса, либо None при недоступной поддержке CUDA."""
+    return gpubeam if opencl_device is None else _opencl_backend(opencl_device)
+
+
+def _report_gpu_error(error):
+    """Сообщает о пропуске варианта по ошибке error, в том числе из тихого работника OpenCL."""
+    text = f'Видеокарта: {type(error).__name__}: {error}'
+    if opencl_device is not None:
+        # Отдельный работник не ведёт журнал прогресса: его отказ должен попасть в журнал замера.
+        print(f'OpenCL {opencl_device}: {text}', file=sys.stderr, flush=True)
+    else:
+        _report(text, True)
 
 
 def gpu_ready():
     """Видеокарту можно брать (GPU_BEAM) и она есть"""
-    return GPU_BEAM and gpubeam is not None and gpubeam.available()
+    if not GPU_BEAM:
+        return False
+    backend = gpu_backend()
+    return backend is not None and backend.available()
 
 
 def worker_count():
@@ -3535,7 +3569,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     rows, cols, n = board.rows, board.cols, board.size
     if n > 1 << 16:     # номер в расположении - не больше двух байт
         return 0
-    gpu = gpu and GPU_BEAM and gpubeam is not None and max(rows, cols) <= gpubeam.MAXLINE and gpubeam.available()
+    gpu = gpu and gpu_ready() and max(rows, cols) <= gpu_backend().MAXLINE
     fast = gpu or (FAST_BEAM and fastbeam is not None)    # gpu уточняется по ширине луча
     if states is None:
         states = BEAM_STATES_PER_CELL * n
@@ -3972,7 +4006,8 @@ def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, sums, 
     bits = 16
     while (1 << bits) * _CodeSet.LOAD < (BEAM_SEEN_GENERATION + 1) * width:
         bits += 1
-    run = gpubeam.Beam(start, LR[0], LC[0], RK[0], CK[0], int(Z[0]), int(H[0]), int(C[0]),
+    backend = gpu_backend()
+    run = backend.Beam(start, LR[0], LC[0], RK[0], CK[0], int(Z[0]), int(H[0]), int(C[0]),
                        [int(a[0]) for a in sums] if sums is not None else None, width, offs, valid, step, home_r,
                        home_c, cell_r, cell_c, zob_blank, zone_of, cap, costs, float(far), int(unit), float(pull),
                        bool(even), stall, BEAM_SEEN_GENERATION, best, bits, GPU_BEAM_BATCH, reach, prefix.mode if prefix else 0,
@@ -3989,8 +4024,8 @@ def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, sums, 
         t = time.perf_counter()
         steps, done, par, plen = run.run(batch)
         t = time.perf_counter() - t
-        # Только первый непустой пакет на устройстве подтверждает работу CUDA на этом поле.
-        if not parents and steps and gpu_started is not None and not gpubeam.SIM:
+        # Только первый непустой пакет на устройстве подтверждает работу видеокарты на этом поле.
+        if not parents and steps and gpu_started is not None and not backend.SIM:
             gpu_started.set()
         for i in range(steps):
             links = par[i, :plen[i]]

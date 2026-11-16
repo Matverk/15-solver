@@ -1,0 +1,1275 @@
+{
+  "base": "840e0eb",
+  "seconds": 3600,
+  "workers": 8,
+  "force": true,
+  "fields": [
+    {
+      "name": "square10",
+      "shape": [
+        10,
+        10
+      ],
+      "prices": [
+        17,
+        5,
+        8,
+        12
+      ],
+      "sha": "6972e7839f20c7e05f52ba83201e79431fb91868b890575bd8002985aa22b324",
+      "misplaced": 98,
+      "source": "inputs/square10.txt"
+    },
+    {
+      "name": "patch32",
+      "shape": [
+        32,
+        36
+      ],
+      "prices": [
+        7,
+        0,
+        3,
+        10
+      ],
+      "sha": "1a9aa1afd650d38e27c984c3bb9d43156509ce7e365f5834e31a2898ebc2ace2",
+      "misplaced": 141,
+      "source": "inputs/patch32.txt"
+    },
+    {
+      "name": "cross72",
+      "shape": [
+        72,
+        79
+      ],
+      "prices": [
+        2,
+        9,
+        5,
+        1
+      ],
+      "sha": "80d31efcdaaf3e3aa415e1371c7093cc558f489a55ffc2c7750564726453e57f",
+      "misplaced": 6,
+      "source": "inputs/cross72.txt"
+    },
+    {
+      "name": "dense48",
+      "shape": [
+        48,
+        48
+      ],
+      "prices": [
+        0,
+        3,
+        2,
+        7
+      ],
+      "sha": "59452c29461d08ed370c80ed0b72c9392e69118a9d7a532021f7788f463f540c",
+      "misplaced": 2303,
+      "source": "inputs/dense48.txt"
+    },
+    {
+      "name": "dense64",
+      "shape": [
+        64,
+        67
+      ],
+      "prices": [
+        13,
+        2,
+        0,
+        5
+      ],
+      "sha": "3dd6fd26f904cf492621b225e67ad4fb638b8115c2cde749ffaac78e1565bc6b",
+      "misplaced": 4286,
+      "source": "inputs/dense64.txt"
+    },
+    {
+      "name": "dense100",
+      "shape": [
+        100,
+        100
+      ],
+      "prices": [
+        3,
+        9,
+        1,
+        6
+      ],
+      "sha": "d947fc9a3da555977d360f74a21f0b5f6cc1deecd2e904455889b2caad7550db",
+      "misplaced": 9997,
+      "source": "inputs/dense100.txt"
+    },
+    {
+      "name": "axes15",
+      "shape": [
+        15,
+        15
+      ],
+      "prices": [
+        2,
+        2,
+        7,
+        7
+      ],
+      "sha": "5dfa57c510d0adb71fb07d84df0db0fd1b3d2ed76c90cbfe3db020aca2814e58",
+      "misplaced": 224,
+      "source": "inputs/axes15.txt"
+    },
+    {
+      "name": "split22",
+      "shape": [
+        22,
+        27
+      ],
+      "prices": [
+        4,
+        1,
+        8,
+        2
+      ],
+      "sha": "bf2630c959895d7bb8a4aed6617631906a7f4b4150087d80406dd62b9228fbe8",
+      "misplaced": 171,
+      "source": "inputs/split22.txt"
+    },
+    {
+      "name": "offset42",
+      "shape": [
+        42,
+        46
+      ],
+      "prices": [
+        6,
+        1,
+        0,
+        5
+      ],
+      "sha": "c8fec35ce8c2a1847a7bc19f12357685a8a42f272d648495ee2d8fc9a38802c9",
+      "misplaced": 18,
+      "source": "inputs/offset42.txt"
+    },
+    {
+      "name": "dense16",
+      "shape": [
+        16,
+        16
+      ],
+      "prices": [
+        0,
+        6,
+        1,
+        3
+      ],
+      "sha": "a02e4153e1d3bcf27eca553590416f4c6cf81e7cc8bf4f955281ae39f71318e5",
+      "misplaced": 255,
+      "source": "inputs/dense16.txt"
+    },
+    {
+      "name": "walk84",
+      "shape": [
+        84,
+        88
+      ],
+      "prices": [
+        0,
+        0,
+        3,
+        8
+      ],
+      "sha": "50222c2d243c2bfa764d8d66ea35f7177394816109a8cc33b1d34c895c85f5e4",
+      "misplaced": 227,
+      "source": "inputs/walk84.txt"
+    },
+    {
+      "name": "dense12",
+      "shape": [
+        12,
+        19
+      ],
+      "prices": [
+        5,
+        1,
+        7,
+        2
+      ],
+      "sha": "c505399fed57b469bb28cd31ffcacad0a9039f1c2f4f77ede1e8b40e21c234e3",
+      "misplaced": 225,
+      "source": "inputs/dense12.txt"
+    },
+    {
+      "name": "patch18_03",
+      "shape": [
+        18,
+        20
+      ],
+      "prices": [
+        9,
+        2,
+        0,
+        4
+      ],
+      "sha": "e18c11d912eb01734b8c2959ec25e01cfd2a710f111b6833d71d6f6cbdd2f791",
+      "misplaced": 220,
+      "source": "inputs/patch18_03.txt"
+    },
+    {
+      "name": "split48_05",
+      "shape": [
+        48,
+        52
+      ],
+      "prices": [
+        3,
+        0,
+        2,
+        11
+      ],
+      "sha": "7665a08c68fb49a575998f76085512fa9cc096e11e9343c993e54eb6673a1c53",
+      "misplaced": 132,
+      "source": "inputs/split48_05.txt"
+    },
+    {
+      "name": "patch100_02",
+      "shape": [
+        100,
+        100
+      ],
+      "prices": [
+        7,
+        2,
+        5,
+        1
+      ],
+      "sha": "9d322e6fe6891b0afe3d7acca24b92cf77673f81809bd9992235444fe9d21f1a",
+      "misplaced": 107,
+      "source": "inputs/patch100_02.txt"
+    },
+    {
+      "name": "patch32_07",
+      "shape": [
+        32,
+        36
+      ],
+      "prices": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "sha": "cb28cf36c8a2840cbfd72d12b4d024dda49baa6df2b042af93da3f4860106cc6",
+      "misplaced": 142,
+      "source": "inputs/patch32_07.txt"
+    },
+    {
+      "name": "square15_04",
+      "shape": [
+        15,
+        15
+      ],
+      "prices": [
+        2,
+        2,
+        7,
+        7
+      ],
+      "sha": "646a5a3b9b42f3396585ec5111a84ed1f0345e7505dc0230a8bd66b28636f907",
+      "misplaced": 224,
+      "source": "inputs/square15_04.txt"
+    },
+    {
+      "name": "square16_03",
+      "shape": [
+        16,
+        16
+      ],
+      "prices": [
+        0,
+        6,
+        1,
+        3
+      ],
+      "sha": "c6dcda879c58daf1df0c7f86ca56ca9b7fc33a55e9aa7a40d994e03898314c30",
+      "misplaced": 252,
+      "source": "inputs/square16_03.txt"
+    },
+    {
+      "name": "uniform10",
+      "shape": [
+        10,
+        12
+      ],
+      "prices": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "sha": "28f652c15596be5c350fcc8b9bc7f6a165b7c5a7ab19ca3b36f753739b2881af",
+      "misplaced": 118,
+      "source": "inputs/uniform10.txt"
+    },
+    {
+      "name": "patch16",
+      "shape": [
+        16,
+        16
+      ],
+      "prices": [
+        0,
+        1,
+        0,
+        61
+      ],
+      "sha": "1d03851242b928887d4903c33c4a04c6393c185cc4476f79e96a988f5faf2de6",
+      "misplaced": 14,
+      "source": "inputs/patch16.txt"
+    }
+  ],
+  "series": [
+    [
+      "square10",
+      "cpu"
+    ],
+    [
+      "square10",
+      "cuda"
+    ],
+    [
+      "square10",
+      "cuda-new"
+    ],
+    [
+      "square10",
+      "radeon"
+    ],
+    [
+      "square10",
+      "rtx"
+    ],
+    [
+      "patch32",
+      "cuda"
+    ],
+    [
+      "patch32",
+      "cuda-new"
+    ],
+    [
+      "patch32",
+      "radeon"
+    ],
+    [
+      "patch32",
+      "rtx"
+    ],
+    [
+      "patch32",
+      "cpu"
+    ],
+    [
+      "cross72",
+      "cuda-new"
+    ],
+    [
+      "cross72",
+      "radeon"
+    ],
+    [
+      "cross72",
+      "rtx"
+    ],
+    [
+      "cross72",
+      "cpu"
+    ],
+    [
+      "cross72",
+      "cuda"
+    ],
+    [
+      "dense48",
+      "radeon"
+    ],
+    [
+      "dense48",
+      "rtx"
+    ],
+    [
+      "dense48",
+      "cpu"
+    ],
+    [
+      "dense48",
+      "cuda"
+    ],
+    [
+      "dense48",
+      "cuda-new"
+    ],
+    [
+      "dense64",
+      "rtx"
+    ],
+    [
+      "dense64",
+      "cpu"
+    ],
+    [
+      "dense64",
+      "cuda"
+    ],
+    [
+      "dense64",
+      "cuda-new"
+    ],
+    [
+      "dense64",
+      "radeon"
+    ],
+    [
+      "dense100",
+      "cpu"
+    ],
+    [
+      "dense100",
+      "cuda"
+    ],
+    [
+      "dense100",
+      "cuda-new"
+    ],
+    [
+      "dense100",
+      "radeon"
+    ],
+    [
+      "dense100",
+      "rtx"
+    ],
+    [
+      "axes15",
+      "cuda"
+    ],
+    [
+      "axes15",
+      "cuda-new"
+    ],
+    [
+      "axes15",
+      "radeon"
+    ],
+    [
+      "axes15",
+      "rtx"
+    ],
+    [
+      "axes15",
+      "cpu"
+    ],
+    [
+      "split22",
+      "cuda-new"
+    ],
+    [
+      "split22",
+      "radeon"
+    ],
+    [
+      "split22",
+      "rtx"
+    ],
+    [
+      "split22",
+      "cpu"
+    ],
+    [
+      "split22",
+      "cuda"
+    ],
+    [
+      "offset42",
+      "radeon"
+    ],
+    [
+      "offset42",
+      "rtx"
+    ],
+    [
+      "offset42",
+      "cpu"
+    ],
+    [
+      "offset42",
+      "cuda"
+    ],
+    [
+      "offset42",
+      "cuda-new"
+    ],
+    [
+      "dense16",
+      "rtx"
+    ],
+    [
+      "dense16",
+      "cpu"
+    ],
+    [
+      "dense16",
+      "cuda"
+    ],
+    [
+      "dense16",
+      "cuda-new"
+    ],
+    [
+      "dense16",
+      "radeon"
+    ],
+    [
+      "walk84",
+      "cpu"
+    ],
+    [
+      "walk84",
+      "cuda"
+    ],
+    [
+      "walk84",
+      "cuda-new"
+    ],
+    [
+      "walk84",
+      "radeon"
+    ],
+    [
+      "walk84",
+      "rtx"
+    ],
+    [
+      "dense12",
+      "cuda"
+    ],
+    [
+      "dense12",
+      "cuda-new"
+    ],
+    [
+      "dense12",
+      "radeon"
+    ],
+    [
+      "dense12",
+      "rtx"
+    ],
+    [
+      "dense12",
+      "cpu"
+    ],
+    [
+      "patch18_03",
+      "cuda-new"
+    ],
+    [
+      "patch18_03",
+      "radeon"
+    ],
+    [
+      "patch18_03",
+      "rtx"
+    ],
+    [
+      "patch18_03",
+      "cpu"
+    ],
+    [
+      "patch18_03",
+      "cuda"
+    ],
+    [
+      "split48_05",
+      "radeon"
+    ],
+    [
+      "split48_05",
+      "rtx"
+    ],
+    [
+      "split48_05",
+      "cpu"
+    ],
+    [
+      "split48_05",
+      "cuda"
+    ],
+    [
+      "split48_05",
+      "cuda-new"
+    ],
+    [
+      "patch100_02",
+      "rtx"
+    ],
+    [
+      "patch100_02",
+      "cpu"
+    ],
+    [
+      "patch100_02",
+      "cuda"
+    ],
+    [
+      "patch100_02",
+      "cuda-new"
+    ],
+    [
+      "patch100_02",
+      "radeon"
+    ],
+    [
+      "patch32_07",
+      "cpu"
+    ],
+    [
+      "patch32_07",
+      "cuda"
+    ],
+    [
+      "patch32_07",
+      "cuda-new"
+    ],
+    [
+      "patch32_07",
+      "radeon"
+    ],
+    [
+      "patch32_07",
+      "rtx"
+    ],
+    [
+      "square15_04",
+      "cuda"
+    ],
+    [
+      "square15_04",
+      "cuda-new"
+    ],
+    [
+      "square15_04",
+      "radeon"
+    ],
+    [
+      "square15_04",
+      "rtx"
+    ],
+    [
+      "square15_04",
+      "cpu"
+    ],
+    [
+      "square16_03",
+      "cuda-new"
+    ],
+    [
+      "square16_03",
+      "radeon"
+    ],
+    [
+      "square16_03",
+      "rtx"
+    ],
+    [
+      "square16_03",
+      "cpu"
+    ],
+    [
+      "square16_03",
+      "cuda"
+    ],
+    [
+      "uniform10",
+      "radeon"
+    ],
+    [
+      "uniform10",
+      "rtx"
+    ],
+    [
+      "uniform10",
+      "cpu"
+    ],
+    [
+      "uniform10",
+      "cuda"
+    ],
+    [
+      "uniform10",
+      "cuda-new"
+    ],
+    [
+      "patch16",
+      "rtx"
+    ],
+    [
+      "patch16",
+      "cpu"
+    ],
+    [
+      "patch16",
+      "cuda"
+    ],
+    [
+      "patch16",
+      "cuda-new"
+    ],
+    [
+      "patch16",
+      "radeon"
+    ]
+  ],
+  "trial_sources": {
+    "beamprefix.py": "9ebe9af00ef356d5228d119903b8554548b612b64a74b56bc2bc9d90f8a95b32",
+    "checker.py": "66a9ad0b214f8c7a485d80075a1d77e8249665a1b77b6900fb04a9e7c1935462",
+    "defines.py": "dab9b9b818443328e12d6ffd597ebbc48d6d7e8a522fae2b6f9f17f4d5433ab8",
+    "endsearch.py": "aa0af350f8ee71ed29a658aa2787284c064aaadf5f99fd37bc68be9c660e2e94",
+    "fastbeam.py": "78c8a7f86dd6246e0d26f27abaafc15e6d5fd7b77a6ab1bded10db26d0371a47",
+    "fastpolish.py": "40d81cb2bf3887cc78aa5a6d3a6e73d422f24e848dbbd2ada614246ea39caf9f",
+    "gpubeam.py": "1c60efa2d6afc7e7563e1847db358f217b1923d8af1b1248a823a1cf666087fc",
+    "main.py": "13aa2493db9403ae78638b2ec9dc1568862775c77e8040e93ce3d7e75439e603",
+    "openclbeam.cl": "9054aa4d9ef6ba0ce5fbbffbe455297f7bd5ec1b4ab0981dbfea7869e397098d",
+    "openclbeam.py": "d5b3e007fd1af343616e83a68379453adb3b534a30e079a5c1488819664e87f8",
+    "openclorder.cl": "4be1b9cff87fff8d8821a8b1ae0caed69b3fe3a7fe0873e5984ca949d2d179d4",
+    "pathsplice.py": "bc9aebc2d127176e60ec09fd7e242978e287c1c6592c6552cf126e5f48a07366",
+    "solve_all.py": "0631f36ac56a7ef174732373f1b5d46608036e4037ba4a308fed6ca762ac97e9",
+    "solver.py": "a2ae3628b1e81be1a397392b18bd1dd05ba232de6d78b1a89604b72fa9136c4b"
+  },
+  "base_sources": {
+    "beamprefix.py": "2d6dacc4c61330f6130fdb03486bb4a37854aeffabaf16dc47d92c29b52b61e1",
+    "checker.py": "0d7cdd47d368d512dacc62c6949bf1d0370c209e64101a8b407a96a8c3928f5e",
+    "defines.py": "a2e774cea809e89bf7c014caa6ff838b2b0bc27bfdda5098fa5ca2e2cfde9049",
+    "endsearch.py": "ca01a69189a4c2510d3802f79cb58dad4d386ccce7442fb4fd84f0b212ff916f",
+    "fastbeam.py": "d5ec8bc2f7e3517f5f90b41122e79f9d4e273d374323a0b463fe6a55f0728cbd",
+    "fastpolish.py": "dd27ae6ebf0ff7588e4de61d3686a854ff8821b548e52714f80dec3bd52cfe16",
+    "gpubeam.py": "d1e69c9a6746dc21b8805be7f9c49247f440c66baf641b6b483f9ffd76139c9e",
+    "main.py": "984e711ded9947ee0530fb077b37c2358a8c8da1f515fa4689f7aa4dd2594714",
+    "pathsplice.py": "6b1fcd7b414d27dc1c5170430dc94c3629c35dde0de7c4403a67a2b963aadcd9",
+    "solve_all.py": "fa12078979ed197708938cc4c7c3612dc2dfe32e234b99d8ebb733e1f88c9114",
+    "solver.py": "ec5fd396a0592270e3f9f582fd41a51b2dda69f9d7da12b297ce19691e06c129"
+  },
+  "devices": {
+    "0:0": "RTX 5070 Ti, OpenCL 3.0 CUDA, driver 617.14",
+    "1:0": "Ryzen 7 9700X Radeon gfx1036, OpenCL 2.0 AMD-APP, driver 3652.0 (PAL,LC)"
+  },
+  "python": "3.14.7",
+  "packages": {
+    "numpy": "2.4.6",
+    "numba": "0.68.0",
+    "numba-cuda": "0.30.4",
+    "cupy-cuda12x": "14.2.0",
+    "pyopencl": "2026.1.5",
+    "psutil": "7.2.2"
+  },
+  "observed_order": [
+    {
+      "case": "square10",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-13T18:17:08.112649+00:00"
+    },
+    {
+      "case": "square10",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-13T18:17:31.501371+00:00"
+    },
+    {
+      "case": "patch32",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-13T18:19:33.578025+00:00"
+    },
+    {
+      "case": "patch32",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-13T18:23:05.031257+00:00"
+    },
+    {
+      "case": "cross72",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-13T18:36:41.173719+00:00"
+    },
+    {
+      "case": "square10",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-13T18:37:06.522727+00:00"
+    },
+    {
+      "case": "square10",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-13T18:37:31.588347+00:00"
+    },
+    {
+      "case": "square10",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-13T18:37:59.055476+00:00"
+    },
+    {
+      "case": "patch32",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-13T18:38:58.806885+00:00"
+    },
+    {
+      "case": "patch32",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-13T18:39:53.824389+00:00"
+    },
+    {
+      "case": "patch32",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-13T18:40:49.097874+00:00"
+    },
+    {
+      "case": "cross72",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-13T18:41:27.567472+00:00"
+    },
+    {
+      "case": "cross72",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-13T18:42:23.104147+00:00"
+    },
+    {
+      "case": "cross72",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-13T18:42:53.770073+00:00"
+    },
+    {
+      "case": "cross72",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-13T18:43:28.944380+00:00"
+    },
+    {
+      "case": "dense48",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-13T19:25:10.256863+00:00"
+    },
+    {
+      "case": "dense48",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-13T20:01:54.999882+00:00"
+    },
+    {
+      "case": "dense48",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-13T20:36:30.155556+00:00"
+    },
+    {
+      "case": "dense48",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-13T21:11:53.028474+00:00"
+    },
+    {
+      "case": "dense48",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-13T21:46:59.001153+00:00"
+    },
+    {
+      "case": "dense64",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-13T22:23:43.483534+00:00"
+    },
+    {
+      "case": "dense64",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-13T22:59:07.175824+00:00"
+    },
+    {
+      "case": "dense64",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-13T23:34:37.008066+00:00"
+    },
+    {
+      "case": "dense64",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-14T00:10:43.290046+00:00"
+    },
+    {
+      "case": "dense64",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-14T00:57:44.076818+00:00"
+    },
+    {
+      "case": "dense100",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-14T01:27:25.836752+00:00"
+    },
+    {
+      "case": "dense100",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-14T02:03:08.786913+00:00"
+    },
+    {
+      "case": "dense100",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-14T02:38:50.848701+00:00"
+    },
+    {
+      "case": "dense100",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-14T03:25:09.316277+00:00"
+    },
+    {
+      "case": "dense100",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-14T03:57:57.155077+00:00"
+    },
+    {
+      "case": "axes15",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-14T03:59:38.014003+00:00"
+    },
+    {
+      "case": "axes15",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-14T04:01:19.010589+00:00"
+    },
+    {
+      "case": "axes15",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-14T04:02:59.551668+00:00"
+    },
+    {
+      "case": "axes15",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-14T04:04:40.767343+00:00"
+    },
+    {
+      "case": "axes15",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-14T04:06:21.902395+00:00"
+    },
+    {
+      "case": "split22",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-14T04:07:58.933613+00:00"
+    },
+    {
+      "case": "split22",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-14T04:09:35.148209+00:00"
+    },
+    {
+      "case": "split22",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-14T04:11:12.289768+00:00"
+    },
+    {
+      "case": "split22",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-14T04:12:51.187835+00:00"
+    },
+    {
+      "case": "split22",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-14T04:14:28.535768+00:00"
+    },
+    {
+      "case": "offset42",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-14T04:14:54.643495+00:00"
+    },
+    {
+      "case": "offset42",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-14T04:15:20.839121+00:00"
+    },
+    {
+      "case": "offset42",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-14T04:15:46.543621+00:00"
+    },
+    {
+      "case": "offset42",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-14T04:16:12.416442+00:00"
+    },
+    {
+      "case": "offset42",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-14T04:16:38.314446+00:00"
+    },
+    {
+      "case": "dense16",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-14T04:19:36.039076+00:00"
+    },
+    {
+      "case": "dense16",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-14T04:22:33.824207+00:00"
+    },
+    {
+      "case": "dense16",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-14T04:25:33.153917+00:00"
+    },
+    {
+      "case": "dense16",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-14T04:28:30.366841+00:00"
+    },
+    {
+      "case": "dense16",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-14T04:31:28.495389+00:00"
+    },
+    {
+      "case": "walk84",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-14T04:34:09.870437+00:00"
+    },
+    {
+      "case": "walk84",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-14T04:37:01.937016+00:00"
+    },
+    {
+      "case": "walk84",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-14T04:39:52.960247+00:00"
+    },
+    {
+      "case": "walk84",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-14T05:06:21.220876+00:00"
+    },
+    {
+      "case": "walk84",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-14T05:09:01.436916+00:00"
+    },
+    {
+      "case": "dense12",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-14T05:11:17.400234+00:00"
+    },
+    {
+      "case": "dense12",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-14T05:13:25.503784+00:00"
+    },
+    {
+      "case": "dense12",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-14T05:15:40.558521+00:00"
+    },
+    {
+      "case": "dense12",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-14T05:17:52.240065+00:00"
+    },
+    {
+      "case": "dense12",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-14T05:20:01.644092+00:00"
+    },
+    {
+      "case": "patch18_03",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-14T05:23:44.171573+00:00"
+    },
+    {
+      "case": "patch18_03",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-14T05:27:27.674120+00:00"
+    },
+    {
+      "case": "patch18_03",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-14T05:31:02.608516+00:00"
+    },
+    {
+      "case": "patch18_03",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-14T05:34:30.926945+00:00"
+    },
+    {
+      "case": "patch18_03",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-14T05:38:11.269808+00:00"
+    },
+    {
+      "case": "split48_05",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-14T05:42:55.090685+00:00"
+    },
+    {
+      "case": "split48_05",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-14T05:47:37.199315+00:00"
+    },
+    {
+      "case": "split48_05",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-14T05:52:24.197181+00:00"
+    },
+    {
+      "case": "split48_05",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-14T05:57:01.328725+00:00"
+    },
+    {
+      "case": "split48_05",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-14T06:01:47.143121+00:00"
+    },
+    {
+      "case": "patch100_02",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-14T06:04:08.292260+00:00"
+    },
+    {
+      "case": "patch100_02",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-14T06:06:20.950004+00:00"
+    },
+    {
+      "case": "patch100_02",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-14T06:08:40.829584+00:00"
+    },
+    {
+      "case": "patch100_02",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-14T06:11:00.547099+00:00"
+    },
+    {
+      "case": "patch100_02",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-14T07:03:34.811021+00:00"
+    },
+    {
+      "case": "patch32_07",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-14T07:06:52.685863+00:00"
+    },
+    {
+      "case": "patch32_07",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-14T07:10:09.794374+00:00"
+    },
+    {
+      "case": "patch32_07",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-14T07:13:26.871991+00:00"
+    },
+    {
+      "case": "patch32_07",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-14T07:16:43.702313+00:00"
+    },
+    {
+      "case": "patch32_07",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-14T07:20:04.154579+00:00"
+    },
+    {
+      "case": "square15_04",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-14T07:21:40.759985+00:00"
+    },
+    {
+      "case": "square15_04",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-14T07:23:18.179161+00:00"
+    },
+    {
+      "case": "square15_04",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-14T07:24:54.769723+00:00"
+    },
+    {
+      "case": "square15_04",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-14T07:26:34.982208+00:00"
+    },
+    {
+      "case": "square15_04",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-14T07:28:18.136991+00:00"
+    },
+    {
+      "case": "square16_03",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-14T07:31:14.957528+00:00"
+    },
+    {
+      "case": "square16_03",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-14T07:34:08.449517+00:00"
+    },
+    {
+      "case": "square16_03",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-14T07:37:01.998266+00:00"
+    },
+    {
+      "case": "square16_03",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-14T07:39:54.378254+00:00"
+    },
+    {
+      "case": "square16_03",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-14T07:42:51.215524+00:00"
+    },
+    {
+      "case": "uniform10",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-14T07:43:08.809216+00:00"
+    },
+    {
+      "case": "uniform10",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-14T07:43:26.324022+00:00"
+    },
+    {
+      "case": "uniform10",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-14T07:43:43.650935+00:00"
+    },
+    {
+      "case": "uniform10",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-14T07:44:01.137693+00:00"
+    },
+    {
+      "case": "uniform10",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-14T07:44:18.337047+00:00"
+    },
+    {
+      "case": "patch16",
+      "mode": "rtx",
+      "recorded_utc": "2026-11-14T07:44:59.004570+00:00"
+    },
+    {
+      "case": "patch16",
+      "mode": "cpu",
+      "recorded_utc": "2026-11-14T07:45:39.520979+00:00"
+    },
+    {
+      "case": "patch16",
+      "mode": "cuda",
+      "recorded_utc": "2026-11-14T07:46:19.716413+00:00"
+    },
+    {
+      "case": "patch16",
+      "mode": "cuda-new",
+      "recorded_utc": "2026-11-14T07:47:00.537048+00:00"
+    },
+    {
+      "case": "patch16",
+      "mode": "radeon",
+      "recorded_utc": "2026-11-14T07:47:40.855746+00:00"
+    }
+  ],
+  "trial_commit": "b5bda91"
+}
