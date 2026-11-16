@@ -7,12 +7,14 @@ import defines as ud
 
 
 TAIL_DEPTH = 12
+TAIL_DEPTHS = (TAIL_DEPTH, 16, 22)
 TAIL_REWINDS = (0, 4, 8, 16)
 
 
-def improve_tail(field, costs, moves, until=None):
+def improve_tail(field, costs, moves, until=None, depth=TAIL_DEPTH):
     """Возвращает лучший ORDER после замены конца moves на поле field при ценах costs.
-    Можно остановиться после любого хода. until — предел по time.monotonic(); при равенстве сохраняется moves.
+    Проверяет до depth ходов с каждого старта. Можно остановиться после любого хода.
+    until задаёт предел по time.monotonic(). При равенстве сохраняется moves.
     """
     if until is not None and time.monotonic() >= until:
         return moves
@@ -39,9 +41,9 @@ def improve_tail(field, costs, moves, until=None):
         # Один сдвиг ставит на место самое большее одну фишку. Возврат сразу назад тоже не прибавит F.
         if not left or score + left * max_gain <= best:
             return
-        # Между проверками часов раскрывается одно короткое поддерево.
-        if left == TAIL_DEPTH - 4 and until is not None and time.monotonic() >= until:
-            return
+        # После проверки времени раскрывается поддерево не глубже восьми ходов.
+        if left == 8 and until is not None and time.monotonic() >= until:
+            raise TimeoutError
         if z not in neighbours:
             y, x = divmod(z, cols)
             neighbours[z] = [(z - dy*cols - dx, d, prices[d]) for d, (dy, dx) in ud.intdir2blank_offset.items()
@@ -71,7 +73,11 @@ def improve_tail(field, costs, moves, until=None):
             value += ud.TILE_REWARD * ((tile == blank+1) - (tile == q+1)) + prices[d]
             cells[blank], cells[q] = tile, ud.EMPTY_CELL_VALUE
             blank = q
-        search(blank, -1, value, TAIL_DEPTH)
+        try:
+            search(blank, -1, value, depth)
+        except TimeoutError:
+            # Улучшивший хвост уже скопирован. Оставшиеся ветви и точки старта после срока не нужны.
+            break
     if best_end is None:
         return moves
     cut, tail = best_end
