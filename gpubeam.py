@@ -42,11 +42,11 @@ _HIGH56 = np.uint64(0xFFFFFFFFFFFFFF00)
 SIZE, LEVEL, BEST_H, BEST_G, BEST_LEVEL, BEST_I, CUR, DONE, STEPS, TAKEN, NCOPY, LIMIT = range(12)
 INFO = 12
 # числа prm: строк, столбцов, цены вверх, вниз, влево, вправо, самый дешёвый ход, even, сдвиг до места в таблице
-# бывших расположений, сдвиг до места в памяти линий, есть pull, свободная клетка, наибольшая доля зоны (cap),
+# бывших расположений, сдвиг до места в памяти линий, есть pull, свободная клетка, зарезервированный слот 12,
 # смещения соседних клеток (4), цены ходов свободной клетки по направлениям (4), клеток, расстояние фишки в оценке
 # не больше (0 - без этого, solver.beam(..., reach))
-(P_ROWS, P_COLS, P_CU, P_CD, P_CL, P_CR, P_UNIT, P_EVEN, P_SHIFT, P_MEMO_SHIFT, P_PULL, P_BLANK, P_CAP, P_OFFS,
- P_STEP, P_N, P_REACH) = 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 17, 21, 22
+(P_ROWS, P_COLS, P_CU, P_CD, P_CL, P_CR, P_UNIT, P_EVEN, P_SHIFT, P_MEMO_SHIFT, P_PULL, P_BLANK, P_OFFS,
+ P_STEP, P_N, P_REACH) = 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 17, 21, 22
 P_PREFIX = 23
 PRM = 24
 # строки geo: место фишки (строка, столбец; у свободной клетки -1), клетка (строка, столбец), зона клетки
@@ -586,12 +586,6 @@ def _mix_host(c):
         return k ^ (k >> _S33)
 
 
-def memory(width, n, rows, cols, table_bits, batch):
-    """Сколько байт видеокарты займёт Beam"""
-    return (width * (n * 2 + (rows + cols) * 9 + 2 * (NSI + 1) * 8 + NWI * 8 + batch * 4)
-            + 4 * width * (NCI * 8 + 2 * 8 + 2) + 2 * 8 * (1 << table_bits) + 8 * (1 << MEMO_BITS))
-
-
 class Beam:
     """Лучевой поиск на видеокарте от одного расположения: run(batch) - до batch ходов, как fastbeam.levels"""
 
@@ -600,7 +594,7 @@ class Beam:
                  table_bits, batch_max, reach=0, prefix_mode=0, goal_hashes=None):
         _blocking_sync()
         n, rows, cols = len(start), len(LR0), len(LC0)
-        self.width, self.n, self.cap, self.stall, self.generation = width, n, cap, stall, generation
+        self.width, self.cap, self.stall, self.generation = width, cap, stall, generation
         self.pull = 1 if pull else 0
         W, L = width, 4 * width
         a = xp.asarray
@@ -633,8 +627,8 @@ class Beam:
         self.info[BEST_H], self.info[BEST_G], self.info[BEST_LEVEL], self.info[BEST_I] = best
         cu, cd, cl, cr = costs
         prm = np.zeros(PRM, np.int64)
-        prm[[P_ROWS, P_COLS, P_CU, P_CD, P_CL, P_CR, P_UNIT, P_EVEN, P_SHIFT, P_MEMO_SHIFT, P_PULL, P_BLANK, P_CAP]] = (
-            rows, cols, cu, cd, cl, cr, unit, 1 if even else 0, 64 - table_bits, 64 - MEMO_BITS, self.pull, n - 1, cap)
+        prm[[P_ROWS, P_COLS, P_CU, P_CD, P_CL, P_CR, P_UNIT, P_EVEN, P_SHIFT, P_MEMO_SHIFT, P_PULL, P_BLANK]] = (
+            rows, cols, cu, cd, cl, cr, unit, 1 if even else 0, 64 - table_bits, 64 - MEMO_BITS, self.pull, n - 1)
         prm[P_N] = n
         prm[P_REACH] = reach
         prm[P_PREFIX] = prefix_mode

@@ -10,7 +10,8 @@ import pyopencl as cl
 MAXLINE = 128
 SIM = False
 MEMO_BITS = 20
-SIZE, LEVEL, BEST_H, BEST_G, BEST_LEVEL, BEST_I, CUR, DONE, STEPS, TAKEN, NCOPY, LIMIT = range(12)
+# Номера сохраняют формат info в ядрах, включая поля без отдельного имени на хосте.
+SIZE, BEST_H, BEST_I, DONE, STEPS, LIMIT = 0, 2, 5, 7, 8, 11
 HASH_ORDER, RANK_ORDER, ZONE_ORDER = range(3)
 SAME_COST = 4
 STATE_BUFFERS = 8
@@ -177,7 +178,7 @@ class Beam:
         self.host_info[BEST_H:BEST_I+1] = best
         self.info = self._upload(self.host_info, np.int64)
         self.prm = self._upload([self.rows, self.cols, *costs, unit, even, self.shift, 64-MEMO_BITS,
-                                 self.pull, self.n-1, cap, *offs, *step, self.n, reach, prefix_mode], np.int64)
+                                 self.pull, self.n-1, 0, *offs, *step, self.n, reach, prefix_mode], np.int64)
         self.fprm = self._upload([far, far*unit, pull*unit], np.float64)
         zones = np.zeros(self.n, np.int64) if zone_of is None else zone_of
         self.geo = self._upload(np.stack((home_r, home_c, cell_r, cell_c, zones)), np.int64)

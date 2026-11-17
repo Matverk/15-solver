@@ -8,8 +8,9 @@
 #pragma OPENCL FP_CONTRACT OFF
 
 enum { SIZE, LEVEL, BEST_H, BEST_G, BEST_LEVEL, BEST_I, CUR, DONE, STEPS, TAKEN, NCOPY, LIMIT };
+/* Слот 12 зарезервирован; квота зоны передаётся ядру отдельно. */
 enum { P_ROWS, P_COLS, P_CU, P_CD, P_CL, P_CR, P_UNIT, P_EVEN, P_SHIFT,
-       P_MEMO_SHIFT, P_PULL, P_BLANK, P_CAP, P_OFFS, P_STEP=17, P_N=21, P_REACH, P_PREFIX };
+       P_MEMO_SHIFT, P_PULL, P_BLANK, P_OFFS=13, P_STEP=17, P_N=21, P_REACH, P_PREFIX };
 enum { HOME_R, HOME_C, CELL_R, CELL_C, ZONE };
 enum { C_Z, C_J, C_K, C_H, C_G, C_R, C_CF, C_SX, C_SY, C_M, C_OK, C_ZK, C_CUM };
 enum { S_Z, S_BACK, S_H, S_G, S_SX, S_SY, S_M, S_ROW };

@@ -5,6 +5,7 @@ from unittest import mock
 
 import numpy as np
 
+import checker as ch
 import defines as ud
 import solver as sv
 
@@ -35,7 +36,9 @@ class MeanPlanTests(unittest.TestCase):
                         mock.patch.object(sv, '_reverse_polish', side_effect=lambda f, c, m: m):
                     search.side_effect = [RuntimeError('Сбой пула'), [(direct, 'Основной')]] if retry else [[(direct, 'Основной')]]
                     result = sv.solve(field, costs, force=True)
-                    self.assertLessEqual(sv._complete_cost(field, costs, result), sv._complete_cost(field, costs, initial))
+                    checked = ch.check_order(field, costs, result)
+                    self.assertEqual(checked.placed, field.size - 1)
+                    self.assertLessEqual(checked.cost, ch.check_order(field, costs, initial).cost)
                     self.assertEqual(search.call_count, 2 if retry else 1)
                     for call in search.call_args_list:
                         np.testing.assert_array_equal(call.args[1], costs)

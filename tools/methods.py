@@ -51,35 +51,15 @@ def report_winner(label, scored, found, scores):
 
 
 def report(field, costs, plan, pool, scores=None, gpu_pair=None, **options):
-    """Ведёт отдельную нумерацию и оценки исходного и выровненного планов при общем пуле работников."""
+    """Нумерует задачи единственного плана, печатает оценки и возвращает победителя без номера."""
     if outer_field is not None and field is not outer_field:
         return run_plan(field, costs, plan, pool, scores, gpu_pair, **options)
     numbered, label = numbered_plan(costs, plan)
     if options.get('score_costs') is not None:
         label += f", оценка в исходных ценах {tuple(map(int, options['score_costs']))}"
     scored = []
-    repeat = options.get('repeat')
-    if repeat is not None:
-        prices, tasks, winners, *requested = repeat
-        numbered_repeat, repeat_label = numbered_plan(prices, tasks)
-        repeat_scored = []
-        options['repeat'] = (prices, numbered_repeat, winners, repeat_scored)
-    on_primary_done = options.get('on_primary_done')
-    reported = False
-    if on_primary_done is not None:
-        def primary_done(found):
-            """Возвращает основной путь доводке сразу после готовности исходного плана."""
-            nonlocal reported
-            reported = True
-            on_primary_done(report_winner(label, scored, found, scores))
-        options['on_primary_done'] = primary_done
-    try:
-        found = run_plan(field, costs, numbered, pool, scored, gpu_pair, **options)
-        return unnumbered(found) if reported else report_winner(label, scored, found, scores)
-    finally:
-        if repeat is not None:
-            # Уже доставленный путь нужен и при отказе следующего процесса и переходе к последовательному поиску.
-            winners[:] = report_winner(repeat_label, repeat_scored, winners, requested[0] if requested else None)
+    found = run_plan(field, costs, numbered, pool, scored, gpu_pair, **options)
+    return report_winner(label, scored, found, scores)
 
 
 def task_parameters(kind, param, score_costs=None):
@@ -107,14 +87,6 @@ def report_tasks(field, costs, tasks, pool=None, on_result=None, **options):
         """Передаёт результат задачи index без диагностического поля и без копирования массива ходов."""
         title, _, args = tasks[index]
         label = f'{title} [{task_parameters(*args)}]'
-        repeat = options.get('repeat')
-        if repeat is not None:
-            split, prices, _ = repeat
-            if index >= split:
-                stage = f'выровненные цены {tuple(map(int, prices))}'
-            else:
-                stage = f'исходные цены {tuple(map(int, costs))}'
-            label = f'{label} ({stage})'
         if packet is None:
             print(f'\n[ЗАДАЧА] {label}: не начата', flush=True)
             on_result(index, None)

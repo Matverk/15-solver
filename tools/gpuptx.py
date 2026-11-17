@@ -39,7 +39,6 @@ class Stub:
 
 gpubeam.xp = np
 gpubeam._dev = lambda a: a
-gpubeam._argsort = lambda a: np.argsort(a, kind='stable')
 gpubeam._host = np.array
 gpubeam.available = lambda: True
 for name in dir(gpubeam):

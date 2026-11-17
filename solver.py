@@ -658,7 +658,6 @@ COST_SCALE = 10**6
 INT64_MAX = int(np.iinfo(np.int64).max)
 
 # стороны фишки, где может стоять свободная клетка: север (сверху), восток, юг, запад
-SIDE_N, SIDE_E, SIDE_S, SIDE_W = range(4)
 SIDE_OFFSETS = ((-1, 0), (0, 1), (1, 0), (0, -1))
 # фишка едет к свободной клетке, стоящей с этой стороны
 TILE_DIR_TO_SIDE = (ud.UP_IVAL, ud.RIGHT_IVAL, ud.DOWN_IVAL, ud.LEFT_IVAL)
@@ -1678,7 +1677,7 @@ def _solve(field, costs, rounds=True):
         moves = None  # освобождаем проигравший длинный путь до доводки
         best = _final_polish(field, costs, best)
         if rounds and (deadline is None or _time_left() > TASK_START_SHARE * reserve):
-            best, method = _refine_answer(field, costs, best, method, None, [], pool)
+            best, method = _refine_answer(field, costs, best, method)
     finally:
         reserve = outer
         if pool is not None:
@@ -1687,8 +1686,8 @@ def _solve(field, costs, rounds=True):
     return best
 
 
-def _refine_answer(field, costs, best, method, balanced, repeat_plan, pool):
-    """Улучшает готовый ORDER и возвращает его с названием метода. В режиме -f повторяет repeat_plan в ценах balanced."""
+def _refine_answer(field, costs, best, method):
+    """Улучшает готовый ORDER свободным окончанием либо обратной доводкой и возвращает путь с названием метода."""
     if not _force:
         _report('Свободное окончание пути', True)
         until = None if deadline is None else deadline - POLISH_STOP_SHARE * reserve
@@ -1705,11 +1704,6 @@ def _refine_answer(field, costs, best, method, balanced, repeat_plan, pool):
             method = f'{method} (свободное окончание)' if len(original) else 'Свободное окончание пути'
         return best, method
 
-    if repeat_plan and not interrupted:
-        _report('Выровненные цены: повтор лучевых способов', True)
-        found = _run_candidate_plan(field, balanced, repeat_plan, pool)
-        best, method = _compare_repeat(field, costs, best, method, found)
-        del found
     if len(best) and (deadline is None or _time_left() > POLISH_STOP_SHARE * reserve):
         shorter = _reverse_polish(field, costs, best)
         if shorter is not best:
@@ -1717,49 +1711,8 @@ def _refine_answer(field, costs, best, method, balanced, repeat_plan, pool):
     return best, method
 
 
-def _compare_repeat(field, costs, best, method, found):
-    """Доводит победителя повтора и возвращает более дешёвый полный путь в исходных ценах."""
-    for moves, name in found:
-        # После дедлайна готовый путь по-прежнему годится для сравнения, а штатные окна уже не стартуют.
-        if deadline is None or _time_left() > POLISH_STOP_SHARE * reserve:
-            moves = _final_polish(field, costs, moves)
-        if _complete_cost(field, costs, moves) < _complete_cost(field, costs, best):
-            return moves, f'{name} (выровненные цены)'
-    return best, method
-
-
-def _balanced_prices(costs):
-    """Возвращает выровненные целые цены U/D/L/R для полной сборки или None, если обе пары уже выровнены."""
-    up, down, left, right = map(int, costs)
-    if abs(up-down) <= 1 and abs(left-right) <= 1:
-        return None
-    # Суммы по осям сохраняются. Для полного пути изменение цены зависит только от концов пути пустой клетки.
-    vertical, horizontal = up + down, left + right
-    return np.array([vertical//2, (vertical+1)//2, horizontal//2, (horizontal+1)//2], dtype=np.int64)
-
-
-def _complete_cost(field, costs, moves):
-    """Считает цену проверенного полного ORDER в исходных ценах без переполнения; у неполного цена бесконечна."""
-    end, counts = ch.apply_order(field, moves)
-    if ch.count_placed(end) != field.size - 1:
-        return math.inf
-    return ch.move_cost(costs, counts)
-
-
-def _balanced_beam(kind, param, fixed_first=None):
-    """Оставляет из штатного плана дальний широкий луч и старшие варианты поисков по очереди."""
-    if kind == 'begin':
-        return param[0] == 'beam' and 'far' in param[1]
-    if kind != 'rounds':
-        return False
-    scale, _, _, _, spread, *first = param
-    if first:
-        return first == [ROUNDS_AUTO] or first[-1] is True or (scale, spread, *first) == fixed_first
-    return (scale, spread) == max(ROUNDS_SPREAD_RUNS)
-
-
 def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False, scores=None,
-                      repeat_plan=None, repeat=None, on_primary_done=None, search_costs=None):
+                      search_costs=None):
     """Лучшее решение поля способами, кроме сборки и жадной установки (их даёт _solve_general), каждое доведено
     глубокой переоптимизацией (_candidates), по порядку: распутывание, лучевые поиски (у нерешаемого поля - ещё
     и к фишке в углу), поиски «сначала дальние фишки», варианты большого поля (full - полная сборка окупается,
@@ -1772,12 +1725,10 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     pool - процессы, где способы решаются одновременно (ответы те же: каждый решается сам по себе);
     None - по очереди в этом процессе. Возвращает список из одного (ходы, название) либо пустой список.
     scores - необязательный список, в который добавляются (F, название) всех готовых вариантов без их ходов.
-    В repeat_plan, если он передан, записывает параметры выбранных лучей для повторного поиска с другими ценами.
     search_costs задаёт цены исполнения; состав плана и отбор готовых путей определяются исходными costs."""
     solvable = ch.is_solvable(field)
     plan = []   # способы по порядку: (заголовок, вид, параметр) для _candidates
     gpu_pair = None
-    fixed_first = None
     try_unwind = all_methods or field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field)
     long_parallel = _force and pool is not None and (_time_left() or 0) > ROUNDS_FORCE_MIN_SECONDS
     long_force = long_parallel and min(field.shape) >= ROUNDS_FORCE_MIN_SIDE
@@ -1839,18 +1790,18 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
                                and mean_shift(field) <= ROUNDS_FORCE_NEAR_MAX_SHIFT
                                and (field.size < ROUNDS_FIRST_MIN_CELLS or gpu_ready())):
             plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds', run) for run in runs]
-    elif all_methods or rounds and full and min(field.shape) >= ROUNDS_MID_MIN_SIDE and max(field.shape) >= ROUNDS_MID_MIN_LENGTH:
+    elif rounds and full and min(field.shape) >= ROUNDS_MID_MIN_SIDE and max(field.shape) >= ROUNDS_MID_MIN_LENGTH:
         plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds', (k, field.size, ROUNDS_SWEEPS, False, 0))
                  for k in ROUNDS_MID_SCALES]
         plan += [('Поиски по очереди с разнообразием лучей', 'rounds', (k, field.size, ROUNDS_SWEEPS, True, s))
                  for k, s in ROUNDS_MID_SPREAD_RUNS]
-    elif all_methods or rounds and edge:
+    elif rounds and edge:
         plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds',
                   (k, min(start, field.size), ROUNDS_SWEEPS, True, 0)) for k, start in ROUNDS_EDGE_RUNS]
     if (long_parallel and rounds and not all_methods and min(field.shape) >= 10 and max(field.shape) <= 100
             and min(costs) != max(costs)):
         # На 16 полях с неодинаковыми ценами итоговые пути совпали, а обычные rounds заняли лишнее время.
-        # Фильтруем до назначения индексов GPU, чтобы последовательная пара и повтор получили прежние задачи.
+        # Фильтруем до назначения индексов GPU, чтобы последовательная пара получила прежние задачи.
         plan = [task for task in plan if task[1] != 'rounds' or task[2][4] != 0]
     if all_methods or spread:
         start = min(field.size, ROUNDS_SPREAD_MAX_CELLS)
@@ -1860,9 +1811,6 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         # первым начинается вариант с самым широким первым поиском (самый долгий): долгих бывает больше, чем процессов
         start = min(field.size, ROUNDS_FIRST_MAX_CELLS)
         runs = _first_runs(start) + _wide_first_runs(start)[::-1]
-        if repeat_plan is not None and not auto:
-            # На 100×100 за оставшееся время успел именно этот CPU-поиск, когда вариант ROUNDS_AUTO отсутствовал.
-            fixed_first = max(runs, key=lambda run: run[2])
         plan += [('Поиски по очереди с разнообразием лучей', 'rounds', (k, start, ROUNDS_SWEEPS, True, s, f))
                  for k, s, f in runs]
     if auto:
@@ -1901,69 +1849,44 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         plan += [('Лучевой поиск по близким фишкам', 'reach', steps) for steps in REACH_STEPS[::-1]]
     if all_methods or not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
-    if repeat_plan is not None:
-        # Сохраняем исходные кортежи: после первого поиска остаток времени может пересечь порог включения GPU.
-        repeat_plan.extend(task for k, task in enumerate(plan) if _balanced_beam(*task[1:], fixed_first)
-                           and (gpu_pair is None or k != gpu_pair[1]))
-    options = {'repeat': repeat, 'on_primary_done': on_primary_done} if repeat is not None and repeat_plan else {}
-    # Сохраняем сокращение первого плана для исходных неравных цен при поиске в средних.
+    options = {}
+    # Сохраняем сокращение основного плана для исходных неравных цен при поиске в средних.
     prices = costs if search_costs is None else search_costs
     if search_costs is not None:
         options['score_costs'] = costs
     return _run_candidate_plan(field, prices, plan, pool, scores, gpu_pair, **options)
 
 
-def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None, *, repeat=None,
-                        on_primary_done=None, score_costs=None):
-    """Возвращает победителя исходного плана. В repeat передаются цены, план, список для победителя повтора
-    и при диагностике список для оценок. on_primary_done получает исходного победителя перед общей доводкой.
+def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None, *, score_costs=None):
+    """Возвращает победителя плана и при диагностике добавляет оценки готовых вариантов в scores.
     score_costs задаёт цены отбора готовых вариантов; сами методы работают в costs."""
-    first_count = len(plan)
-    winners = [[], []]
-    keys = [None, None]
-    score_lists = [scores, None]
+    winners = []
+    best_key = None
     options = {'gpu_pair': gpu_pair} if gpu_pair else {}
-    if repeat is not None:
-        prices, extra, winners[1], *extra_scores = repeat
-        if extra_scores:
-            score_lists[1] = extra_scores[0]
-        plan = plan + extra
-        gpu = {i for i, (_, kind, param) in enumerate(plan)
-               if kind == 'reach_gpu' or kind == 'rounds' and param[-1] is True}
-        options.update(repeat=(first_count, prices, gpu))
-
-        def primary_finished():
-            """Передаёт исходный путь на доводку и освобождает ссылку до окончания второго плана."""
-            on_primary_done(winners[0])
-            winners[0].clear()
-
-        if on_primary_done is not None:
-            options['on_primary_done'] = primary_finished
 
     def accept(k, variant):
         """Принимает результаты задачи k; сохраняет победителя и, если нужны, оценки остальных вариантов."""
+        nonlocal best_key
         if variant is None:
             return
-        stage = int(k >= first_count)
-        scored = score_lists[stage]
         moves, winner, values = variant
         for index, value in values:
             name = _method_name(*plan[k], index)
-            if scored is not None:
-                scored.append((value, name))
+            if scores is not None:
+                scores.append((value, name))
             if index != winner:
                 continue
             # Порядок завершения процессов не должен менять победителя при равной F.
             key = (value, -k, -index)
-            if value > -float('inf') and (keys[stage] is None or key > keys[stage]):
-                keys[stage] = key
-                winners[stage][:] = [(moves, name)]
+            if value > -float('inf') and (best_key is None or key > best_key):
+                best_key = key
+                winners[:] = [(moves, name)]
 
     # Миллионные пути проигравших вариантов освобождаются до завершения остальных задач.
     scoring = () if score_costs is None else (score_costs,)
     _run(field, costs, [(title, _best_candidates, (kind, param, *scoring)) for title, kind, param in plan], pool,
          on_result=accept, **options)
-    return winners[0]
+    return winners
 
 
 def _method_name(title, kind, param, index=0):
@@ -2820,7 +2743,7 @@ def _available_memory():
         return None
 
 
-def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, *, repeat=None, on_primary_done=None):
+def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None):
     """Результаты задач tasks (заголовок, функция, параметры: функция(field, costs, *параметры)) в том же порядке:
     одновременно в процессах pool или, если pool нет, по очереди в этом процессе. Задачи в конце списка начинаются
     первыми: там самые долгие и выгодные (без предела времени в процессах в конце не ждать одной долгой,
@@ -2831,9 +2754,7 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, *, repea
     on_result - необязательный обработчик (индекс задачи, результат) в вызывающем процессе:
     с ним результаты сразу передаются обработчику, а возвращаемый список остаётся заполненным None.
     gpu_pair — индексы двух GPU-вариантов _best_candidates одной доски. Второй получает свободный процесс
-    после доставки первого ответа, пока есть работа на CPU и время на следующую задачу.
-    Для общего пула repeat задаёт границу планов, цены повторов и индексы задач GPU. on_primary_done
-    вызывается после выдачи свободных работников и приёма всех результатов исходного плана."""
+    после доставки первого ответа, пока есть работа на CPU и время на следующую задачу."""
     global interrupted
     results = [None] * len(tasks)
     if pool is None:
@@ -2852,38 +2773,23 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, *, repea
     # предел передаётся по часам time.time(): у процессов они общие, а отсчёт time.monotonic() может быть у каждого
     # свой. Первые workers задач (по одной на процесс) начинаются сразу
     until = None if deadline is None else time.time() + _time_left()
-    first_count, other_costs, gpu = repeat if repeat is not None else (len(tasks), None, set())
 
     def submit(k, start):
         """Отдаёт процессу штатные аргументы задачи k и границу её старта."""
         _, func, args = tasks[k]
-        fees = costs if k < first_count else other_costs
-        return pool.submit(_task, until, reserve, start, func, field, fees, *args)
+        return pool.submit(_task, until, reserve, start, func, field, costs, *args)
 
-    pending = [k for k in range(first_count) if not gpu_pair or k != gpu_pair[1]]
-    repeats = list(range(first_count, len(tasks)))
-    total = len(pending) + len(repeats)
+    pending = [k for k in range(len(tasks)) if not gpu_pair or k != gpu_pair[1]]
+    total = len(pending)
     futures = {}
-    polishing = False
 
     def fill(start):
         """Выдаёт готовые задачи в свободные процессы, сохраняя исходную последовательность поисков одной GPU."""
-        while len(futures) < workers:
-            active_gpu = not gpu.isdisjoint(futures.values())
-            if repeats and not active_gpu and gpu.isdisjoint(pending) and repeats[-1] in gpu:
-                # Карта свободна, а выдача очередной задачи CPU отложила бы широкий луч до следующего ответа.
-                k = repeats.pop()
-            elif pending:
-                k = pending.pop()
-            else:
-                slot = next((i for i in range(len(repeats)-1, -1, -1)
-                             if not active_gpu or repeats[i] not in gpu), None)
-                if slot is None:
-                    break
-                k = repeats.pop(slot)
-            futures[submit(k, start if k < first_count else TASK_START_SHARE)] = k
+        while pending and len(futures) < workers:
+            k = pending.pop()
+            futures[submit(k, start)] = k
 
-    if repeat is not None or gpu_pair:
+    if gpu_pair:
         fill(FIRST_START_SHARE)
     else:
         for i, k in enumerate(reversed(pending)):
@@ -2891,8 +2797,8 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, *, repea
 
     def completed():
         """Выдаёт готовые Future. В паре GPU свободный процесс получает новый вариант сразу после первого."""
-        nonlocal total, on_primary_done, polishing
-        if gpu_pair is None and repeat is None:
+        nonlocal total
+        if gpu_pair is None:
             yield from as_completed(futures, timeout=_time_left())
             return
         while futures:
@@ -2905,18 +2811,11 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, *, repea
                 yield future   # сначала передаём результат родителю, даже если второй поиск прервётся
                 del future
                 left = _time_left()
-                if follow and (pending or any(k < first_count and not f.done() for f, k in futures.items())) and (
+                if follow and (pending or any(not f.done() for f in futures)) and (
                         left is None or left > TASK_START_SHARE * reserve):
                     pending.append(gpu_pair[1])
                     total += 1
                 fill(TASK_START_SHARE)
-                if on_primary_done is not None and not pending and all(k >= first_count for k in futures.values()):
-                    polishing = True
-                    on_primary_done()
-                    polishing = False
-                    on_primary_done = None
-                    if futures:
-                        _report('Выровненные цены: завершение параллельных поисков', True)
                 break   # новая задача появится в следующем as_completed
             else:
                 return
@@ -2936,15 +2835,10 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, *, repea
             done += 1
             _report(f'готово {done} из {total}')
     except TimeoutError:
-        if polishing:
-            raise
         interrupted = True
         _stop(pool)
         _report(f'готово {done} из {total}, время вышло')
     except KeyboardInterrupt:
-        if polishing:
-            # Прерывание самой доводки должно дойти до CLI, иначе он начнёт доводить тот же путь повторно.
-            raise
         _stop(pool)
         _report(f'готово {done} из {total}, остановка пользователем')
     return results
@@ -3732,7 +3626,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         return out
 
     if gpu:     # те же ходы на видеокарте
-        best = _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, (SX, SY, M) if pull else None,
+        best = _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, C, (SX, SY, M) if pull else None,
                            offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of if spread else None,
                            cap if spread else 0, (c_up, c_down, c_left, c_right), far, unit, pull, even, width, adapt,
                            reach * unit, stall, prefix, levels)
@@ -3989,7 +3883,7 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
     return tuple(int(v) for v in info[fastbeam.BEST_H:fastbeam.BEST_I + 1])
 
 
-def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, G, C, sums, offs, valid, step, home_r, home_c,
+def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, C, sums, offs, valid, step, home_r, home_c,
                 cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even, width, adapt=None, reach=0,
                 stall=BEAM_STALL, prefix=None, levels=None):
     """Ходы beam на видеокарте (gpubeam.Beam) пачками, как _fast_levels: между пачками - проверка предела времени
