@@ -1,0 +1,102 @@
+[
+  {
+    "name": "square10_extreme_h",
+    "M": -271581,
+    "X": -400926,
+    "delta": 129345,
+    "delta_counts": {
+      "U": -315,
+      "D": -315,
+      "L": -107,
+      "R": -107
+    },
+    "route_sha256": {
+      "M": "989683ee999a03d53c62ebf8820984e62d383508d4dfa055fc56c75918ce3172",
+      "X": "3e9fc48b856ed0a4a250c8bc32c79f01c73cb80701c9c9d1a5ec41fab011905e"
+    }
+  },
+  {
+    "name": "square10_extreme_v",
+    "M": -295710,
+    "X": -434442,
+    "delta": 138732,
+    "delta_counts": {
+      "U": -115,
+      "D": -115,
+      "L": -244,
+      "R": -244
+    },
+    "route_sha256": {
+      "M": "f9b9573426faf01273a7be36150907786ab3217c39baaeb454e79c38b99742b5",
+      "X": "77fa6f85a7149a2d0b2ee46647df4d8ff72b0f62c6757eb415033e5cc1035362"
+    }
+  },
+  {
+    "name": "square10_extreme_h_10",
+    "M": -2941944,
+    "X": -4082826,
+    "delta": 1140882,
+    "delta_counts": {
+      "U": -294,
+      "D": -294,
+      "L": -95,
+      "R": -95
+    },
+    "forecast": 1284945,
+    "route_sha256": {
+      "M": "f8371ebfe8dd3fb229e4f2c7fad64089fd3761b24f0decc0ac66c0a58fa7e079",
+      "X": "3e9fc48b856ed0a4a250c8bc32c79f01c73cb80701c9c9d1a5ec41fab011905e"
+    }
+  },
+  {
+    "name": "square10_extreme_v_10",
+    "M": -3063879,
+    "X": -4420542,
+    "delta": 1356663,
+    "delta_counts": {
+      "U": -113,
+      "D": -113,
+      "L": -221,
+      "R": -221
+    },
+    "forecast": 1380732,
+    "route_sha256": {
+      "M": "dd32a92139837d4aaf071603195733f19f31eb3092d91ea2a6e50bb7113df76d",
+      "X": "77fa6f85a7149a2d0b2ee46647df4d8ff72b0f62c6757eb415033e5cc1035362"
+    }
+  },
+  {
+    "name": "square10_extreme_h_100",
+    "M": -29500944,
+    "X": -40901826,
+    "delta": 11400882,
+    "delta_counts": {
+      "U": -294,
+      "D": -294,
+      "L": -95,
+      "R": -95
+    },
+    "forecast": 12840945,
+    "route_sha256": {
+      "M": "f8371ebfe8dd3fb229e4f2c7fad64089fd3761b24f0decc0ac66c0a58fa7e079",
+      "X": "3e9fc48b856ed0a4a250c8bc32c79f01c73cb80701c9c9d1a5ec41fab011905e"
+    }
+  },
+  {
+    "name": "square10_extreme_v_100",
+    "M": -30720879,
+    "X": -44281542,
+    "delta": 13560663,
+    "delta_counts": {
+      "U": -113,
+      "D": -113,
+      "L": -221,
+      "R": -221
+    },
+    "forecast": 13800732,
+    "route_sha256": {
+      "M": "dd32a92139837d4aaf071603195733f19f31eb3092d91ea2a6e50bb7113df76d",
+      "X": "77fa6f85a7149a2d0b2ee46647df4d8ff72b0f62c6757eb415033e5cc1035362"
+    }
+  }
+]

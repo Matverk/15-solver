@@ -1650,17 +1650,24 @@ def _solve(field, costs, rounds=True):
     outer = reserve
     reserve = max(reserve, RESERVE_BASE + RESERVE_FACTOR * spent)
     pool = _pool(workers) if workers > 1 and field.size >= PARALLEL_MIN_CELLS else None
-    balanced = _balanced_prices(costs) if _force and rounds else None
-    repeat_plan = []
-    capture = {'repeat_plan': repeat_plan} if balanced is not None else {}
-    repeat_found = []
-    primary_done = False
-    in_primary = False
-
-    def finish_primary(found):
-        """Доводит победителя исходного плана, пока свободные работники выполняют повтор."""
-        nonlocal best, method, primary_done, in_primary
-        in_primary = True
+    # Один план в средних ценах заменяет исходный поиск и повтор с балансом осей.
+    # Целая арифметика округляет половину вверх без переполнения суммы int64.
+    plan_costs = costs
+    if _force and rounds:
+        mean = (sum(map(int, costs)) + 2) // 4
+        plan_costs = np.full(4, mean, dtype=np.int64)
+    try:
+        try:
+            found = _solve_candidates(field, costs, full, rounds, pool, edge, spread, first, auto,
+                                      search_costs=plan_costs)
+        except (Exception, KeyboardInterrupt) as error:
+            if pool is None or isinstance(error, KeyboardInterrupt):
+                raise
+            # Освобождаем GPU перед штатным последовательным повтором при отказе пула.
+            _stop(pool)
+            pool = None
+            found = _solve_candidates(field, costs, full, rounds, None, edge, spread, first, auto,
+                                      search_costs=plan_costs)
         top = _score(field, costs, best)
         for moves, name in found:
             if moves is not None:
@@ -1670,42 +1677,8 @@ def _solve(field, costs, rounds=True):
         found.clear()
         moves = None  # освобождаем проигравший длинный путь до доводки
         best = _final_polish(field, costs, best)
-        in_primary = False
-        primary_done = True
-
-    overlap = balanced is not None and pool is not None
-    if overlap:
-        capture.update(repeat=(balanced, repeat_plan, repeat_found), on_primary_done=finish_primary)
-    try:
-        try:
-            found = _solve_candidates(field, costs, full, rounds, pool, edge, spread, first, auto, **capture)
-        except (Exception, KeyboardInterrupt) as error:
-            if pool is None:
-                raise
-            if in_primary:
-                _stop(pool)
-                pool = None
-                raise
-            if isinstance(error, KeyboardInterrupt):
-                raise
-            # процессы не запустились или прервались (например, программа, вызвавшая решатель, запускает свой код
-            # без проверки __name__ == '__main__') - по очереди в этом процессе
-            _stop(pool)  # освободить GPU до повторного запуска способов в родительском процессе
-            pool = None
-            repeat_plan.clear()
-            overlap = False
-            primary_done = False
-            capture = {'repeat_plan': repeat_plan} if balanced is not None else {}
-            found = _solve_candidates(field, costs, full, rounds, None, edge, spread, first, auto, **capture)
-        if not primary_done:
-            finish_primary(found)
-        del found
-        # Даже если другая задача исчерпала срок, доставленный полный путь участвует в выборе.
-        if repeat_found:
-            best, method = _compare_repeat(field, costs, best, method, repeat_found)
-            repeat_found.clear()
         if rounds and (deadline is None or _time_left() > TASK_START_SHARE * reserve):
-            best, method = _refine_answer(field, costs, best, method, balanced, [] if overlap else repeat_plan, pool)
+            best, method = _refine_answer(field, costs, best, method, None, [], pool)
     finally:
         reserve = outer
         if pool is not None:
@@ -1786,7 +1759,7 @@ def _balanced_beam(kind, param, fixed_first=None):
 
 
 def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False, scores=None,
-                      repeat_plan=None, repeat=None, on_primary_done=None):
+                      repeat_plan=None, repeat=None, on_primary_done=None, search_costs=None):
     """Лучшее решение поля способами, кроме сборки и жадной установки (их даёт _solve_general), каждое доведено
     глубокой переоптимизацией (_candidates), по порядку: распутывание, лучевые поиски (у нерешаемого поля - ещё
     и к фишке в углу), поиски «сначала дальние фишки», варианты большого поля (full - полная сборка окупается,
@@ -1799,7 +1772,8 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     pool - процессы, где способы решаются одновременно (ответы те же: каждый решается сам по себе);
     None - по очереди в этом процессе. Возвращает список из одного (ходы, название) либо пустой список.
     scores - необязательный список, в который добавляются (F, название) всех готовых вариантов без их ходов.
-    В repeat_plan, если он передан, записывает параметры выбранных лучей для повторного поиска с другими ценами."""
+    В repeat_plan, если он передан, записывает параметры выбранных лучей для повторного поиска с другими ценами.
+    search_costs задаёт цены исполнения; состав плана и отбор готовых путей определяются исходными costs."""
     solvable = ch.is_solvable(field)
     plan = []   # способы по порядку: (заголовок, вид, параметр) для _candidates
     gpu_pair = None
@@ -1932,12 +1906,18 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         repeat_plan.extend(task for k, task in enumerate(plan) if _balanced_beam(*task[1:], fixed_first)
                            and (gpu_pair is None or k != gpu_pair[1]))
     options = {'repeat': repeat, 'on_primary_done': on_primary_done} if repeat is not None and repeat_plan else {}
-    return _run_candidate_plan(field, costs, plan, pool, scores, gpu_pair, **options)
+    # Сохраняем сокращение первого плана для исходных неравных цен при поиске в средних.
+    prices = costs if search_costs is None else search_costs
+    if search_costs is not None:
+        options['score_costs'] = costs
+    return _run_candidate_plan(field, prices, plan, pool, scores, gpu_pair, **options)
 
 
-def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None, *, repeat=None, on_primary_done=None):
+def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None, *, repeat=None,
+                        on_primary_done=None, score_costs=None):
     """Возвращает победителя исходного плана. В repeat передаются цены, план, список для победителя повтора
-    и при диагностике список для оценок. on_primary_done получает исходного победителя перед общей доводкой."""
+    и при диагностике список для оценок. on_primary_done получает исходного победителя перед общей доводкой.
+    score_costs задаёт цены отбора готовых вариантов; сами методы работают в costs."""
     first_count = len(plan)
     winners = [[], []]
     keys = [None, None]
@@ -1980,7 +1960,8 @@ def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None, *,
                 winners[stage][:] = [(moves, name)]
 
     # Миллионные пути проигравших вариантов освобождаются до завершения остальных задач.
-    _run(field, costs, [(title, _best_candidates, (kind, param)) for title, kind, param in plan], pool,
+    scoring = () if score_costs is None else (score_costs,)
+    _run(field, costs, [(title, _best_candidates, (kind, param, *scoring)) for title, kind, param in plan], pool,
          on_result=accept, **options)
     return winners[0]
 
@@ -2322,19 +2303,21 @@ def _candidates(field, costs, kind, param):
     return done
 
 
-def _best_candidates(field, costs, kind, param):
+def _best_candidates(field, costs, kind, param, score_costs=None):
     """Для поля field с ценами costs выбирает лучший окончательный вариант метода (kind, param).
     Возвращает (ходы, индекс варианта, список (индекс, F)); при отсутствии допустимого ответа первые два
     элемента равны None. Оценки всех полученных вариантов сохраняются для отчёта методов.
+    score_costs отделяет цены выбора готового пути от costs, используемых поиском и доводкой.
     """
+    ranking = {} if score_costs is None else {'score_costs': score_costs}
     eligible = kind in ('far', 'reach', 'reach_gpu', 'rounds') or (kind == 'begin' and param[0] == 'beam')
     if not eligible:
-        return _rank_candidates(field, costs, kind, param)
+        return _rank_candidates(field, costs, kind, param, **ranking)
     # К моменту возврата в родительский процесс история луча уже освобождена. Сравнение делаем в работнике.
     prefix = beamprefix.BeamPrefix(field, costs, _force, beamprefix.BY_BOUND if _force else beamprefix.BY_SCORE)
     token = beamprefix.current.set(prefix)
     try:
-        best, index, values = _rank_candidates(field, costs, kind, param)
+        best, index, values = _rank_candidates(field, costs, kind, param, **ranking)
     finally:
         beamprefix.current.reset(token)
     top = max((v for _, v in values), default=-float('inf'))
@@ -2351,30 +2334,39 @@ def _best_candidates(field, costs, kind, param):
         if not late:
             moves = _complete(field, costs, moves)
             moves = best_prefix(field, costs, deep_polish(field, costs, moves))
-        value = _score(field, costs, moves)
+        value = _score(field, costs if score_costs is None else score_costs, moves)
         values.append((candidate_index, value))
         if value > top:
             best, index, top = moves, candidate_index, value
     return best, index, values
 
 
-def _rank_candidates(field, costs, kind, param):
-    """Для исходных вариантов метода возвращает лучший путь, его индекс и оценки, включая локальную склейку."""
+def _rank_candidates(field, costs, kind, param, score_costs=None):
+    """Возвращает лучший путь и оценки; score_costs меняет только отбор готовых путей, включая склейку."""
     found = _candidates(field, costs, kind, param)
     values = [(index, _score(field, costs, moves)) for index, moves in enumerate(found) if moves is not None]
     winner = max(values, key=lambda pair: pair[1], default=None)
     if winner is None or winner[1] == -float('inf'):
         return None, None, values
-    # Остальные миллионные пути не нужны родителю: их сериализация создаёт ещё одну большую копию.
-    index = winner[0]   # max сохраняет первый вариант при равной F, как прежний выбор в _solve.
+    index = winner[0]
+    joined = None
     if _force and kind == 'rounds':
-        # До отправки победителя работник ещё видит разные полные пути и может соединить их дешевле.
+        # Склейка остаётся частью поиска: ей нужны согласованные средние цены и оценки.
         joined = pathsplice.best_splice(field, costs, found, values, index, deadline, reserve)
+    if score_costs is None:
         if joined is not None:
-            # Отдельный индекс показывает, какой стык дал победителя до общей доводки.
             moves, value, index = joined
             return moves, index, values + [(index, value)]
-    return found[index], index, values
+        return found[index], index, values
+    # До освобождения проигравших путей сравниваем все готовые варианты в исходных ценах.
+    values = [(i, _score(field, score_costs, moves)) for i, moves in enumerate(found) if moves is not None]
+    if joined is not None:
+        values.append((joined[2], _score(field, score_costs, joined[0])))
+    index, value = max(values, key=lambda pair: pair[1])
+    if value == -float('inf'):
+        return None, None, values
+    moves = joined[0] if joined is not None and index == joined[2] else found[index]
+    return moves, index, values
 
 
 def _solve_general(field, costs, details=False):

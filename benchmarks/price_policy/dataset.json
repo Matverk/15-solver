@@ -1,0 +1,1532 @@
+[
+  {
+    "name": "square16_03",
+    "group": "785a18cc2a39c1bd06f09c0190ba19e65afdd32e5a473a9dc56c827cb2cf3327",
+    "split": "train",
+    "prices": [
+      0,
+      6,
+      1,
+      3
+    ],
+    "shape": [
+      16,
+      16
+    ],
+    "input_sha256": "c6dcda879c58daf1df0c7f86ca56ca9b7fc33a55e9aa7a40d994e03898314c30",
+    "features": {
+      "axis_ratio": 1.5,
+      "log_axis_ratio": 0.33647223662121295,
+      "axis_contrast": 0.2,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 5.54907608489522,
+      "short_side": 16,
+      "aspect": 1.0,
+      "misplaced_fraction": 0.9882352941176471,
+      "mean_distance": 9.764705882352942,
+      "expensive_md_share": 0.5036144578313253,
+      "expensive_need_share": 0.4978723404255319,
+      "expensive_distance": 0.32784313725490194,
+      "cheap_distance": 0.32313725490196077,
+      "expensive_conflicts": 0.00784313725490196,
+      "cheap_conflicts": 0.00784313725490196,
+      "conflict_share": 0.5,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 6,
+      "horizontal_sum": 4,
+      "md_vertical": 1254,
+      "md_horizontal": 1236,
+      "row_conflicts": 2,
+      "column_conflicts": 2
+    },
+    "costs": {
+      "M": 10324,
+      "X": 10068
+    },
+    "losses": {
+      "M": 0.02542709574890743,
+      "X": 0.0
+    }
+  },
+  {
+    "name": "dense16",
+    "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+    "split": "train",
+    "prices": [
+      0,
+      6,
+      1,
+      3
+    ],
+    "shape": [
+      16,
+      16
+    ],
+    "input_sha256": "a02e4153e1d3bcf27eca553590416f4c6cf81e7cc8bf4f955281ae39f71318e5",
+    "features": {
+      "axis_ratio": 1.5,
+      "log_axis_ratio": 0.33647223662121295,
+      "axis_contrast": 0.2,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 5.54907608489522,
+      "short_side": 16,
+      "aspect": 1.0,
+      "misplaced_fraction": 1.0,
+      "mean_distance": 10.501960784313725,
+      "expensive_md_share": 0.4839432412247946,
+      "expensive_need_share": 0.49156118143459915,
+      "expensive_distance": 0.3388235294117647,
+      "cheap_distance": 0.36130718954248364,
+      "expensive_conflicts": 0.023529411764705882,
+      "cheap_conflicts": 0.00392156862745098,
+      "conflict_share": 0.8571428571428571,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 6,
+      "horizontal_sum": 4,
+      "md_vertical": 1296,
+      "md_horizontal": 1382,
+      "row_conflicts": 6,
+      "column_conflicts": 1
+    },
+    "costs": {
+      "M": 10902,
+      "X": 10928
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.002384883507613282
+    }
+  },
+  {
+    "name": "patch16",
+    "group": "31d1ca5db108b3a766ca54ad9e5f34bc0b4ae7ce07b4672c9fafef6daaaed829",
+    "split": "train",
+    "prices": [
+      0,
+      1,
+      0,
+      61
+    ],
+    "shape": [
+      16,
+      16
+    ],
+    "input_sha256": "1d03851242b928887d4903c33c4a04c6393c185cc4476f79e96a988f5faf2de6",
+    "features": {
+      "axis_ratio": 61.0,
+      "log_axis_ratio": 3.4339872044851463,
+      "axis_contrast": 0.967741935483871,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 5.54907608489522,
+      "short_side": 16,
+      "aspect": 1.0,
+      "misplaced_fraction": 0.054901960784313725,
+      "mean_distance": 0.1607843137254902,
+      "expensive_md_share": 0.43902439024390244,
+      "expensive_need_share": 0.4583333333333333,
+      "expensive_distance": 0.004705882352941176,
+      "cheap_distance": 0.006013071895424837,
+      "expensive_conflicts": 0.00392156862745098,
+      "cheap_conflicts": 0.0,
+      "conflict_share": 1.0,
+      "disorder_span": 0.0625,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 1,
+      "horizontal_sum": 61,
+      "md_vertical": 23,
+      "md_horizontal": 18,
+      "row_conflicts": 0,
+      "column_conflicts": 1
+    },
+    "costs": {
+      "M": 686,
+      "X": 686
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.0
+    }
+  },
+  {
+    "name": "axes15",
+    "group": "90e7db340ed1fd8ecbcee0859f6ce9401b159c436ef70bc44f9f634221f419de",
+    "split": "train",
+    "prices": [
+      2,
+      2,
+      7,
+      7
+    ],
+    "shape": [
+      15,
+      15
+    ],
+    "input_sha256": "5dfa57c510d0adb71fb07d84df0db0fd1b3d2ed76c90cbfe3db020aca2814e58",
+    "features": {
+      "axis_ratio": 3.5,
+      "log_axis_ratio": 1.0986122886681098,
+      "axis_contrast": 0.5555555555555556,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 5.420534999272286,
+      "short_side": 15,
+      "aspect": 1.0,
+      "misplaced_fraction": 1.0,
+      "mean_distance": 9.973214285714286,
+      "expensive_md_share": 0.4803043867502238,
+      "expensive_need_share": 0.49521531100478466,
+      "expensive_distance": 0.34215561224489793,
+      "cheap_distance": 0.37021683673469385,
+      "expensive_conflicts": 0.013392857142857142,
+      "cheap_conflicts": 0.0,
+      "conflict_share": 1.0,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 4,
+      "horizontal_sum": 14,
+      "md_vertical": 1161,
+      "md_horizontal": 1073,
+      "row_conflicts": 0,
+      "column_conflicts": 3
+    },
+    "costs": {
+      "M": 16479,
+      "X": 19111
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.15971842951635415
+    }
+  },
+  {
+    "name": "square10",
+    "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+    "split": "train",
+    "prices": [
+      17,
+      5,
+      8,
+      12
+    ],
+    "shape": [
+      10,
+      10
+    ],
+    "input_sha256": "6972e7839f20c7e05f52ba83201e79431fb91868b890575bd8002985aa22b324",
+    "features": {
+      "axis_ratio": 1.1,
+      "log_axis_ratio": 0.09097177820572666,
+      "axis_contrast": 0.047619047619047616,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 4.61512051684126,
+      "short_side": 10,
+      "aspect": 1.0,
+      "misplaced_fraction": 0.98989898989899,
+      "mean_distance": 6.343434343434343,
+      "expensive_md_share": 0.5302547770700637,
+      "expensive_need_share": 0.5028248587570622,
+      "expensive_distance": 0.37373737373737376,
+      "cheap_distance": 0.33108866442199775,
+      "expensive_conflicts": 0.010101010101010102,
+      "cheap_conflicts": 0.020202020202020204,
+      "conflict_share": 0.3333333333333333,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 22,
+      "horizontal_sum": 20,
+      "md_vertical": 333,
+      "md_horizontal": 295,
+      "row_conflicts": 1,
+      "column_conflicts": 2
+    },
+    "costs": {
+      "M": 10771,
+      "X": 11051
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.025995729273048
+    }
+  },
+  {
+    "name": "dense12",
+    "group": "2e7ebfd03e8cb1374a6963680b0daa40127c7a72d0e27c37b94585f0ba93aa3c",
+    "split": "train",
+    "prices": [
+      5,
+      1,
+      7,
+      2
+    ],
+    "shape": [
+      12,
+      19
+    ],
+    "input_sha256": "c505399fed57b469bb28cd31ffcacad0a9039f1c2f4f77ede1e8b40e21c234e3",
+    "features": {
+      "axis_ratio": 1.5,
+      "log_axis_ratio": 0.35667494393873267,
+      "axis_contrast": 0.2,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 5.43372200355424,
+      "short_side": 12,
+      "aspect": 1.5833333333333333,
+      "misplaced_fraction": 0.9911894273127754,
+      "mean_distance": 10.810572687224669,
+      "expensive_md_share": 0.6022819885900571,
+      "expensive_need_share": 0.5047619047619047,
+      "expensive_distance": 0.36172295643661284,
+      "cheap_distance": 0.3908690428514217,
+      "expensive_conflicts": 0.013215859030837005,
+      "cheap_conflicts": 0.01762114537444934,
+      "conflict_share": 0.42857142857142855,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.5833333333333333,
+      "vertical_sum": 6,
+      "horizontal_sum": 9,
+      "md_vertical": 976,
+      "md_horizontal": 1478,
+      "row_conflicts": 4,
+      "column_conflicts": 3
+    },
+    "costs": {
+      "M": 15939,
+      "X": 16086
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.00922266139657444
+    }
+  },
+  {
+    "name": "patch18_03",
+    "group": "59b2980de5e4276b1367ac51b630935a9d4249e118aa78da997f1664b6822cee",
+    "split": "train",
+    "prices": [
+      9,
+      2,
+      0,
+      4
+    ],
+    "shape": [
+      18,
+      20
+    ],
+    "input_sha256": "e18c11d912eb01734b8c2959ec25e01cfd2a710f111b6833d71d6f6cbdd2f791",
+    "features": {
+      "axis_ratio": 2.75,
+      "log_axis_ratio": 0.8754687373539001,
+      "axis_contrast": 0.4666666666666667,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 5.8888779583328805,
+      "short_side": 18,
+      "aspect": 0.9,
+      "misplaced_fraction": 0.6128133704735376,
+      "mean_distance": 6.286908077994429,
+      "expensive_md_share": 0.4931324767390341,
+      "expensive_need_share": 0.49878345498783455,
+      "expensive_distance": 0.18236932656070784,
+      "cheap_distance": 0.1677173434980208,
+      "expensive_conflicts": 0.008356545961002786,
+      "cheap_conflicts": 0.005571030640668524,
+      "conflict_share": 0.6,
+      "disorder_span": 0.6222222222222222,
+      "disorder_aspect": 0.875,
+      "vertical_sum": 11,
+      "horizontal_sum": 4,
+      "md_vertical": 1113,
+      "md_horizontal": 1144,
+      "row_conflicts": 3,
+      "column_conflicts": 2
+    },
+    "costs": {
+      "M": 13839,
+      "X": 15659
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.13151239251390998
+    }
+  },
+  {
+    "name": "dense20_skew",
+    "group": "7f729f60045886617d50c1a1a51ee738f902f7d2fefd4cd447bde9f75bec0488",
+    "split": "train",
+    "prices": [
+      3,
+      7,
+      11,
+      2
+    ],
+    "shape": [
+      20,
+      20
+    ],
+    "input_sha256": "121982d3dd6547263e7dcc8d859fc1631ffcd81cf03c6f0553c3bfbf627172b1",
+    "features": {
+      "axis_ratio": 1.3,
+      "log_axis_ratio": 0.24116205681688774,
+      "axis_contrast": 0.13043478260869565,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 5.993961427306569,
+      "short_side": 20,
+      "aspect": 1.0,
+      "misplaced_fraction": 0.9949874686716792,
+      "mean_distance": 13.446115288220552,
+      "expensive_md_share": 0.5027027027027027,
+      "expensive_need_share": 0.5006553079947575,
+      "expensive_distance": 0.3557578155916106,
+      "cheap_distance": 0.3519324627357868,
+      "expensive_conflicts": 0.010025062656641603,
+      "cheap_conflicts": 0.007518796992481203,
+      "conflict_share": 0.5714285714285714,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 10,
+      "horizontal_sum": 13,
+      "md_vertical": 2668,
+      "md_horizontal": 2697,
+      "row_conflicts": 3,
+      "column_conflicts": 4
+    },
+    "costs": {
+      "M": 48734,
+      "X": 50701
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.040361964952599826
+    }
+  },
+  {
+    "name": "split22",
+    "group": "85645f3f4c78d43911d8578e7e42824e35c63fd2c662bac79414a1ed5225b841",
+    "split": "train",
+    "prices": [
+      4,
+      1,
+      8,
+      2
+    ],
+    "shape": [
+      22,
+      27
+    ],
+    "input_sha256": "bf2630c959895d7bb8a4aed6617631906a7f4b4150087d80406dd62b9228fbe8",
+    "features": {
+      "axis_ratio": 2.0,
+      "log_axis_ratio": 0.6061358035703157,
+      "axis_contrast": 0.3333333333333333,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 6.38856140554563,
+      "short_side": 22,
+      "aspect": 1.2272727272727273,
+      "misplaced_fraction": 0.28836424957841483,
+      "mean_distance": 2.3322091062394605,
+      "expensive_md_share": 0.5661605206073753,
+      "expensive_need_share": 0.5096153846153846,
+      "expensive_distance": 0.05078479699053055,
+      "cheap_distance": 0.0481811611659841,
+      "expensive_conflicts": 0.0016863406408094434,
+      "cheap_conflicts": 0.00505902192242833,
+      "conflict_share": 0.25,
+      "disorder_span": 0.9191919191919192,
+      "disorder_aspect": 1.2380952380952381,
+      "vertical_sum": 5,
+      "horizontal_sum": 10,
+      "md_vertical": 600,
+      "md_horizontal": 783,
+      "row_conflicts": 3,
+      "column_conflicts": 1
+    },
+    "costs": {
+      "M": 9077,
+      "X": 9212
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.014872755315632919
+    }
+  },
+  {
+    "name": "patch32",
+    "group": "13b3c546acef3e925d43db9f2084c8d9b8d5fd6c3576d48c2da30a366f4d6a80",
+    "split": "train",
+    "prices": [
+      7,
+      0,
+      3,
+      10
+    ],
+    "shape": [
+      32,
+      36
+    ],
+    "input_sha256": "1a9aa1afd650d38e27c984c3bb9d43156509ce7e365f5834e31a2898ebc2ace2",
+    "features": {
+      "axis_ratio": 1.8571428571428572,
+      "log_axis_ratio": 0.5596157879354227,
+      "axis_contrast": 0.3,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 7.050122520269059,
+      "short_side": 32,
+      "aspect": 1.125,
+      "misplaced_fraction": 0.12250217202432667,
+      "mean_distance": 0.9687228496959166,
+      "expensive_md_share": 0.536322869955157,
+      "expensive_need_share": 0.5019157088122606,
+      "expensive_distance": 0.014844234826858631,
+      "cheap_distance": 0.014489504217931111,
+      "expensive_conflicts": 0.0017376194613379669,
+      "cheap_conflicts": 0.0026064291920069507,
+      "conflict_share": 0.4,
+      "disorder_span": 0.12413194444444445,
+      "disorder_aspect": 1.1818181818181819,
+      "vertical_sum": 7,
+      "horizontal_sum": 13,
+      "md_vertical": 517,
+      "md_horizontal": 598,
+      "row_conflicts": 3,
+      "column_conflicts": 2
+    },
+    "costs": {
+      "M": 9322,
+      "X": 9442
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.012872774082814847
+    }
+  },
+  {
+    "name": "square10_extreme_h",
+    "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+    "split": "train",
+    "prices": [
+      1,
+      2,
+      700,
+      500
+    ],
+    "shape": [
+      10,
+      10
+    ],
+    "input_sha256": "e47234a6a86052210e7298b80002c920543975933b8ab41573f79b87b5cf9e5d",
+    "features": {
+      "axis_ratio": 400.0,
+      "log_axis_ratio": 5.704615460960093,
+      "axis_contrast": 0.9950124688279302,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 4.61512051684126,
+      "short_side": 10,
+      "aspect": 1.0,
+      "misplaced_fraction": 0.98989898989899,
+      "mean_distance": 6.343434343434343,
+      "expensive_md_share": 0.4697452229299363,
+      "expensive_need_share": 0.4971751412429379,
+      "expensive_distance": 0.33108866442199775,
+      "cheap_distance": 0.37373737373737376,
+      "expensive_conflicts": 0.020202020202020204,
+      "cheap_conflicts": 0.010101010101010102,
+      "conflict_share": 0.6666666666666666,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 3,
+      "horizontal_sum": 1200,
+      "md_vertical": 333,
+      "md_horizontal": 295,
+      "row_conflicts": 1,
+      "column_conflicts": 2
+    },
+    "costs": {
+      "M": 281481,
+      "X": 410826
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.4595159175930169
+    }
+  },
+  {
+    "name": "square10_extreme_v",
+    "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+    "split": "train",
+    "prices": [
+      700,
+      500,
+      1,
+      2
+    ],
+    "shape": [
+      10,
+      10
+    ],
+    "input_sha256": "e0f15ca977cae2971903fb99d5d5acaabf9b889bcc52e342f5f5953e9880af9e",
+    "features": {
+      "axis_ratio": 400.0,
+      "log_axis_ratio": 5.704615460960093,
+      "axis_contrast": 0.9950124688279302,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 4.61512051684126,
+      "short_side": 10,
+      "aspect": 1.0,
+      "misplaced_fraction": 0.98989898989899,
+      "mean_distance": 6.343434343434343,
+      "expensive_md_share": 0.5302547770700637,
+      "expensive_need_share": 0.5028248587570622,
+      "expensive_distance": 0.37373737373737376,
+      "cheap_distance": 0.33108866442199775,
+      "expensive_conflicts": 0.010101010101010102,
+      "cheap_conflicts": 0.020202020202020204,
+      "conflict_share": 0.3333333333333333,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 1200,
+      "horizontal_sum": 3,
+      "md_vertical": 333,
+      "md_horizontal": 295,
+      "row_conflicts": 1,
+      "column_conflicts": 2
+    },
+    "costs": {
+      "M": 305610,
+      "X": 444342
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.4539511141651124
+    }
+  },
+  {
+    "name": "dense16_moderate_h",
+    "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+    "split": "train",
+    "prices": [
+      1,
+      2,
+      7,
+      5
+    ],
+    "shape": [
+      16,
+      16
+    ],
+    "input_sha256": "813f331f80e2ba7384295731bdff6babf83ab2fa384a59c11ae4f2c6a38f653f",
+    "features": {
+      "axis_ratio": 4.0,
+      "log_axis_ratio": 1.1786549963416462,
+      "axis_contrast": 0.6,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 5.54907608489522,
+      "short_side": 16,
+      "aspect": 1.0,
+      "misplaced_fraction": 1.0,
+      "mean_distance": 10.501960784313725,
+      "expensive_md_share": 0.5160567587752054,
+      "expensive_need_share": 0.5084388185654009,
+      "expensive_distance": 0.36130718954248364,
+      "cheap_distance": 0.3388235294117647,
+      "expensive_conflicts": 0.00392156862745098,
+      "cheap_conflicts": 0.023529411764705882,
+      "conflict_share": 0.14285714285714285,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 3,
+      "horizontal_sum": 12,
+      "md_vertical": 1296,
+      "md_horizontal": 1382,
+      "row_conflicts": 6,
+      "column_conflicts": 1
+    },
+    "costs": {
+      "M": 16416,
+      "X": 22803
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.3890716374269006
+    }
+  },
+  {
+    "name": "dense16_strong_h",
+    "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+    "split": "train",
+    "prices": [
+      1,
+      2,
+      70,
+      50
+    ],
+    "shape": [
+      16,
+      16
+    ],
+    "input_sha256": "9a11ddc2def97ab6fea5b2677d539bfcaebfb614aad5b331ef1370c2f4ec9db5",
+    "features": {
+      "axis_ratio": 40.0,
+      "log_axis_ratio": 3.4094961844768505,
+      "axis_contrast": 0.9512195121951219,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 5.54907608489522,
+      "short_side": 16,
+      "aspect": 1.0,
+      "misplaced_fraction": 1.0,
+      "mean_distance": 10.501960784313725,
+      "expensive_md_share": 0.5160567587752054,
+      "expensive_need_share": 0.5084388185654009,
+      "expensive_distance": 0.36130718954248364,
+      "cheap_distance": 0.3388235294117647,
+      "expensive_conflicts": 0.00392156862745098,
+      "cheap_conflicts": 0.023529411764705882,
+      "conflict_share": 0.14285714285714285,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 3,
+      "horizontal_sum": 120,
+      "md_vertical": 1296,
+      "md_horizontal": 1382,
+      "row_conflicts": 6,
+      "column_conflicts": 1
+    },
+    "costs": {
+      "M": 131799,
+      "X": 200226
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.5191769285047686
+    }
+  },
+  {
+    "name": "dense16_extreme_h",
+    "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+    "split": "train",
+    "prices": [
+      1,
+      2,
+      700,
+      500
+    ],
+    "shape": [
+      16,
+      16
+    ],
+    "input_sha256": "a6256fd413354a4bce660daf24d90a04848eee7ca9c2512e8fe384e408ef537d",
+    "features": {
+      "axis_ratio": 400.0,
+      "log_axis_ratio": 5.704615460960093,
+      "axis_contrast": 0.9950124688279302,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 5.54907608489522,
+      "short_side": 16,
+      "aspect": 1.0,
+      "misplaced_fraction": 1.0,
+      "mean_distance": 10.501960784313725,
+      "expensive_md_share": 0.5160567587752054,
+      "expensive_need_share": 0.5084388185654009,
+      "expensive_distance": 0.36130718954248364,
+      "cheap_distance": 0.3388235294117647,
+      "expensive_conflicts": 0.00392156862745098,
+      "cheap_conflicts": 0.023529411764705882,
+      "conflict_share": 0.14285714285714285,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 3,
+      "horizontal_sum": 1200,
+      "md_vertical": 1296,
+      "md_horizontal": 1382,
+      "row_conflicts": 6,
+      "column_conflicts": 1
+    },
+    "costs": {
+      "M": 1289019,
+      "X": 1951311
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.5137953746220963
+    }
+  },
+  {
+    "name": "dense36_axis",
+    "group": "0a56c67cd46096b868617945dacf3c4d32228aa312ab2314d53a62969c90cd52",
+    "split": "train",
+    "prices": [
+      9,
+      1,
+      1,
+      1
+    ],
+    "shape": [
+      36,
+      40
+    ],
+    "input_sha256": "63085a6aac959614cea30cc74c8e7d0db9f85c86611cdaca958a3c4a4bb36306",
+    "features": {
+      "axis_ratio": 5.0,
+      "log_axis_ratio": 1.2992829841302609,
+      "axis_contrast": 0.6666666666666666,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 7.273092595999522,
+      "short_side": 36,
+      "aspect": 0.9,
+      "misplaced_fraction": 0.9993050729673384,
+      "mean_distance": 25.619874913134122,
+      "expensive_md_share": 0.4789649279843763,
+      "expensive_need_share": 0.5001786352268668,
+      "expensive_distance": 0.3506006155068004,
+      "cheap_distance": 0.34227829154861816,
+      "expensive_conflicts": 0.0034746351633078527,
+      "cheap_conflicts": 0.008339124391938846,
+      "conflict_share": 0.29411764705882354,
+      "disorder_span": 1.0,
+      "disorder_aspect": 0.9,
+      "vertical_sum": 10,
+      "horizontal_sum": 2,
+      "md_vertical": 17658,
+      "md_horizontal": 19209,
+      "row_conflicts": 5,
+      "column_conflicts": 12
+    },
+    "costs": {
+      "M": 169435,
+      "X": 203497
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.2010328444536253
+    }
+  },
+  {
+    "name": "dense48",
+    "group": "d542b71395012e5629a789af2ab2e698ab176b98a64300da438d5b08c3ac7660",
+    "split": "train",
+    "prices": [
+      0,
+      3,
+      2,
+      7
+    ],
+    "shape": [
+      48,
+      48
+    ],
+    "input_sha256": "59452c29461d08ed370c80ed0b72c9392e69118a9d7a532021f7788f463f540c",
+    "features": {
+      "axis_ratio": 3.0,
+      "log_axis_ratio": 0.9162907318741553,
+      "axis_contrast": 0.5,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 7.742835955430749,
+      "short_side": 48,
+      "aspect": 1.0,
+      "misplaced_fraction": 1.0,
+      "mean_distance": 31.79201042118975,
+      "expensive_md_share": 0.4998565906824918,
+      "expensive_need_share": 0.4995567375886525,
+      "expensive_distance": 0.33811587106549273,
+      "cheap_distance": 0.3383098825768424,
+      "expensive_conflicts": 0.0039079461571862786,
+      "cheap_conflicts": 0.0039079461571862786,
+      "conflict_share": 0.5,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 3,
+      "horizontal_sum": 9,
+      "md_vertical": 36619,
+      "md_horizontal": 36598,
+      "row_conflicts": 9,
+      "column_conflicts": 9
+    },
+    "costs": {
+      "M": 331626,
+      "X": 391686
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.1811076332977511
+    }
+  },
+  {
+    "name": "dense64_skew",
+    "group": "f0869319f2c6b0ee5dd1aa31be9f3a5cf31b54ae3988b20f99128ddcc5de3b20",
+    "split": "train",
+    "prices": [
+      13,
+      2,
+      0,
+      5
+    ],
+    "shape": [
+      64,
+      67
+    ],
+    "input_sha256": "cf0c14ad60c254fe3f5dd95edbc137fb3e8dae40d62349459c9aa25542180aa0",
+    "features": {
+      "axis_ratio": 3.0,
+      "log_axis_ratio": 0.9808292530117262,
+      "axis_contrast": 0.5,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 8.36380888451688,
+      "short_side": 64,
+      "aspect": 0.9552238805970149,
+      "misplaced_fraction": 1.0,
+      "mean_distance": 43.27968276183812,
+      "expensive_md_share": 0.49157055082462003,
+      "expensive_need_share": 0.5007102272727273,
+      "expensive_distance": 0.33769869039288214,
+      "cheap_distance": 0.33340401919828094,
+      "expensive_conflicts": 0.0027991602519244225,
+      "cheap_conflicts": 0.0030324236062514577,
+      "conflict_share": 0.48,
+      "disorder_span": 1.0,
+      "disorder_aspect": 0.9552238805970149,
+      "vertical_sum": 15,
+      "horizontal_sum": 5,
+      "md_vertical": 91206,
+      "md_horizontal": 94334,
+      "row_conflicts": 12,
+      "column_conflicts": 13
+    },
+    "costs": {
+      "M": 1394454,
+      "X": 1539834
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.1042558592825579
+    }
+  },
+  {
+    "name": "dense70_axis",
+    "group": "5d8745735903234140deecc2a078801c0c0bae6fac86f6b6b2668d1b51c1746c",
+    "split": "train",
+    "prices": [
+      0,
+      8,
+      0,
+      3
+    ],
+    "shape": [
+      70,
+      70
+    ],
+    "input_sha256": "ce25bfd8f645f2797bab278d2ad149aed2a0937ecac4364f1087d6ae5d74bbb1",
+    "features": {
+      "axis_ratio": 2.6666666666666665,
+      "log_axis_ratio": 0.810930216216329,
+      "axis_contrast": 0.45454545454545453,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 8.497194544909547,
+      "short_side": 70,
+      "aspect": 1.0,
+      "misplaced_fraction": 0.9997958767095325,
+      "mean_distance": 46.80016329863238,
+      "expensive_md_share": 0.49684220626848224,
+      "expensive_need_share": 0.4995350759375969,
+      "expensive_distance": 0.3369898027104023,
+      "cheap_distance": 0.3412734335016611,
+      "expensive_conflicts": 0.002449479485609308,
+      "cheap_conflicts": 0.002449479485609308,
+      "conflict_share": 0.5,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 8,
+      "horizontal_sum": 3,
+      "md_vertical": 113913,
+      "md_horizontal": 115361,
+      "row_conflicts": 12,
+      "column_conflicts": 12
+    },
+    "costs": {
+      "M": 949101,
+      "X": 1130923
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.19157286737660165
+    }
+  },
+  {
+    "name": "patch100_02",
+    "group": "69cd43aa1ed91abf33ff051a209a4ae53330c15eb79ce825e999a2bc756d5d49",
+    "split": "train",
+    "prices": [
+      7,
+      2,
+      5,
+      1
+    ],
+    "shape": [
+      100,
+      100
+    ],
+    "input_sha256": "9d322e6fe6891b0afe3d7acca24b92cf77673f81809bd9992235444fe9d21f1a",
+    "features": {
+      "axis_ratio": 1.5,
+      "log_axis_ratio": 0.35667494393873267,
+      "axis_contrast": 0.2,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 9.210440366976517,
+      "short_side": 100,
+      "aspect": 1.0,
+      "misplaced_fraction": 0.0107010701070107,
+      "mean_distance": 0.0749074907490749,
+      "expensive_md_share": 0.4392523364485981,
+      "expensive_need_share": 0.5077720207253886,
+      "expensive_distance": 0.00033235646797002933,
+      "cheap_distance": 0.000424284852727697,
+      "expensive_conflicts": 0.00010001000100010001,
+      "cheap_conflicts": 0.00010001000100010001,
+      "conflict_share": 0.5,
+      "disorder_span": 0.0108,
+      "disorder_aspect": 0.75,
+      "vertical_sum": 9,
+      "horizontal_sum": 6,
+      "md_vertical": 329,
+      "md_horizontal": 420,
+      "row_conflicts": 1,
+      "column_conflicts": 1
+    },
+    "costs": {
+      "M": 4332,
+      "X": 4344
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.002770083102493075
+    }
+  },
+  {
+    "name": "new12_moderate",
+    "group": "169be30e896035a72a1301aa72c08b8ec44a83425c5ad35c5dadbcf293b93df6",
+    "split": "holdout",
+    "prices": [
+      0,
+      6,
+      1,
+      3
+    ],
+    "shape": [
+      12,
+      13
+    ],
+    "input_sha256": "4596dcec9909ad79f06ca77e1efcae40bd59507fe64da4722cb30df6fd4f91d8",
+    "features": {
+      "axis_ratio": 1.5,
+      "log_axis_ratio": 0.33647223662121295,
+      "axis_contrast": 0.2,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 5.056245805348308,
+      "short_side": 12,
+      "aspect": 0.9230769230769231,
+      "misplaced_fraction": 0.9935483870967742,
+      "mean_distance": 8.425806451612903,
+      "expensive_md_share": 0.48085758039816234,
+      "expensive_need_share": 0.48028673835125446,
+      "expensive_distance": 0.3683284457478006,
+      "cheap_distance": 0.36451612903225805,
+      "expensive_conflicts": 0.03870967741935484,
+      "cheap_conflicts": 0.0,
+      "conflict_share": 1.0,
+      "disorder_span": 1.0,
+      "disorder_aspect": 0.9230769230769231,
+      "vertical_sum": 6,
+      "horizontal_sum": 4,
+      "md_vertical": 628,
+      "md_horizontal": 678,
+      "row_conflicts": 6,
+      "column_conflicts": 0
+    },
+    "costs": {
+      "M": 5452,
+      "X": 5462
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.001834189288334556
+    }
+  },
+  {
+    "name": "new12_extreme_h",
+    "group": "169be30e896035a72a1301aa72c08b8ec44a83425c5ad35c5dadbcf293b93df6",
+    "split": "holdout",
+    "prices": [
+      1,
+      2,
+      700,
+      500
+    ],
+    "shape": [
+      12,
+      13
+    ],
+    "input_sha256": "fe2470e040609676db219d647b131e25dc2499dddb05b200aec6991f167fe715",
+    "features": {
+      "axis_ratio": 400.0,
+      "log_axis_ratio": 5.704615460960093,
+      "axis_contrast": 0.9950124688279302,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 5.056245805348308,
+      "short_side": 12,
+      "aspect": 1.0833333333333333,
+      "misplaced_fraction": 0.9935483870967742,
+      "mean_distance": 8.425806451612903,
+      "expensive_md_share": 0.5191424196018377,
+      "expensive_need_share": 0.5197132616487455,
+      "expensive_distance": 0.36451612903225805,
+      "cheap_distance": 0.3683284457478006,
+      "expensive_conflicts": 0.0,
+      "cheap_conflicts": 0.03870967741935484,
+      "conflict_share": 0.0,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0833333333333333,
+      "vertical_sum": 3,
+      "horizontal_sum": 1200,
+      "md_vertical": 628,
+      "md_horizontal": 678,
+      "row_conflicts": 6,
+      "column_conflicts": 0
+    },
+    "costs": {
+      "M": 657395,
+      "X": 919577
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.39881958335551687
+    }
+  },
+  {
+    "name": "new18_moderate",
+    "group": "362923ecbff1aff8c61fdbe036050361e23418c38b6103681f9dd2ece8465f27",
+    "split": "holdout",
+    "prices": [
+      1,
+      2,
+      7,
+      5
+    ],
+    "shape": [
+      18,
+      18
+    ],
+    "input_sha256": "e05c6e50716c24e79c6c1a7533914360e807e45f0064f92c7d2495694ab38ab5",
+    "features": {
+      "axis_ratio": 4.0,
+      "log_axis_ratio": 1.1786549963416462,
+      "axis_contrast": 0.6,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 5.783825182329737,
+      "short_side": 18,
+      "aspect": 1.0,
+      "misplaced_fraction": 1.0,
+      "mean_distance": 12.095975232198143,
+      "expensive_md_share": 0.5159969285897108,
+      "expensive_need_share": 0.5016501650165016,
+      "expensive_distance": 0.3671462393006738,
+      "cheap_distance": 0.344381715534511,
+      "expensive_conflicts": 0.01238390092879257,
+      "cheap_conflicts": 0.009287925696594427,
+      "conflict_share": 0.5714285714285714,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 3,
+      "horizontal_sum": 12,
+      "md_vertical": 1891,
+      "md_horizontal": 2016,
+      "row_conflicts": 3,
+      "column_conflicts": 4
+    },
+    "costs": {
+      "M": 23572,
+      "X": 33748
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.43169862548786697
+    }
+  },
+  {
+    "name": "new18_extreme_v",
+    "group": "362923ecbff1aff8c61fdbe036050361e23418c38b6103681f9dd2ece8465f27",
+    "split": "holdout",
+    "prices": [
+      700,
+      500,
+      1,
+      2
+    ],
+    "shape": [
+      18,
+      18
+    ],
+    "input_sha256": "2cb4321fe9705c0d2de1a41afded6d00dcf8aaa1074c070e7dbc374ce32e9554",
+    "features": {
+      "axis_ratio": 400.0,
+      "log_axis_ratio": 5.704615460960093,
+      "axis_contrast": 0.9950124688279302,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 5.783825182329737,
+      "short_side": 18,
+      "aspect": 1.0,
+      "misplaced_fraction": 1.0,
+      "mean_distance": 12.095975232198143,
+      "expensive_md_share": 0.4840030714102892,
+      "expensive_need_share": 0.49834983498349833,
+      "expensive_distance": 0.344381715534511,
+      "cheap_distance": 0.3671462393006738,
+      "expensive_conflicts": 0.009287925696594427,
+      "cheap_conflicts": 0.01238390092879257,
+      "conflict_share": 0.42857142857142855,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 1200,
+      "horizontal_sum": 3,
+      "md_vertical": 1891,
+      "md_horizontal": 2016,
+      "row_conflicts": 3,
+      "column_conflicts": 4
+    },
+    "costs": {
+      "M": 1845079,
+      "X": 2654431
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.43865438824028674
+    }
+  },
+  {
+    "name": "new100_moderate",
+    "group": "eccf53da9645d714475db8cf8a6d18571e0e8d0fb9f647acc34d57353d8eaec1",
+    "split": "holdout",
+    "prices": [
+      7,
+      2,
+      5,
+      1
+    ],
+    "shape": [
+      100,
+      100
+    ],
+    "input_sha256": "6715355cde89bff769626f37740216119f731b15afa408f046aa8df48370933f",
+    "features": {
+      "axis_ratio": 1.5,
+      "log_axis_ratio": 0.35667494393873267,
+      "axis_contrast": 0.2,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 9.210440366976517,
+      "short_side": 100,
+      "aspect": 1.0,
+      "misplaced_fraction": 0.0031003100310031005,
+      "mean_distance": 0.0102010201020102,
+      "expensive_md_share": 0.47058823529411764,
+      "expensive_need_share": 0.46153846153846156,
+      "expensive_distance": 4.8489697454593946e-05,
+      "cheap_distance": 5.455090963641819e-05,
+      "expensive_conflicts": 0.00010001000100010001,
+      "cheap_conflicts": 0.00010001000100010001,
+      "conflict_share": 0.5,
+      "disorder_span": 0.0036,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 9,
+      "horizontal_sum": 6,
+      "md_vertical": 48,
+      "md_horizontal": 54,
+      "row_conflicts": 1,
+      "column_conflicts": 1
+    },
+    "costs": {
+      "M": 601,
+      "X": 601
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.0
+    }
+  },
+  {
+    "name": "new100_extreme_h",
+    "group": "eccf53da9645d714475db8cf8a6d18571e0e8d0fb9f647acc34d57353d8eaec1",
+    "split": "holdout",
+    "prices": [
+      1,
+      2,
+      700,
+      500
+    ],
+    "shape": [
+      100,
+      100
+    ],
+    "input_sha256": "566815db917c7c17c9b8fba763d32a089181a4acc70fe7fba97b0053ce185131",
+    "features": {
+      "axis_ratio": 400.0,
+      "log_axis_ratio": 5.704615460960093,
+      "axis_contrast": 0.9950124688279302,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 9.210440366976517,
+      "short_side": 100,
+      "aspect": 1.0,
+      "misplaced_fraction": 0.0031003100310031005,
+      "mean_distance": 0.0102010201020102,
+      "expensive_md_share": 0.5294117647058824,
+      "expensive_need_share": 0.5384615384615384,
+      "expensive_distance": 5.455090963641819e-05,
+      "cheap_distance": 4.8489697454593946e-05,
+      "expensive_conflicts": 0.00010001000100010001,
+      "cheap_conflicts": 0.00010001000100010001,
+      "conflict_share": 0.5,
+      "disorder_span": 0.0036,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 3,
+      "horizontal_sum": 1200,
+      "md_vertical": 48,
+      "md_horizontal": 54,
+      "row_conflicts": 1,
+      "column_conflicts": 1
+    },
+    "costs": {
+      "M": 44925,
+      "X": 48555
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.08080133555926544
+    }
+  },
+  {
+    "name": "square10_extreme_h_10",
+    "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+    "split": "train",
+    "prices": [
+      1,
+      2,
+      7000,
+      5000
+    ],
+    "shape": [
+      10,
+      10
+    ],
+    "input_sha256": "1e7e41aec02d6fa778c85f7d1027319f7a7e008139e60444b233b5d0e9fe1160",
+    "features": {
+      "axis_ratio": 4000.0,
+      "log_axis_ratio": 8.00645089751155,
+      "axis_contrast": 0.9995001249687578,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 4.61512051684126,
+      "short_side": 10,
+      "aspect": 1.0,
+      "misplaced_fraction": 0.98989898989899,
+      "mean_distance": 6.343434343434343,
+      "expensive_md_share": 0.4697452229299363,
+      "expensive_need_share": 0.4971751412429379,
+      "expensive_distance": 0.33108866442199775,
+      "cheap_distance": 0.37373737373737376,
+      "expensive_conflicts": 0.020202020202020204,
+      "cheap_conflicts": 0.010101010101010102,
+      "conflict_share": 0.6666666666666666,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 3,
+      "horizontal_sum": 12000,
+      "md_vertical": 333,
+      "md_horizontal": 295,
+      "row_conflicts": 1,
+      "column_conflicts": 2
+    },
+    "costs": {
+      "M": 2951844,
+      "X": 4092726
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.3864980669710188
+    }
+  },
+  {
+    "name": "square10_extreme_v_10",
+    "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+    "split": "train",
+    "prices": [
+      7000,
+      5000,
+      1,
+      2
+    ],
+    "shape": [
+      10,
+      10
+    ],
+    "input_sha256": "28107b69162a2c31537064b866e7e51117f872b26488ac3195e9c29f4f84a99a",
+    "features": {
+      "axis_ratio": 4000.0,
+      "log_axis_ratio": 8.00645089751155,
+      "axis_contrast": 0.9995001249687578,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 4.61512051684126,
+      "short_side": 10,
+      "aspect": 1.0,
+      "misplaced_fraction": 0.98989898989899,
+      "mean_distance": 6.343434343434343,
+      "expensive_md_share": 0.5302547770700637,
+      "expensive_need_share": 0.5028248587570622,
+      "expensive_distance": 0.37373737373737376,
+      "cheap_distance": 0.33108866442199775,
+      "expensive_conflicts": 0.010101010101010102,
+      "cheap_conflicts": 0.020202020202020204,
+      "conflict_share": 0.3333333333333333,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 12000,
+      "horizontal_sum": 3,
+      "md_vertical": 333,
+      "md_horizontal": 295,
+      "row_conflicts": 1,
+      "column_conflicts": 2
+    },
+    "costs": {
+      "M": 3073779,
+      "X": 4430442
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.4413664742975991
+    }
+  },
+  {
+    "name": "square10_extreme_h_100",
+    "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+    "split": "train",
+    "prices": [
+      1,
+      2,
+      70000,
+      50000
+    ],
+    "shape": [
+      10,
+      10
+    ],
+    "input_sha256": "358418f31c1dbfe3e6bf6cd3a0b94c38ad68a6905782735d6e090ebbb2546216",
+    "features": {
+      "axis_ratio": 40000.0,
+      "log_axis_ratio": 10.308960993942904,
+      "axis_contrast": 0.9999500012499688,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 4.61512051684126,
+      "short_side": 10,
+      "aspect": 1.0,
+      "misplaced_fraction": 0.98989898989899,
+      "mean_distance": 6.343434343434343,
+      "expensive_md_share": 0.4697452229299363,
+      "expensive_need_share": 0.4971751412429379,
+      "expensive_distance": 0.33108866442199775,
+      "cheap_distance": 0.37373737373737376,
+      "expensive_conflicts": 0.020202020202020204,
+      "cheap_conflicts": 0.010101010101010102,
+      "conflict_share": 0.6666666666666666,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 3,
+      "horizontal_sum": 120000,
+      "md_vertical": 333,
+      "md_horizontal": 295,
+      "row_conflicts": 1,
+      "column_conflicts": 2
+    },
+    "costs": {
+      "M": 29510844,
+      "X": 40911726
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.38632856451004927
+    }
+  },
+  {
+    "name": "square10_extreme_v_100",
+    "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+    "split": "train",
+    "prices": [
+      70000,
+      50000,
+      1,
+      2
+    ],
+    "shape": [
+      10,
+      10
+    ],
+    "input_sha256": "d4c8ec69313e7c1e92f86a8970d3f9255877e8a224aafe0073653842c22ca069",
+    "features": {
+      "axis_ratio": 40000.0,
+      "log_axis_ratio": 10.308960993942904,
+      "axis_contrast": 0.9999500012499688,
+      "cheap_axis_free": 0,
+      "equal_axis_sums": 0,
+      "log_cells": 4.61512051684126,
+      "short_side": 10,
+      "aspect": 1.0,
+      "misplaced_fraction": 0.98989898989899,
+      "mean_distance": 6.343434343434343,
+      "expensive_md_share": 0.5302547770700637,
+      "expensive_need_share": 0.5028248587570622,
+      "expensive_distance": 0.37373737373737376,
+      "cheap_distance": 0.33108866442199775,
+      "expensive_conflicts": 0.010101010101010102,
+      "cheap_conflicts": 0.020202020202020204,
+      "conflict_share": 0.3333333333333333,
+      "disorder_span": 1.0,
+      "disorder_aspect": 1.0,
+      "vertical_sum": 120000,
+      "horizontal_sum": 3,
+      "md_vertical": 333,
+      "md_horizontal": 295,
+      "row_conflicts": 1,
+      "column_conflicts": 2
+    },
+    "costs": {
+      "M": 30730779,
+      "X": 44291442
+    },
+    "losses": {
+      "M": 0.0,
+      "X": 0.4412729986441281
+    }
+  }
+]

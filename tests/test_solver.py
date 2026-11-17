@@ -1115,7 +1115,9 @@ class TestBigVariants(unittest.TestCase):
         rng = random.Random(1)
         flags = []
 
-        def capture(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False):
+        def capture(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False,
+                    *, search_costs=None):
+            np.testing.assert_array_equal(search_costs, costs)
             flags.append((spread, auto))
             return []
 
@@ -1137,7 +1139,9 @@ class TestBigVariants(unittest.TestCase):
         field = random_field(random.Random(3), 40, 40)
         flags = []
 
-        def capture(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False):
+        def capture(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False,
+                    *, search_costs=None):
+            np.testing.assert_array_equal(search_costs, costs)
             flags.append((spread, auto))
             return []
 

@@ -1,0 +1,102 @@
+{
+  "created": "2026-11-17T15:06:54+03:00",
+  "model_sha256": "c50f25fed0d48adda9a8e75db0cc9b2d523886610ebeb43415550c9dee27f8a7",
+  "cases": [
+    {
+      "name": "new12_moderate",
+      "mode": "M",
+      "working_prices": [
+        3,
+        3,
+        3,
+        3
+      ],
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      }
+    },
+    {
+      "name": "new12_extreme_h",
+      "mode": "M",
+      "working_prices": [
+        301,
+        301,
+        301,
+        301
+      ],
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      }
+    },
+    {
+      "name": "new18_moderate",
+      "mode": "M",
+      "working_prices": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      }
+    },
+    {
+      "name": "new18_extreme_v",
+      "mode": "M",
+      "working_prices": [
+        301,
+        301,
+        301,
+        301
+      ],
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      }
+    },
+    {
+      "name": "new100_moderate",
+      "mode": "M",
+      "working_prices": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      }
+    },
+    {
+      "name": "new100_extreme_h",
+      "mode": "M",
+      "working_prices": [
+        301,
+        301,
+        301,
+        301
+      ],
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      }
+    }
+  ]
+}

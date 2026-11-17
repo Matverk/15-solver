@@ -55,6 +55,8 @@ def report(field, costs, plan, pool, scores=None, gpu_pair=None, **options):
     if outer_field is not None and field is not outer_field:
         return run_plan(field, costs, plan, pool, scores, gpu_pair, **options)
     numbered, label = numbered_plan(costs, plan)
+    if options.get('score_costs') is not None:
+        label += f", оценка в исходных ценах {tuple(map(int, options['score_costs']))}"
     scored = []
     repeat = options.get('repeat')
     if repeat is not None:
@@ -80,15 +82,19 @@ def report(field, costs, plan, pool, scores=None, gpu_pair=None, **options):
             winners[:] = report_winner(repeat_label, repeat_scored, winners, requested[0] if requested else None)
 
 
-def task_parameters(kind, param):
+def task_parameters(kind, param, score_costs=None):
     """Форматирует параметры задачи для журнала, опуская содержимое готового пути для доводки."""
-    return f'finish, исходных ходов {len(param)}' if kind == 'finish' else f'{kind} {param!r}'
+    text = f'finish, исходных ходов {len(param)}' if kind == 'finish' else f'{kind} {param!r}'
+    if score_costs is not None:
+        text += f', оценка U/D/L/R = {tuple(map(int, score_costs))}'
+    return text
 
 
-def timed_candidates(field, costs, kind, param):
+def timed_candidates(field, costs, kind, param, score_costs=None):
     """Выполняет задачу луча или другого способа и добавляет к штатному пакету время её работы в секундах."""
     begun = time.monotonic()
-    result = sv._best_candidates(field, costs, kind, param)
+    scoring = {} if score_costs is None else {'score_costs': score_costs}
+    result = sv._best_candidates(field, costs, kind, param, **scoring)
     return (*result, time.monotonic() - begun)
 
 
@@ -177,7 +183,7 @@ def traced(gpu, force=False, gpu_event=None, device=None):
     task, probe, auto, beam = sv._task, sv._probe_state, getattr(sv, '_auto_first', None), sv.beam
 
     def _task(until, share, begin, func, field, costs, *args):
-        what = task_parameters(*args) if len(args) == 2 and isinstance(args[0], str) else repr(args)[:120]
+        what = task_parameters(*args) if len(args) in (2, 3) and isinstance(args[0], str) else repr(args)[:120]
         what += f', U/D/L/R = {tuple(map(int, costs))}'
         trace(f'начало {what}')
         t, cpu = time.monotonic(), time.process_time()

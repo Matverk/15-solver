@@ -1,0 +1,3 @@
+# Сохраняем байты входов и модели для проверки SHA-256 исследовательского набора.
+benchmarks/price_policy/inputs/*.txt -text whitespace=cr-at-eol
+tools/price_policy/model.json -text whitespace=cr-at-eol

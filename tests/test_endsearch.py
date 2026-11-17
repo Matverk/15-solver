@@ -73,61 +73,57 @@ class EndSearchTests(unittest.TestCase):
             self.assertEqual([t for t in selected if t in ordinary], [fixed])
             self.assertTrue(any(t is fixed for t in selected))
 
-    def test_forced_repeat_compares_finished_paths_at_original_prices(self):
-        """Неполный или более дорогой второй ответ сохраняет первый; дешёвый полный его заменяет."""
+    def test_forced_plan_compares_finished_paths_at_original_prices(self):
+        """Неполный или более дорогой кандидат сохраняет начальный путь; дешёвый полный его заменяет."""
         f = np.arange(1, 21).reshape(4, 5)
         f[-1, -2:] = [ud.EMPTY_CELL_VALUE, 19]
         costs = np.array([0, 6, 3, 1])
         direct = [[19, ud.LEFT_IVAL]]
         loop = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]]
         old = loop+direct
-        task = ('Второй', 'begin', ('beam', {'far': 0.1}))
         for alternative, expected in (([],old),(loop+old,old),(direct,direct)):
-            def original_plan(field, fees, *args, repeat_plan):
+            def search(field, fees, *args, search_costs):
+                """Отделяет средние цены поиска от исходной оценки возвращаемого кандидата."""
                 np.testing.assert_array_equal(fees, costs)
-                repeat_plan.append(task)
-                return []
-            def repeat(field, fees, plan, pool):
-                self.assertEqual(fees.tolist(), [3, 3, 2, 2])
-                self.assertIs(plan[0], task)
-                return [(alternative,'Второй')]
+                self.assertEqual(search_costs.tolist(), [3, 3, 3, 3])
+                return [(alternative,'Поиск')]
             with self.subTest(path=alternative), mock.patch.multiple(sv, workers=1, interrupted=False, deadline=None), \
                  mock.patch.object(sv, '_solve_general', return_value=(old,'Первый',0)), \
-                 mock.patch.object(sv, '_solve_candidates', side_effect=original_plan), \
-                 mock.patch.object(sv, '_run_candidate_plan', side_effect=repeat), \
+                 mock.patch.object(sv, '_solve_candidates', side_effect=search) as searches, \
+                 mock.patch.object(sv, '_run_candidate_plan') as repeat, \
                  mock.patch.object(sv, '_final_polish', side_effect=lambda f,c,m:m), \
                  mock.patch.object(sv, '_reverse_polish', side_effect=lambda f,c,m:m):
                 result = sv.solve(f, costs, force=True)
                 self.assertEqual(sv._complete_cost(f,costs,result), sv._complete_cost(f,costs,expected))
+                searches.assert_called_once()
+                repeat.assert_not_called()
 
-    def test_overlap_keeps_delivered_answer_when_original_times_out(self):
-        """При истечении срока достоверный полный путь повтора участвует в выборе по исходным ценам."""
+    def test_plan_keeps_delivered_answer_when_time_runs_out(self):
+        """При истечении срока полученный полный кандидат участвует в выборе по исходным ценам."""
         field = np.arange(1, 21).reshape(4, 5)
         field[-1, -2:] = [ud.EMPTY_CELL_VALUE, 19]
         fees = np.array([0, 6, 3, 1])
         direct = [[19, ud.LEFT_IVAL]]
         initial = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]] + direct
 
-        def search(board, prices, *args, repeat_plan, repeat, on_primary_done):
-            """Возвращает уже полученный ответ повтора перед остановкой последней исходной задачи."""
-            repeat_prices, selected, winners = repeat
-            np.testing.assert_array_equal(repeat_prices, sv._balanced_prices(fees))
-            self.assertIs(selected, repeat_plan)
-            winners.append((direct, 'Второй'))
+        def search(board, prices, *args, search_costs):
+            """Доставляет готовый ответ единственного плана после истечения общего срока."""
+            np.testing.assert_array_equal(prices, fees)
+            np.testing.assert_array_equal(search_costs, [3, 3, 3, 3])
             sv.deadline = time.monotonic() - 1
             sv.interrupted = True
-            return []
+            return [(direct, 'Основной')]
 
         with mock.patch.multiple(sv, workers=2, deadline=time.monotonic()+1800, interrupted=False), \
                 mock.patch.object(sv, '_pool'), mock.patch.object(sv, '_solve_candidates', side_effect=search), \
                 mock.patch.object(sv, '_solve_general', return_value=(initial, 'Первый', 0)), \
-                mock.patch.object(sv, '_run_candidate_plan', side_effect=AssertionError('Повтор запущен дважды')):
+                mock.patch.object(sv, '_run_candidate_plan', side_effect=AssertionError('Запущен осевой повтор')):
             result = sv.solve(field, fees, force=True)
             self.assertEqual(result, direct)
-            self.assertEqual(sv.answer_method, 'Второй (выровненные цены)')
+            self.assertEqual(sv.answer_method, 'Основной')
 
-    def test_primary_polish_error_stops_running_repeat_without_retry(self):
-        """Ошибка доводки в родителе прерывает работающий повтор и доходит до вызывающего solve."""
+    def test_primary_polish_error_closes_pool_without_retry(self):
+        """Ошибка доводки закрывает пул, доходит до вызывающего solve и не запускает план заново."""
         field = np.arange(1, 21).reshape(4, 5)
         field[-1, -2:] = [ud.EMPTY_CELL_VALUE, 19]
         fees = np.array([0, 6, 3, 1])
@@ -135,16 +131,15 @@ class EndSearchTests(unittest.TestCase):
         initial = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]] + direct
         plan = [('Первый', 'begin', ('beam', {}))]
 
-        def search(field, prices, full, rounds, pool, *args, repeat_plan, repeat, on_primary_done):
-            """Оставляет по одной задаче в каждом плане, используя настоящий планировщик и обработку победителя."""
-            repeat_plan.extend(plan)
-            return sv._run_candidate_plan(field, prices, plan, pool, repeat=repeat, on_primary_done=on_primary_done)
+        def search(field, prices, full, rounds, pool, *args, search_costs):
+            """Выполняет одну задачу настоящим планировщиком с раздельными ценами поиска и оценки."""
+            return sv._run_candidate_plan(field, search_costs, plan, pool, score_costs=prices)
 
         for error in (MemoryError(), TimeoutError(), KeyboardInterrupt()):
-            ready, running = Future(), Future()
+            ready = Future()
             ready.set_result(((direct, 0, [(0, sv._score(field, fees, direct))]), False))
             pool = mock.Mock()
-            pool.submit.side_effect = [ready, running]
+            pool.submit.return_value = ready
             with self.subTest(error=type(error).__name__), \
                     mock.patch.multiple(sv, workers=2, deadline=time.monotonic()+1800, interrupted=False), \
                     mock.patch.object(sv, '_pool', return_value=pool), mock.patch.object(sv, '_stop') as stop, \
@@ -156,7 +151,8 @@ class EndSearchTests(unittest.TestCase):
                 self.assertIs(failure.exception, error)
                 searches.assert_called_once()
                 polish.assert_called_once()
-                stop.assert_called_once_with(pool)
+                stop.assert_not_called()
+                pool.shutdown.assert_called_once_with(cancel_futures=True)
 
     def test_reverse_polish_maps_prices_moves_and_endpoint(self):
         """Обратный поиск стартует в настоящем конце; восстановленный путь пересчитывается в исходных ценах."""

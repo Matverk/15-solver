@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "tree": {
+    "mode": "M",
+    "groups": 15,
+    "cases": 24
+  },
+  "config": {
+    "depth": 0,
+    "min_groups": 3
+  },
+  "features": [
+    "axis_ratio",
+    "mean_distance",
+    "expensive_md_share",
+    "expensive_conflicts",
+    "cheap_conflicts",
+    "disorder_span",
+    "aspect"
+  ],
+  "training_groups": 15,
+  "selection": "Самое простое правило в пределах одной стандартной ошибки от лучшего среднего результата при исключении целого поля.",
+  "limits": "Ограниченная выборка; вероятность и гарантия выигрыша не оцениваются. Правило бесплатной оси защитное, а не подтверждённое этой выборкой."
+}
