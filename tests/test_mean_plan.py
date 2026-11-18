@@ -49,13 +49,15 @@ class MeanPlanTests(unittest.TestCase):
                     self.assertEqual(stop.call_count, int(retry))
                     self.assertEqual(costs.tolist(), prices)
 
-    def test_inner_and_free_search_keep_prices(self):
-        """Свободный режим и внутреннее решение без очередей сохраняют исходные рабочие цены."""
+    def test_search_prices_depend_on_rounds_in_both_modes(self):
+        """В обоих режимах поиск с очередями использует среднюю цену, а без очередей — переданные цены."""
         field = np.arange(1, 21).reshape(4, 5)
         field[-1, -2:] = [ud.EMPTY_CELL_VALUE, 19]
         costs = np.array([1, 9, 3, 4])
         direct = [[19, ud.LEFT_IVAL]]
-        for force, rounds in ((False, True), (True, False)):
+        mean = [4, 4, 4, 4]
+        for force, rounds, expected in ((False, True, mean), (True, True, mean),
+                                        (False, False, costs), (True, False, costs)):
             with self.subTest(force=force, rounds=rounds), \
                     mock.patch.multiple(sv, workers=1, interrupted=False, deadline=None), \
                     mock.patch.object(sv, '_full_cost_proven', return_value=False), \
@@ -65,7 +67,7 @@ class MeanPlanTests(unittest.TestCase):
                     mock.patch.object(sv, '_refine_answer', return_value=(direct, 'Начальный')):
                 sv.solve(field, costs, force=force, rounds=rounds)
                 np.testing.assert_array_equal(search.call_args.args[1], costs)
-                np.testing.assert_array_equal(search.call_args.kwargs['search_costs'], costs)
+                np.testing.assert_array_equal(search.call_args.kwargs['search_costs'], expected)
 
     def test_plan_membership_keeps_original_prices(self):
         """Средние рабочие цены сохраняют состав и параметры основного плана при действующей отсечке rounds."""

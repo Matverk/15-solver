@@ -1652,7 +1652,7 @@ def _solve(field, costs, rounds=True):
     # Один план в средних ценах заменяет исходный поиск и повтор с балансом осей.
     # Целая арифметика округляет половину вверх без переполнения суммы int64.
     plan_costs = costs
-    if _force and rounds:
+    if rounds:
         mean = (sum(map(int, costs)) + 2) // 4
         plan_costs = np.full(4, mean, dtype=np.int64)
     try:
