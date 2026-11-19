@@ -156,6 +156,11 @@ def compare_devices(args):
     cases = CASES + [(3, 70, (0, 2, 0, 7), None, dict(max_width=17, reach=4, spread=4, even=True)),
                      (4, 4, (0, 0, 0, 0), 1, dict(max_width=9)),
                      (8, 8, (0, 0, 3, 8), 50, dict(max_width=32, spread=4, far=0.1, even=True))]
+    adaptive_case = len(cases) - 1
+    # При ширине один корню всё ещё нужны четыре слота. Добавление в конец сохраняет
+    # номера и случайные поля уже существующих проверок.
+    cases += [(4, 5, (0, 7, 1, 2), None, dict(max_width=1)),
+              (5, 4, (3, 3, 3, 3), None, dict(max_width=2, even=True, spread=4))]
     rng = np.random.default_rng(args.seed)
     selected = set(range(len(cases))) if args.cases is None else {int(i) for i in args.cases.split(',')}
     if selected - set(range(len(cases))):
@@ -168,7 +173,7 @@ def compare_devices(args):
         options = dict(options, states=10**9)
         if 'defect' in options and not ch.is_solvable(field):
             options['defect'] = sv.defect_cells(field, costs)[0]
-        for adapt in ((False, True) if index == len(cases)-1 else (False,)):
+        for adapt in ((False, True) if index == adaptive_case else (False,)):
             reference = None
             for label, selector in backends:
                 # NumPy оставляет стартовую ширину постоянной, изменение ширины проверяем по Numba.

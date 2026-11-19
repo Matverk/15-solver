@@ -135,7 +135,7 @@ class Beam:
 
         self.n, self.rows, self.cols = len(start), len(LR0), len(LC0)
         self.width = self.limit = self.span = int(width)
-        self.capacity = 4 * self.width
+        self.capacity = max(4, 3 * self.width)
         self.cap, self.stall, self.generation = int(cap), int(stall), int(generation)
         self.same_cost = len(set(map(int, step))) == 1
         self.batch_max, self.pull, self.level_no = int(batch_max), int(bool(pull)), 0
@@ -190,7 +190,7 @@ class Beam:
         self.ci = self._buffer(13*l*8)
         self.cu = self._buffer(2*l*8)
         self.cb = self._buffer(2*l)
-        self.wi = self._buffer(7*w*8)
+        self.wi = self._buffer(8*w*8)
         self.orders = [self._buffer(l*8) for _ in range(3)]
         self.totals = self._buffer(_rounded(l, self.group)//self.group*4)
         self.parents = self._buffer(self.batch_max*w*4)
@@ -252,7 +252,7 @@ class Beam:
     def _level(self, slot, upper):
         """Запускает уровень с не более upper родителями; возвращает верхнюю границу размера нового уровня."""
         width, group = self.width, self.group
-        n = 4*min(self.span, upper)
+        n = 3 * min(self.span, upper) if self.level_no else 4
         self.span = self.limit
         possible = min(self.limit, n)
         # k_rows выдаёт копиям наименьшие свободные номера. Даже если некоторые

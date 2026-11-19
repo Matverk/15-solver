@@ -5,7 +5,7 @@
 остальные - копии в свободных строках (в fastbeam копия откладывается, пока у потомка не будет своих потомков,
 здесь копируется сразу: память видеокарты в разы быстрее). Порядок отбора тот же: по (оценка, стоимость, хеш, номер
 кандидата), из одинаковых расположений - первое, уже бывшие (в таблицах двух поколений, как в fastbeam) пропускаются,
-с разнообразием - не больше cap в зоне. Номер кандидата - родитель * 4 + направление, как порядок перебора в fastbeam.
+с разнообразием действует квота зоны. При равенстве ключей сохраняется порядок родителей и направлений fastbeam.
 Массивы одного вида собраны в таблицы (кандидаты - CI, CU, CB, уровень - SI, SC): каждый массив в аргументах ядра
 стоит numba нескольких микросекунд на запуск.
 
@@ -51,20 +51,20 @@ P_PREFIX = 23
 PRM = 24
 # строки geo: место фишки (строка, столбец; у свободной клетки -1), клетка (строка, столбец), зона клетки
 G_HOME_R, G_HOME_C, G_CELL_R, G_CELL_C, G_ZONE = range(5)
-# строки CI (кандидаты, int64): свободная клетка, куда она идёт, фишка, оценка, стоимость, порядок отбора, сколько
+# строки CI (кандидаты, int64): ссылка родитель * 4 + направление, соседняя клетка, фишка, оценка, стоимость, ранг, сколько
 # выходят из линии (-1 - не считалось), суммы для pull, годится (по порядку отбора), зона (по порядку), сумма годных,
 # порядок отбора, порядок по зонам, промежуточный порядок
-(C_Z, C_J, C_K, C_H, C_G, C_R, C_CF, C_SX, C_SY, C_M, C_OK, C_ZK, C_CUM, C_ORD, C_BYZ, C_O1) = range(16)
+(C_LINK, C_J, C_K, C_H, C_G, C_R, C_CF, C_SX, C_SY, C_M, C_OK, C_ZK, C_CUM, C_ORD, C_BYZ, C_O1) = range(16)
 NCI = 16
 U_C, U_MIX = range(2)       # строки CU (uint64): хеш расположения, перемешанный хеш
 B_FLAG, B_KEEP = range(2)   # строки CB (int8): 0 - хода нет, 1 - новое расположение, 2 - бывшее; первое из одинаковых
-# строки SI (уровень, int64): свободная клетка, откуда она пришла, оценка, стоимость, суммы для pull, строка S
-S_Z, S_BACK, S_H, S_G, S_SX, S_SY, S_M, S_ROW = range(8)
+# Направление обратного хода позволяет сразу перечислить три остальных в прежнем порядке.
+S_Z, S_REVERSE, S_H, S_G, S_SX, S_SY, S_M, S_ROW = range(8)
 NSI = 8
 # строки WI (по взятым потомкам и строкам S): взятый кандидат, первый потомок расположения, строка занята, нужна
-# копия строки, свободные строки, потомки с копией строки (подряд), строка потомка
-W_SEL, W_FIRST, W_USED, W_COPY, W_FREE, W_CL, W_NEW_ROW = range(7)
-NWI = 7
+# копия строки, свободные строки, потомки с копией строки (подряд), строка потомка, ссылка родитель * 4 + направление
+W_SEL, W_FIRST, W_USED, W_COPY, W_FREE, W_CL, W_NEW_ROW, W_LINK = range(8)
+NWI = 8
 MAXLINE = 128       # самая длинная линия (строка или столбец) поля
 MEMO_BITS = 20      # память числа выходящих из линии фишек: 2^20 мест (8 МБ, в кэше видеокарты)
 BIG = np.iinfo(np.int64).max
@@ -202,7 +202,7 @@ def k_begin(info, stall, generation):
 
 @cuda.jit(cache=not SIM)
 def k_expand(S, LR, LC, RK, CK, SI, SC, tables, memo, info, valid, geo, zob_blank, prm, fprm, CI, CU, CB, n):
-    """Кандидат t (из первых n): расположение t // 4, ход свободной клетки t % 4"""
+    """Оценивает слот t из n; после корня три слота на родителя сохраняют порядок допустимых направлений."""
     t = cuda.grid(1)
     if t >= n:
         return
@@ -210,16 +210,17 @@ def k_expand(S, LR, LC, RK, CK, SI, SC, tables, memo, info, valid, geo, zob_blan
     CI[C_G, t] = BIG
     CU[U_C, t] = np.uint64(0)
     CB[B_FLAG, t] = 0
-    p = t >> 2
-    d = t & 3
+    root = info[LEVEL] == 0
+    p = 0 if root else t // 3
     if info[DONE] != 0 or p >= info[SIZE]:
         return
+    d = t if root else t % 3
+    if not root and d >= SI[S_REVERSE, p]:
+        d += 1
     z = SI[S_Z, p]
     if valid[z, d] == 0:
         return
     j = z + prm[P_OFFS + d]
-    if j == SI[S_BACK, p]:
-        return
     rows, cols = prm[P_ROWS], prm[P_COLS]
     cu, cd, cl, cr, unit = prm[P_CU], prm[P_CD], prm[P_CL], prm[P_CR], prm[P_UNIT]
     blank = prm[P_BLANK]
@@ -227,7 +228,7 @@ def k_expand(S, LR, LC, RK, CK, SI, SC, tables, memo, info, valid, geo, zob_blan
     nu = np.uint64(prm[P_N])
     rp = SI[S_ROW, p]
     k = np.int64(S[rp, j])
-    CI[C_Z, t], CI[C_J, t], CI[C_K, t] = z, j, k
+    CI[C_LINK, t], CI[C_J, t], CI[C_K, t] = (p << 2) | d, j, k
     zJ = _zob(j, k, nu)
     zZ = _zob(z, k, nu)
     nc = SC[p] ^ zJ ^ zZ ^ zob_blank[z] ^ zob_blank[j]
@@ -371,6 +372,7 @@ def k_select(order, CI, WI, info, n):
     cum = CI[C_CUM, i]
     if CI[C_OK, i] != 0 and cum <= width:
         WI[W_SEL, cum - 1] = order[i]
+        WI[W_LINK, cum - 1] = CI[C_LINK, order[i]]
     if i == n - 1:
         taken = min(cum, width)
         info[TAKEN] = taken
@@ -385,7 +387,7 @@ def k_settle(WI, CU, tables, info, shift):
     s = cuda.grid(1)
     if s >= info[TAKEN]:
         return
-    cuda.atomic.min(WI[W_FIRST], WI[W_SEL, s] >> 2, s)
+    cuda.atomic.min(WI[W_FIRST], WI[W_LINK, s] >> 2, s)
     key = CU[U_MIX, WI[W_SEL, s]]
     if key == 0:
         return
@@ -407,7 +409,7 @@ def k_used(WI, SI, info):
         return
     WI[W_COPY, s] = 0
     if s < info[TAKEN]:
-        p = WI[W_SEL, s] >> 2
+        p = WI[W_LINK, s] >> 2
         if WI[W_FIRST, p] == s:
             WI[W_USED, SI[S_ROW, p]] = 1
         else:
@@ -458,7 +460,7 @@ def k_rows(WI, SI, info):
             WI[W_CL, c] = s
             c += 1
         else:
-            WI[W_NEW_ROW, s] = SI[S_ROW, WI[W_SEL, s] >> 2]
+            WI[W_NEW_ROW, s] = SI[S_ROW, WI[W_LINK, s] >> 2]
 
 
 @cuda.jit(cache=not SIM)
@@ -472,7 +474,7 @@ def k_copy(WI, SI, S64, LR, LC, RK, CK, info):
     n = info[NCOPY]
     while k < n:
         s = WI[W_CL, k]
-        src, dst = SI[S_ROW, WI[W_SEL, s] >> 2], WI[W_NEW_ROW, s]
+        src, dst = SI[S_ROW, WI[W_LINK, s] >> 2], WI[W_NEW_ROW, s]
         if x < nw:
             S64[dst, x] = S64[src, x]
         elif x < nw + rows:
@@ -486,19 +488,22 @@ def k_copy(WI, SI, S64, LR, LC, RK, CK, info):
 
 @cuda.jit(cache=not SIM)
 def k_apply(WI, S, LR, LC, RK, CK, CI, CU, geo, prm, SI2, SC2, par, slot, info, goal_hashes):
-    """Ход в строке потомка и следующий уровень (SI2, SC2); родитель * 4 + ход (номер кандидата) - в par[slot]"""
+    """Применяет выбранный слот и сохраняет каноническую ссылку родитель * 4 + ход в par[slot]."""
     s = cuda.grid(1)
     if s >= info[TAKEN]:
         return
     i = WI[W_SEL, s]
     rw = WI[W_NEW_ROW, s]
-    k, z, j = CI[C_K, i], CI[C_Z, i], CI[C_J, i]
+    edge = WI[W_LINK, s]
+    direction = edge & 3
+    k, j = CI[C_K, i], CI[C_J, i]
+    z = j - prm[P_OFFS + direction]
     S[rw, z] = np.uint16(k)
     S[rw, j] = np.uint16(prm[P_BLANK])
     r, c = geo[G_HOME_R, k], geo[G_HOME_C, k]
     cf = CI[C_CF, i]
     if cf >= 0:
-        if (i & 3) < 2:
+        if direction < 2:
             LR[rw, r] = np.int8(cf)
         else:
             LC[rw, c] = np.int8(cf)
@@ -513,12 +518,12 @@ def k_apply(WI, S, LR, LC, RK, CK, CI, CU, geo, prm, SI2, SC2, par, slot, info, 
         CK[rw, c] ^= zJ
     if geo[G_CELL_C, z] == c:
         CK[rw, c] ^= zZ
-    SI2[S_Z, s], SI2[S_BACK, s], SI2[S_H, s], SI2[S_G, s] = j, z, CI[C_H, i], CI[C_G, i]
+    SI2[S_Z, s], SI2[S_REVERSE, s], SI2[S_H, s], SI2[S_G, s] = j, direction ^ 1, CI[C_H, i], CI[C_G, i]
     SC2[s] = CU[U_C, i]
     if prm[P_PULL] != 0:
         SI2[S_SX, s], SI2[S_SY, s], SI2[S_M, s] = CI[C_SX, i], CI[C_SY, i], CI[C_M, i]
     SI2[S_ROW, s] = rw
-    link = np.uint32(i)
+    link = np.uint32(edge)
     if prm[P_PREFIX]:
         # Для выбора соседней ветви достаточно метки в возвращаемой ссылке на родителя.
         link = _mark_edge(link, k, j, z, prm[P_COLS], prm[P_PREFIX])
@@ -596,7 +601,7 @@ class Beam:
         n, rows, cols = len(start), len(LR0), len(LC0)
         self.width, self.cap, self.stall, self.generation = width, cap, stall, generation
         self.pull = 1 if pull else 0
-        W, L = width, 4 * width
+        W, L = width, max(4, 3 * width)
         a = xp.asarray
         self.S = xp.zeros((W, (n + 3) // 4 * 4), np.uint16)   # строка - целое число восьмибайтовых слов
         self.S64 = self.S.view(np.uint64)
@@ -608,7 +613,7 @@ class Beam:
         self.SI = [xp.zeros((NSI, W), np.int64), xp.zeros((NSI, W), np.int64)]
         self.SC = [xp.zeros(W, np.uint64), xp.zeros(W, np.uint64)]
         si = np.zeros(NSI, np.int64)
-        si[[S_Z, S_BACK, S_H, S_G, S_ROW]] = z0, -1, h0, 0, 0
+        si[[S_Z, S_REVERSE, S_H, S_G, S_ROW]] = z0, -1, h0, 0, 0
         if pull:
             si[[S_SX, S_SY, S_M]] = sums0
         self.SI[0][:, 0] = a(si)
@@ -687,7 +692,7 @@ class Beam:
         return v
 
     def _level(self, slot):
-        W, L, d = self.width, 4 * self.span, self.d
+        W, L, d = self.width, 3 * self.span if self.level_no else 4, self.d
         self.span = self.limit
         mark = self.mark     # замер по шагам (tools/gpuprofile.py), обычно None
         A, B = self.level_no % 2, 1 - self.level_no % 2
