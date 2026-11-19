@@ -15,6 +15,12 @@ from .model import MachineModel, Prediction
 from .results import attempt_path, collect
 
 
+PLAN_COLUMNS = (
+    ('ПК', 9), ('Поле', 20), ('Порядок', 7), ('-t', 4),
+    ('До ответа, с', 12), ('Конец от сейчас, с', 18), ('Прибавка F', 10), ('Попытка', 7),
+)
+
+
 def load_models(paths):
     """Читает завершённые профили разных ПК и сверяет код, поля и результаты калибровки."""
     expected = {k: describe(p) for k, p in CASES.items()}
@@ -247,6 +253,28 @@ def make_schedule(boards, machines, results, history, active, remaining, allow_s
     return sorted(rows, key=lambda r: (r['host'], r['start_s'])), limited
 
 
+def print_plan_table(busy, rows):
+    """Печатает общую таблицу текущих попыток из busy и запланированных запусков из rows."""
+    table = [tuple(title for title, _ in PLAN_COLUMNS)]
+    for host, (name, seconds) in busy.items():
+        table.append((host, name, 1, '—', seconds, seconds, '—', 'уже выполняется'))
+    labels = {'first': 'первый ответ', 'repeat': 'улучшение', 'explore': 'неизмеренный лимит',
+              'first_window': 'первый ответ после отсечки'}
+    for r in rows:
+        gain = 'неизвестна' if r['gain'] is None else r['gain']
+        duration = f"окно {r['wall_s']}" if r['expected_f'] is None else r['wall_s']
+        table.append((r['host'], r['field'], r['position'], r['limit'], duration,
+                      r['finish_s'], gain, labels[r['kind']]))
+
+    # Длинное имя или оценка F расширяет столбец сразу во всех строках, включая заголовок.
+    widths = [width for _, width in PLAN_COLUMNS]
+    for row in table:
+        for i, value in enumerate(row):
+            widths[i] = max(widths[i], len(str(value)))
+    for row in table:
+        print(' | '.join(str(value).ljust(width) for value, width in zip(row, widths)))
+
+
 def plan_exam(args, start=None):
     """Выдаёт очереди по параметрам plan, отсчитывая остаток от момента вызова команды."""
     start = time.monotonic() if start is None else start
@@ -353,16 +381,7 @@ def plan_exam(args, start=None):
                   'bounded_search': limited}
         write_json(output, report)
     print(f'Проверено полных ответов {len(best)} из {len(boards)}, сумма F {report["score"]}. Остаток {remaining} с.')
-    print('ПК | Поле | Порядок | -t | До ответа, с | Конец от сейчас, с | Прибавка F | Попытка')
-    labels = {'first': 'первый ответ', 'repeat': 'улучшение', 'explore': 'неизмеренный лимит',
-              'first_window': 'первый ответ после отсечки'}
-    for host, (name, seconds) in busy.items():
-        print(f'{host} | {name} | 1 | — | {seconds} | {seconds} | — | уже выполняется')
-    for r in rows:
-        gain = 'неизвестна' if r['gain'] is None else str(r['gain'])
-        duration = f"окно {r['wall_s']}" if r['expected_f'] is None else str(r['wall_s'])
-        print(f"{r['host']} | {r['field']} | {r['position']} | {r['limit']} | {duration} | "
-              f"{r['finish_s']} | {gain} | {labels[r['kind']]}")
+    print_plan_table(busy, rows)
     for name, message in errors.items():
         print(f'Ошибка поля {name}: {message}')
     for name, message in missed.items():

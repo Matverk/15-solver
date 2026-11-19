@@ -20,7 +20,7 @@ from tools.exam.__main__ import seconds_until_endclock
 from tools.exam.calibration import STAGES, calibrate, watched
 from tools.exam.common import CASES, INPUTS, ROOT, SHORT, VERSION, describe, solver_args, solver_digest, write_json
 from tools.exam.model import MachineModel, Prediction
-from tools.exam.planning import Choice, allocate, load_models, make_schedule, plan_exam
+from tools.exam.planning import Choice, allocate, load_models, make_schedule, plan_exam, print_plan_table
 from tools.exam.results import attempt_path, collect
 from tools.measure import validate_answer
 
@@ -43,6 +43,29 @@ def profile(name='ПК', backend='cpu'):
 
 class ExamModelTests(unittest.TestCase):
     """Проверки переноса измерений, пропусков и сравнения наборов попыток."""
+
+    def test_plan_table_widths(self):
+        """Разделители совпадают в заголовке и обеих группах строк даже при длинных именах и F."""
+        with redirect_stdout(io.StringIO()) as output:
+            print_plan_table({}, [])
+        header = output.getvalue().splitlines()[0].split(' | ')
+        self.assertEqual(list(map(len, header)), [9, 20, 7, 4, 12, 18, 10, 7])
+
+        host, field = 'Лабораторный ПК', 'длинное имя исходного поля.txt'
+        gain = -1234567890123
+        first = dict(host='GPU', field=field, position=1, limit=1140, wall_s=640,
+                     finish_s=640, gain=gain, expected_f=gain, kind='first')
+        explore = dict(first, field='b.txt', position=2, finish_s=1280, gain=None, expected_f=None, kind='explore')
+        with redirect_stdout(io.StringIO()) as output:
+            print_plan_table({host: ('a.txt', 30)}, [first, explore])
+        lines = [line.split(' | ') for line in output.getvalue().splitlines()]
+        for line in lines:
+            self.assertEqual(list(map(len, line)), [len(host), len(field), 7, 4, 12, 18, len(str(gain)),
+                                                    len('неизмеренный лимит')])
+        self.assertEqual(lines[1][0].strip(), host)
+        self.assertEqual(lines[2][1].strip(), field)
+        self.assertEqual(lines[2][6].strip(), str(gain))
+        self.assertEqual((lines[3][4].strip(), lines[3][6].strip()), ('окно 640', 'неизвестна'))
 
     def test_local_endclock(self):
         """Местный срок учитывает секунды, конец суток и общий час, прошедший срок даёт ноль."""
