@@ -715,6 +715,16 @@ class TestBeam(unittest.TestCase):
         self.assertEqual([sv._adapt_speed(speeds, per) for per in (9.0, 1.0, 1.0, 9.0, 1.0, 1.0, 9.0, 9.0)],
                          [4.0, 4.0, 1.0, 1.0, 1.0, 1.0, 1.0, 9.0])
 
+    def test_lis_tables_reuse_two_lengths(self):
+        """Повторное чтение сохраняет длину в кэше, третья длина вытесняет самую давно использованную."""
+        sv._lis_tables.cache_clear()
+        self.addCleanup(sv._lis_tables.cache_clear)
+        three, four = sv._lis_tables(3), sv._lis_tables(4)
+        self.assertIs(sv._lis_tables(3), three)
+        sv._lis_tables(5)
+        self.assertIs(sv._lis_tables(3), three)
+        self.assertIsNot(sv._lis_tables(4), four)
+
     def test_out_of_line(self):
         """Сколько своих фишек выйдут из линии (все, кроме самой длинной возрастающей цепочки) - как простым
         перебором: в линиях до 16 клеток (по таблице переходов), 17-62 (битами) и длиннее"""
