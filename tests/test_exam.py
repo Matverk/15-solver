@@ -1,9 +1,11 @@
 """Проверки шкалы F, дедлайна, расписания разных ПК и сохранности проверенных ORDER."""
 from argparse import Namespace
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta
 import io
 import itertools
 import json
+import os
 from pathlib import Path
 import sys
 import subprocess
@@ -14,6 +16,7 @@ from unittest import mock
 
 import numpy as np
 from main import writeout_result
+from tools.exam.__main__ import seconds_until_endclock
 from tools.exam.calibration import STAGES, calibrate, watched
 from tools.exam.common import CASES, INPUTS, ROOT, SHORT, VERSION, describe, solver_args, solver_digest, write_json
 from tools.exam.model import MachineModel, Prediction
@@ -40,6 +43,24 @@ def profile(name='ПК', backend='cpu'):
 
 class ExamModelTests(unittest.TestCase):
     """Проверки переноса измерений, пропусков и сравнения наборов попыток."""
+
+    def test_local_endclock(self):
+        """Местный срок учитывает секунды, конец суток и общий час, прошедший срок даёт ноль."""
+        for now, end, expected in (
+                (datetime(2026, 12, 31, 14), '16:30', 3600),
+                (datetime(2026, 12, 31, 15, 30), '16:30', 3600),
+                (datetime(2026, 12, 31, 16, 12, 34, 500000), '16:30', 1045),
+                (datetime(2026, 12, 31, 16, 30), '16:30', 0),
+                (datetime(2026, 12, 31, 16, 31), '16:30', 0),
+                (datetime(2026, 12, 31, 23), '00:15', 3600),
+                (datetime(2026, 12, 31, 23, 50), '00:10', 1200),
+                (datetime(2027, 1, 1, 0, 5), '23:55', 0),
+                (datetime(2027, 1, 1, 1, 15), '23:55', 0)):
+            with self.subTest(now=now, end=end):
+                self.assertEqual(seconds_until_endclock(end, now), expected)
+        for invalid in ('24:00', '12:60', '9:05', '09:5', '12:00:30', '１２:００'):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, '--endclock'):
+                seconds_until_endclock(invalid, datetime(2026, 12, 31))
 
     def test_held_out_layout_with_all_tariffs(self):
         """Варианты цен одной расстановки должны оставаться в одной части выборки."""
@@ -216,6 +237,41 @@ class ExamFilesTests(unittest.TestCase):
         self.state = self.root / 'state'
         self.state.mkdir()
         self.host = 'ПК'
+
+    def test_plan_script_clock_and_module(self):
+        """Строка из плана по часам решает поле с пробелами и кавычками. Секундный режим читает тот же ответ."""
+        self.source = self.source.rename(self.source.with_name("поле $балл & O'Брайен ’.txt"))
+        prof = self.root / 'profile.json'
+        write_json(prof, profile())
+        args = ['plan', str(self.source.parent), '--profiles', str(prof), '--state', str(self.state)]
+        env = {**os.environ, 'PYTHONIOENCODING': 'utf-8', 'EXAM_TEST_PYTHON': sys.executable}
+        options = dict(env=env, capture_output=True, encoding='utf-8', timeout=30)
+        script = [sys.executable, str(ROOT / 'exam.py'), *args]
+        end = (datetime.now() + timedelta(minutes=15)).strftime('%H:%M')
+        run = subprocess.run([*script, '--endclock', end], cwd=self.root, check=True, **options)
+        queue = self.state / 'queue.json'
+        report = json.loads(queue.read_text(encoding='utf-8'))
+        self.assertTrue(0 < report['remaining_s'] <= 900)
+        row, = report['rows']
+        command, = (line.removeprefix('python ') for line in run.stdout.splitlines() if line.startswith('python main.py '))
+        # В окружении тестов интерпретатор может быть установлен только под именем python3.
+        if os.name == 'nt':
+            shell = ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                     '& $env:EXAM_TEST_PYTHON ' + command + '\nexit $LASTEXITCODE']
+        else:
+            shell = ['sh', '-c', 'exec "$EXAM_TEST_PYTHON" ' + command]
+        subprocess.run(shell, cwd=ROOT, check=True, **options)
+        self.assertEqual(validate_answer(self.source, Path(row['argv'][3]), True)['F'], -700)
+        subprocess.run([*script, '--endclock', end], cwd=self.root, check=True, **options)
+        for conflict in ([], ['--endclock', end, '--remaining', '0'], ['--endclock', '24:00']):
+            with self.subTest(conflict=conflict):
+                error = subprocess.run([*script, *conflict], cwd=self.root, **options)
+                self.assertEqual(error.returncode, 2)
+                self.assertIn('--endclock', error.stderr)
+        subprocess.run([sys.executable, '-m', 'tools.exam', *args, '--remaining', '0'],
+                       cwd=ROOT, check=True, **options)
+        report = json.loads(queue.read_text(encoding='utf-8'))
+        self.assertEqual((report['remaining_s'], report['rows'], report['score']), (0, [], -700))
 
     def test_accept_only_strict_fully_checked_improvement(self):
         """Ошибочный заголовок, запоздавший или худший ORDER не заменяют уже принятый."""
