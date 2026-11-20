@@ -273,6 +273,31 @@ __kernel void k_select(__global const long *order, __global const long *CI,
     }
 }
 
+/* Отдельная группа получает ту же квоту, её места рассматриваются в общем порядке уровня. */
+__kernel void k_divert(__global const long *order, __global const long *CI, __global const char *CB,
+                       __global long *WI, __global long *info, int cap, int group_size, int n, int width) {
+    if (get_global_id(0) || info[DONE]) return;
+    int taken = 0;
+    for (int pos = 0; pos < n; ++pos) {
+        int i = order[pos];
+        if (CB[i] != 1 || !CAND(CB, 1, i) ||
+            (CAND(CI, C_OK, pos) && CAND(CI, C_CUM, pos) <= info[LIMIT])) continue;
+        int count = 0;
+        if (cap) {
+            for (int s = 0; s < taken; ++s)
+                count += CAND(CI, C_ZK, STATE(WI, W_LINK, s)) == CAND(CI, C_ZK, pos);
+            if (count >= cap) continue;
+        }
+        STATE(WI, W_SEL, taken) = i;
+        STATE(WI, W_LINK, taken++) = pos;
+        if (taken == min(group_size, (int)info[LIMIT])) break;
+    }
+    for (int s = 0; s < taken; ++s) STATE(WI, W_LINK, s) = CAND(CI, C_LINK, STATE(WI, W_SEL, s));
+    info[TAKEN] = taken;
+    if (taken) info[BEST_H] = LONG_MAX;
+    else info[DONE] = 1;
+}
+
 /* Регистрирует выбранных потомков в таблице и первого потомка каждого родителя. */
 __kernel void k_settle(__global long *WI, __global const ulong *CU, __global ulong *tables,
                        __global const long *info, int shift, int width) {

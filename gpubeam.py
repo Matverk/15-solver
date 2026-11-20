@@ -381,6 +381,36 @@ def k_select(order, CI, WI, info, n):
 
 
 @cuda.jit(cache=not SIM)
+def k_divert(order, CI, CB, WI, info, cap, group_size, n):
+    """Один раз после штатного отбора записывает первые уникальные отсечённые пути с отдельной квотой."""
+    if cuda.grid(1) != 0 or info[DONE]:
+        return
+    taken = 0
+    for pos in range(n):
+        i = order[pos]
+        if CB[B_FLAG, i] != 1 or not CB[B_KEEP, i] or (CI[C_OK, pos] and CI[C_CUM, pos] <= info[LIMIT]):
+            continue
+        count = 0
+        if cap:
+            for s in range(taken):
+                if CI[C_ZK, WI[W_LINK, s]] == CI[C_ZK, pos]:
+                    count += 1
+            if count >= cap:
+                continue
+        WI[W_SEL, taken], WI[W_LINK, taken] = i, pos
+        taken += 1
+        if taken == min(group_size, info[LIMIT]):
+            break
+    for s in range(taken):
+        WI[W_LINK, s] = CI[C_LINK, WI[W_SEL, s]]
+    info[TAKEN] = taken
+    if taken:
+        info[BEST_H] = BIG
+    else:
+        info[DONE] = 1
+
+
+@cuda.jit(cache=not SIM)
 def k_settle(WI, CU, tables, info, shift):
     """Взятые расположения - в нынешнее поколение множества бывших; WI[W_FIRST, p] - номер первого взятого
     потомка расположения p"""
@@ -596,10 +626,11 @@ class Beam:
 
     def __init__(self, start, LR0, LC0, RK0, CK0, z0, h0, c0, sums0, width, offs, valid, step, home_r, home_c,
                  cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even, stall, generation, best,
-                 table_bits, batch_max, reach=0, prefix_mode=0, goal_hashes=None):
+                 table_bits, batch_max, reach=0, prefix_mode=0, goal_hashes=None, divert=(0, 0)):
         _blocking_sync()
         n, rows, cols = len(start), len(LR0), len(LC0)
         self.width, self.cap, self.stall, self.generation = width, cap, stall, generation
+        self.divert_depth, self.group_size = divert
         self.pull = 1 if pull else 0
         W, L = width, max(4, 3 * width)
         a = xp.asarray
@@ -739,6 +770,8 @@ class Beam:
         xp.cumsum(ok, out=cum)
         if mark: mark('cumsum ok')
         k_select[_grid(max(L, W)), TPB](order, CI, WI, info, L)
+        if self.level_no + 1 == self.divert_depth:
+            k_divert[1, 1](order, CI, CB, WI, info, self.cap, self.group_size, L)
         if mark: mark('select')
         k_settle[_grid(W), TPB](WI, CU, d['tables'], info, self.shift)
         if mark: mark('settle')

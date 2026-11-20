@@ -18,6 +18,7 @@ STATE_BUFFERS = 8
 
 # Последние аргументы каждого ядра — скалярные параметры типа OpenCL int.
 _SCALARS = {
+    'k_divert': 4,
     'k_begin': 2, 'k_expand': 2, 'k_group_first': 2, 'k_ok': 3,
     'k_zone_start': 2, 'k_zone_cap': 3, 'k_select': 2, 'k_settle': 2,
     'k_used': 1, 'k_rows': 1, 'k_copy': 3, 'k_best': 3,
@@ -107,7 +108,7 @@ class Beam:
     def __init__(self, start, LR0, LC0, RK0, CK0, z0, h0, c0, sums0, width, offs, valid, step,
                  home_r, home_c, cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull,
                  even, stall, generation, best, table_bits, batch_max, reach=0, prefix_mode=0,
-                 goal_hashes=None):
+                 goal_hashes=None, divert=(0, 0)):
         """Загружает начальное поле, геометрию, цены и параметры, резервирует width строк и batch_max слоёв."""
         self.ctx, program = _program(_selector)
         self.queue = cl.CommandQueue(self.ctx)
@@ -135,6 +136,7 @@ class Beam:
 
         self.n, self.rows, self.cols = len(start), len(LR0), len(LC0)
         self.width = self.limit = self.span = int(width)
+        self.divert_depth, self.group_size = divert
         self.capacity = max(4, 3 * self.width)
         self.cap, self.stall, self.generation = int(cap), int(stall), int(generation)
         self.same_cost = len(set(map(int, step))) == 1
@@ -285,6 +287,8 @@ class Beam:
             launch('scan_totals', group, self.totals, _rounded(n, group)//group)
             launch('add_totals', n, self.ci, self.totals, self.capacity, n)
         launch('k_select', max(width, n), order, self.ci, self.wi, self.info, n, width)
+        if self.level_no + 1 == self.divert_depth:
+            launch('k_divert', 1, order, self.ci, self.cb, self.wi, self.info, self.cap, self.group_size, n, width)
         launch('k_settle', possible, self.wi, self.cu, self.tables, self.info, self.shift, width)
         launch('k_used', width, self.wi, si, self.info, width)
         launch('k_rows', group, self.wi, si, self.info, width)

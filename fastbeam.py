@@ -293,7 +293,8 @@ def _sorted_to(order, q, done, cnt, R, G, C, tmp):
 @njit(cache=True)
 def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PFK, par, plen, tables, sieve,
            memo_keys, memo_vals, info, offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of,
-           rows, cols, cu, cd, cl, cr, far, fu, unit, pu, even, pull, cap, stall, generation, limit, reach, prefix_mode=0, goal_hashes=None):
+           rows, cols, cu, cd, cl, cr, far, fu, unit, pu, even, pull, cap, stall, generation, limit, reach,
+           prefix_mode=0, goal_hashes=None, divert_depth=0, group_size=0):
     """До len(plen) ходов лучевого поиска solver.beam (уровень - в первых info[SIZE] строках Z, H, G, C, BACK, SX, SY,
     M, PEND, PK, PF, PFK; расположения - в строках row таблиц S, LR, LC, RK, CK, но строка S потомка, кроме первого,
     заполняется, только когда у него самого будут потомки, а до того его расположение - строка PEND первого потомка
@@ -504,6 +505,31 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PF
                     sel[taken] = i
                     taken += 1
                 q = end
+        if info[LEVEL] + 1 == divert_depth:
+            # Метки уровня уже содержат штатный луч. Добираем следующий отдельный набор по тому же порядку.
+            taken = 0
+            for q in range(cnt):
+                if taken == min(lim, group_size):
+                    break
+                if q >= done:
+                    done = _sorted_to(order, q + 64, done, cnt, NR, NG, NC, merged)
+                i = order[q]
+                if seen[i]:
+                    continue
+                zone = zone_of[NJ[i]] if cap else 0
+                if cap and zone_cnt[zone] >= cap:
+                    continue
+                if _taken(level_keys, level_marks, mark, mixed[i]):
+                    continue
+                sel[taken] = i
+                taken += 1
+                if cap:
+                    zone_cnt[zone] += 1
+            if taken:
+                info[BEST_H] = np.iinfo(np.int64).max
+            if cap:
+                for s in range(taken):
+                    zone_cnt[zone_of[NJ[sel[s]]]] = 0
         _settle(tables, sieve, cur, shift, mixed, sel, taken)
         if taken == 0:
             info[DONE] = 1

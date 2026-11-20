@@ -161,6 +161,8 @@ def compare_devices(args):
     # номера и случайные поля уже существующих проверок.
     cases += [(4, 5, (0, 7, 1, 2), None, dict(max_width=1)),
               (5, 4, (3, 3, 3, 3), None, dict(max_width=2, even=True, spread=4))]
+    cases += [(6, 7, (2, 2, 2, 2), None, dict(max_width=32, spread=8, even=True, pull=1., divert=(8, 4))),
+              (5, 6, (0, 3, 1, 0), None, dict(max_width=5, divert=(7, 3)))]
     rng = np.random.default_rng(args.seed)
     selected = set(range(len(cases))) if args.cases is None else {int(i) for i in args.cases.split(',')}
     if selected - set(range(len(cases))):
