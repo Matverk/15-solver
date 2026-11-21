@@ -22,6 +22,8 @@ enum { W_SEL, W_FIRST, W_USED, W_COPY, W_FREE, W_CL, W_NEW_ROW, W_LINK };
 #define GEO(row, col) AT(geo, cells, row, col)
 #define MAX_LINE 128
 #define GROUP_CAP 256
+#define ZONE_SEGMENT 1024
+#define ZONE_BINS 2048
 
 /* OpenCL ограничивает размер одного буфера отдельно от объёма памяти карты.
    Каждый отрезок хранит целое число строк S; подстановка остальных буферов
@@ -232,6 +234,55 @@ __kernel void k_ok(__global const long *order, __global long *CI, __global const
     int ok = CB[c] == 1 && CAND(CB, 1, c);
     CAND(CI, C_OK, i) = ok;
     CAND(CI, C_ZK, i) = ok ? GEO(ZONE, CAND(CI, C_J, c)) : LONG_MAX;
+}
+
+/* Гистограмма годных мест зоны в последовательном отрезке общего порядка. */
+__kernel void k_zone_hist(__global const long *CI, __global int *hist, int bins, int n, int width) {
+    __local int counts[ZONE_BINS];
+    int lane = get_local_id(0), step = get_local_size(0), segment = get_group_id(0);
+    for (int z = lane; z < bins; z += step) counts[z] = 0;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    int start = segment * ZONE_SEGMENT;
+    for (int i = start + lane; i < min(start + ZONE_SEGMENT, n); i += step) {
+        long z = CAND(CI, C_ZK, i);
+        if (z != LONG_MAX) atomic_inc(&counts[z]);
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int z = lane; z < bins; z += step) hist[(size_t)segment * bins + z] = counts[z];
+}
+
+/* Для каждой зоны вычисляет остаток квоты при входе в очередной отрезок. */
+__kernel void k_zone_allow(__global int *hist, int bins, int segments, int cap) {
+    int z = get_global_id(0);
+    if (z >= bins) return;
+    int left = cap;
+    for (int s = 0; s < segments; ++s) {
+        size_t at = (size_t)s * bins + z;
+        int count = hist[at];
+        hist[at] = count <= left ? -1 : left;
+        left = max(0, left - count);
+    }
+}
+
+/* Только в граничном для зоны отрезке важен порядок отдельных мест. */
+__kernel void k_zone_filter(__global long *CI, __global const int *hist, int bins, int n, int width) {
+    __local int zones[ZONE_SEGMENT];
+    int lane = get_local_id(0), step = get_local_size(0), segment = get_group_id(0);
+    int start = segment * ZONE_SEGMENT, length = min(ZONE_SEGMENT, n - start);
+    for (int p = lane; p < length; p += step) {
+        long z = CAND(CI, C_ZK, start + p);
+        zones[p] = z == LONG_MAX ? -1 : (int)z;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int p = lane; p < length; p += step) {
+        int z = zones[p];
+        if (z < 0) continue;
+        int left = hist[(size_t)segment * bins + z];
+        if (left > 0)
+            for (int j = 0; j < p; ++j)
+                if (zones[j] == z && --left == 0) break;
+        if (left == 0) CAND(CI, C_OK, start + p) = 0;
+    }
 }
 
 /* Запоминает в zstart позиции первых кандидатов каждой зоны в перестановке. */

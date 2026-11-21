@@ -15,10 +15,13 @@ SIZE, BEST_H, BEST_I, DONE, STEPS, LIMIT = 0, 2, 5, 7, 8, 11
 HASH_ORDER, RANK_ORDER, ZONE_ORDER = range(3)
 SAME_COST = 4
 STATE_BUFFERS = 8
+ZONE_SEGMENT = 1024
+ZONE_BINS = 2048
 
 # Последние аргументы каждого ядра — скалярные параметры типа OpenCL int.
 _SCALARS = {
     'k_divert': 4,
+    'k_zone_hist': 3, 'k_zone_allow': 3, 'k_zone_filter': 3,
     'k_begin': 2, 'k_expand': 2, 'k_group_first': 2, 'k_ok': 3,
     'k_zone_start': 2, 'k_zone_cap': 3, 'k_select': 2, 'k_settle': 2,
     'k_used': 1, 'k_rows': 1, 'k_copy': 3, 'k_best': 3,
@@ -188,6 +191,10 @@ class Beam:
         self.zob_blank = self._upload(zob_blank, np.uint64)
         self.goal_hashes = self._upload(goal_hashes if self.has_goal else [0], np.uint64)
         self.zstart = self._buffer((int(np.max(zones))+1)*8)
+        self.zone_count = int(np.max(zones)) + 1
+        self.zone_hist = None
+        if zone_of is not None and self.zone_count <= ZONE_BINS:
+            self.zone_hist = self._buffer(((l + ZONE_SEGMENT - 1)//ZONE_SEGMENT)*self.zone_count*4)
 
         self.ci = self._buffer(13*l*8)
         self.cu = self._buffer(2*l*8)
@@ -277,10 +284,16 @@ class Beam:
         order = self._sort(n, RANK_ORDER, first, second)
         launch('k_ok', n, order, self.ci, self.cb, self.geo, n, width, self.n)
         if self.cap:
-            spare = second if order is first else first
-            by_zone = self._sort(n, ZONE_ORDER, spare, third)
-            launch('k_zone_start', n, by_zone, self.ci, self.zstart, n, width)
-            launch('k_zone_cap', n, by_zone, self.ci, self.zstart, self.cap, n, width)
+            if self.zone_hist is None:
+                spare = second if order is first else first
+                by_zone = self._sort(n, ZONE_ORDER, spare, third)
+                launch('k_zone_start', n, by_zone, self.ci, self.zstart, n, width)
+                launch('k_zone_cap', n, by_zone, self.ci, self.zstart, self.cap, n, width)
+            else:
+                segments = (n + ZONE_SEGMENT - 1)//ZONE_SEGMENT
+                launch('k_zone_hist', segments*group, self.ci, self.zone_hist, self.zone_count, n, width)
+                launch('k_zone_allow', self.zone_count, self.zone_hist, self.zone_count, segments, self.cap)
+                launch('k_zone_filter', segments*group, self.ci, self.zone_hist, self.zone_count, n, width)
 
         launch('scan_flags', n, self.ci, self.totals, self.capacity, n)
         if n > group:

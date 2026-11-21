@@ -68,6 +68,8 @@ NWI = 8
 MAXLINE = 128       # самая длинная линия (строка или столбец) поля
 MEMO_BITS = 20      # память числа выходящих из линии фишек: 2^20 мест (8 МБ, в кэше видеокарты)
 BIG = np.iinfo(np.int64).max
+ZONE_SEGMENT = 1024
+ZONE_BINS = 2048
 TPB = 16 if SIM else 256    # потоков в блоке (симулятор заводит поток Python на каждый)
 BEST_TPB = 16 if SIM else 1024
 COPY_BLOCKS = 4 if SIM else 4096    # блоков по потомкам у копии строк
@@ -335,6 +337,61 @@ def k_ok(order, CI, CB, geo, n):
         ok = CB[B_FLAG, c] == 1 and CB[B_KEEP, c] != 0
         CI[C_OK, i] = 1 if ok else 0
         CI[C_ZK, i] = geo[G_ZONE, CI[C_J, c]] if ok else BIG
+
+
+@cuda.jit(cache=not SIM)
+def k_zone_hist(CI, hist, n):
+    """Считает годные места по зонам в каждом последовательном отрезке уже упорядоченного уровня."""
+    counts = cuda.shared.array(ZONE_BINS, np.int32)
+    lane, segment = cuda.threadIdx.x, cuda.blockIdx.x
+    for z in range(lane, hist.shape[1], cuda.blockDim.x):
+        counts[z] = 0
+    cuda.syncthreads()
+    start = segment * ZONE_SEGMENT
+    for i in range(start + lane, min(start + ZONE_SEGMENT, n), cuda.blockDim.x):
+        z = CI[C_ZK, i]
+        if z != BIG:
+            cuda.atomic.add(counts, z, 1)
+    cuda.syncthreads()
+    for z in range(lane, hist.shape[1], cuda.blockDim.x):
+        hist[segment, z] = counts[z]
+
+
+@cuda.jit(cache=not SIM)
+def k_zone_allow(hist, segments, cap):
+    """Пишет для каждой зоны число разрешённых мест отрезка, −1 означает весь отрезок."""
+    z = cuda.grid(1)
+    if z < hist.shape[1]:
+        left = cap
+        for segment in range(segments):
+            count = hist[segment, z]
+            hist[segment, z] = -1 if count <= left else left
+            left = max(0, left - count)
+
+
+@cuda.jit(cache=not SIM)
+def k_zone_filter(CI, hist, n):
+    """В отрезке, где заканчивается квота, оставляет первые годные места зоны в исходном порядке."""
+    zones = cuda.shared.array(ZONE_SEGMENT, np.int32)
+    lane, segment = cuda.threadIdx.x, cuda.blockIdx.x
+    start = segment * ZONE_SEGMENT
+    length = min(ZONE_SEGMENT, n - start)
+    for pos in range(lane, length, cuda.blockDim.x):
+        z = CI[C_ZK, start + pos]
+        zones[pos] = -1 if z == BIG else z
+    cuda.syncthreads()
+    for pos in range(lane, length, cuda.blockDim.x):
+        z = zones[pos]
+        if z >= 0:
+            left = hist[segment, z]
+            if left > 0:
+                for j in range(pos):
+                    if zones[j] == z:
+                        left -= 1
+                        if left == 0:
+                            break
+            if left == 0:
+                CI[C_OK, start + pos] = 0
 
 
 @cuda.jit(cache=not SIM)
@@ -681,6 +738,9 @@ class Beam:
         self.valid = a(np.ascontiguousarray(valid).astype(np.int8))
         self.zob_blank = a(np.ascontiguousarray(zob_blank))
         self.zstart = xp.zeros(int(geo[G_ZONE].max()) + 1, np.int64)
+        self.zone_hist = None
+        if zone_of is not None and len(self.zstart) <= ZONE_BINS:
+            self.zone_hist = _dev(xp.empty(((L + ZONE_SEGMENT - 1) // ZONE_SEGMENT, len(self.zstart)), np.int32))
         self.CI = xp.zeros((NCI, L), np.int64)
         self.CU = xp.zeros((2, L), np.uint64)
         self.CB = xp.zeros((2, L), np.int8)
@@ -762,9 +822,15 @@ class Beam:
         k_ok[_grid(L), TPB](order, CI, CB, d['geo'], L)
         if mark: mark('ok')
         if self.cap > 0:
-            self._sort('ZK', None, 'BYZ', L)
-            k_zone_start[_grid(L), TPB](rw['BYZ'][1], CI, d['zstart'], L)
-            k_zone_cap[_grid(L), TPB](rw['BYZ'][1], CI, d['zstart'], self.cap, L)
+            if self.zone_hist is None:
+                self._sort('ZK', None, 'BYZ', L)
+                k_zone_start[_grid(L), TPB](rw['BYZ'][1], CI, d['zstart'], L)
+                k_zone_cap[_grid(L), TPB](rw['BYZ'][1], CI, d['zstart'], self.cap, L)
+            else:
+                segments = (L + ZONE_SEGMENT - 1) // ZONE_SEGMENT
+                k_zone_hist[segments, TPB](CI, self.zone_hist, L)
+                k_zone_allow[_grid(len(self.zstart)), TPB](self.zone_hist, segments, self.cap)
+                k_zone_filter[segments, TPB](CI, self.zone_hist, L)
             if mark: mark('zones')
         ok, cum = self._views(L)
         xp.cumsum(ok, out=cum)
