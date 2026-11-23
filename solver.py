@@ -1676,6 +1676,12 @@ def _solve(field, costs, rounds=True):
                 improved = endsearch.improve_full_tail(field, costs, best, until)
                 if improved is not best:
                     best, method = improved, f'{method} (поиск полного окончания)'
+                if until is None or time.monotonic() < until:
+                    # После полного окончания можно удешевить более ранние участки, сохранив поле на каждом стыке.
+                    _report('Внутренние участки пути', True)
+                    improved = endsearch.improve_inner_windows(field, costs, best, until)
+                    if improved is not best:
+                        best, method = improved, f'{method} (внутренние участки)'
     finally:
         reserve = outer
         if pool is not None:
