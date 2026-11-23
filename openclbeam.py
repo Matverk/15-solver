@@ -15,9 +15,13 @@ SIZE, BEST_H, BEST_I, DONE, STEPS, LIMIT = 0, 2, 5, 7, 8, 11
 HASH_ORDER, RANK_ORDER, ZONE_ORDER = range(3)
 SAME_COST = 4
 STATE_BUFFERS = 8
+ZONE_SEGMENT = 1024
+ZONE_BINS = 2048
 
 # Последние аргументы каждого ядра — скалярные параметры типа OpenCL int.
 _SCALARS = {
+    'k_divert': 4,
+    'k_zone_hist': 3, 'k_zone_allow': 3, 'k_zone_filter': 3,
     'k_begin': 2, 'k_expand': 2, 'k_group_first': 2, 'k_ok': 3,
     'k_zone_start': 2, 'k_zone_cap': 3, 'k_select': 2, 'k_settle': 2,
     'k_used': 1, 'k_rows': 1, 'k_copy': 3, 'k_best': 3,
@@ -107,7 +111,7 @@ class Beam:
     def __init__(self, start, LR0, LC0, RK0, CK0, z0, h0, c0, sums0, width, offs, valid, step,
                  home_r, home_c, cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull,
                  even, stall, generation, best, table_bits, batch_max, reach=0, prefix_mode=0,
-                 goal_hashes=None):
+                 goal_hashes=None, divert=(0, 0)):
         """Загружает начальное поле, геометрию, цены и параметры, резервирует width строк и batch_max слоёв."""
         self.ctx, program = _program(_selector)
         self.queue = cl.CommandQueue(self.ctx)
@@ -135,7 +139,8 @@ class Beam:
 
         self.n, self.rows, self.cols = len(start), len(LR0), len(LC0)
         self.width = self.limit = self.span = int(width)
-        self.capacity = 4 * self.width
+        self.divert_depth, self.group_size = divert
+        self.capacity = max(4, 3 * self.width)
         self.cap, self.stall, self.generation = int(cap), int(stall), int(generation)
         self.same_cost = len(set(map(int, step))) == 1
         self.batch_max, self.pull, self.level_no = int(batch_max), int(bool(pull)), 0
@@ -186,11 +191,15 @@ class Beam:
         self.zob_blank = self._upload(zob_blank, np.uint64)
         self.goal_hashes = self._upload(goal_hashes if self.has_goal else [0], np.uint64)
         self.zstart = self._buffer((int(np.max(zones))+1)*8)
+        self.zone_count = int(np.max(zones)) + 1
+        self.zone_hist = None
+        if zone_of is not None and self.zone_count <= ZONE_BINS:
+            self.zone_hist = self._buffer(((l + ZONE_SEGMENT - 1)//ZONE_SEGMENT)*self.zone_count*4)
 
         self.ci = self._buffer(13*l*8)
         self.cu = self._buffer(2*l*8)
         self.cb = self._buffer(2*l)
-        self.wi = self._buffer(7*w*8)
+        self.wi = self._buffer(8*w*8)
         self.orders = [self._buffer(l*8) for _ in range(3)]
         self.totals = self._buffer(_rounded(l, self.group)//self.group*4)
         self.parents = self._buffer(self.batch_max*w*4)
@@ -252,7 +261,7 @@ class Beam:
     def _level(self, slot, upper):
         """Запускает уровень с не более upper родителями; возвращает верхнюю границу размера нового уровня."""
         width, group = self.width, self.group
-        n = 4*min(self.span, upper)
+        n = 3 * min(self.span, upper) if self.level_no else 4
         self.span = self.limit
         possible = min(self.limit, n)
         # k_rows выдаёт копиям наименьшие свободные номера. Даже если некоторые
@@ -275,16 +284,24 @@ class Beam:
         order = self._sort(n, RANK_ORDER, first, second)
         launch('k_ok', n, order, self.ci, self.cb, self.geo, n, width, self.n)
         if self.cap:
-            spare = second if order is first else first
-            by_zone = self._sort(n, ZONE_ORDER, spare, third)
-            launch('k_zone_start', n, by_zone, self.ci, self.zstart, n, width)
-            launch('k_zone_cap', n, by_zone, self.ci, self.zstart, self.cap, n, width)
+            if self.zone_hist is None:
+                spare = second if order is first else first
+                by_zone = self._sort(n, ZONE_ORDER, spare, third)
+                launch('k_zone_start', n, by_zone, self.ci, self.zstart, n, width)
+                launch('k_zone_cap', n, by_zone, self.ci, self.zstart, self.cap, n, width)
+            else:
+                segments = (n + ZONE_SEGMENT - 1)//ZONE_SEGMENT
+                launch('k_zone_hist', segments*group, self.ci, self.zone_hist, self.zone_count, n, width)
+                launch('k_zone_allow', self.zone_count, self.zone_hist, self.zone_count, segments, self.cap)
+                launch('k_zone_filter', segments*group, self.ci, self.zone_hist, self.zone_count, n, width)
 
         launch('scan_flags', n, self.ci, self.totals, self.capacity, n)
         if n > group:
             launch('scan_totals', group, self.totals, _rounded(n, group)//group)
             launch('add_totals', n, self.ci, self.totals, self.capacity, n)
         launch('k_select', max(width, n), order, self.ci, self.wi, self.info, n, width)
+        if self.level_no + 1 == self.divert_depth:
+            launch('k_divert', 1, order, self.ci, self.cb, self.wi, self.info, self.cap, self.group_size, n, width)
         launch('k_settle', possible, self.wi, self.cu, self.tables, self.info, self.shift, width)
         launch('k_used', width, self.wi, si, self.info, width)
         launch('k_rows', group, self.wi, si, self.info, width)

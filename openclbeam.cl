@@ -12,16 +12,18 @@ enum { SIZE, LEVEL, BEST_H, BEST_G, BEST_LEVEL, BEST_I, CUR, DONE, STEPS, TAKEN,
 enum { P_ROWS, P_COLS, P_CU, P_CD, P_CL, P_CR, P_UNIT, P_EVEN, P_SHIFT,
        P_MEMO_SHIFT, P_PULL, P_BLANK, P_OFFS=13, P_STEP=17, P_N=21, P_REACH, P_PREFIX };
 enum { HOME_R, HOME_C, CELL_R, CELL_C, ZONE };
-enum { C_Z, C_J, C_K, C_H, C_G, C_R, C_CF, C_SX, C_SY, C_M, C_OK, C_ZK, C_CUM };
-enum { S_Z, S_BACK, S_H, S_G, S_SX, S_SY, S_M, S_ROW };
-enum { W_SEL, W_FIRST, W_USED, W_COPY, W_FREE, W_CL, W_NEW_ROW };
+enum { C_LINK, C_J, C_K, C_H, C_G, C_R, C_CF, C_SX, C_SY, C_M, C_OK, C_ZK, C_CUM };
+enum { S_Z, S_REVERSE, S_H, S_G, S_SX, S_SY, S_M, S_ROW };
+enum { W_SEL, W_FIRST, W_USED, W_COPY, W_FREE, W_CL, W_NEW_ROW, W_LINK };
 
 #define AT(buf, stride, row, col) ((buf)[(size_t)(row) * (stride) + (col)])
-#define CAND(buf, row, col) AT(buf, (4 * width), row, col)
+#define CAND(buf, row, col) AT(buf, max(4, 3 * width), row, col)
 #define STATE(buf, row, col) AT(buf, width, row, col)
 #define GEO(row, col) AT(geo, cells, row, col)
 #define MAX_LINE 128
 #define GROUP_CAP 256
+#define ZONE_SEGMENT 1024
+#define ZONE_BINS 2048
 
 /* OpenCL ограничивает размер одного буфера отдельно от объёма памяти карты.
    Каждый отрезок хранит целое число строк S; подстановка остальных буферов
@@ -122,8 +124,8 @@ __kernel void k_begin(__global long *info, int stall, int generation) {
         info[CUR] = 1 - info[CUR];
 }
 
-/* Оценивает n соседей текущего уровня. Номер t кодирует родителя и направление,
-   а записи CI/CU/CB нужны для устойчивого отбора между отдельными ядрами. */
+/* Четыре направления у корня, затем три на родителя. Каноническая ссылка
+   хранится отдельно от номера слота, чтобы не менять порядок и историю луча. */
 __kernel void k_expand(__global ushort *S, __global const char *LR, __global const char *LC,
                        __global const ulong *RK, __global const ulong *CK, __global const long *SI,
                        __global const ulong *SC, __global const ulong *tables, __global ulong *memo,
@@ -137,17 +139,19 @@ __kernel void k_expand(__global ushort *S, __global const char *LR, __global con
     CAND(CI, C_G, t) = LONG_MAX;
     CU[t] = 0;
     CB[t] = 0;
-    int p = t >> 2, d = t & 3;
+    int root = info[LEVEL] == 0;
+    int p = root ? 0 : t / 3;
     if (info[DONE] || p >= info[SIZE]) return;
+    int d = root ? t : t % 3;
+    if (!root && d >= STATE(SI, S_REVERSE, p)) ++d;
     int z = STATE(SI, S_Z, p);
     if (!valid[z * 4 + d]) return;
     int j = z + prm[P_OFFS + d];
-    if (j == STATE(SI, S_BACK, p)) return;
     int cells = prm[P_N], rows = prm[P_ROWS], cols = prm[P_COLS], blank = prm[P_BLANK];
     int rp = STATE(SI, S_ROW, p);
     __global const ushort *board = board_row(rp, (cells + 3) & ~3, rows_per_chunk, STATE_BUFFERS);
     int k = board[j];
-    CAND(CI, C_Z, t) = z;
+    CAND(CI, C_LINK, t) = (p << 2) | d;
     CAND(CI, C_J, t) = j;
     CAND(CI, C_K, t) = k;
     ulong zj = zob(j, k, cells), zz = zob(z, k, cells);
@@ -232,6 +236,55 @@ __kernel void k_ok(__global const long *order, __global long *CI, __global const
     CAND(CI, C_ZK, i) = ok ? GEO(ZONE, CAND(CI, C_J, c)) : LONG_MAX;
 }
 
+/* Гистограмма годных мест зоны в последовательном отрезке общего порядка. */
+__kernel void k_zone_hist(__global const long *CI, __global int *hist, int bins, int n, int width) {
+    __local int counts[ZONE_BINS];
+    int lane = get_local_id(0), step = get_local_size(0), segment = get_group_id(0);
+    for (int z = lane; z < bins; z += step) counts[z] = 0;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    int start = segment * ZONE_SEGMENT;
+    for (int i = start + lane; i < min(start + ZONE_SEGMENT, n); i += step) {
+        long z = CAND(CI, C_ZK, i);
+        if (z != LONG_MAX) atomic_inc(&counts[z]);
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int z = lane; z < bins; z += step) hist[(size_t)segment * bins + z] = counts[z];
+}
+
+/* Для каждой зоны вычисляет остаток квоты при входе в очередной отрезок. */
+__kernel void k_zone_allow(__global int *hist, int bins, int segments, int cap) {
+    int z = get_global_id(0);
+    if (z >= bins) return;
+    int left = cap;
+    for (int s = 0; s < segments; ++s) {
+        size_t at = (size_t)s * bins + z;
+        int count = hist[at];
+        hist[at] = count <= left ? -1 : left;
+        left = max(0, left - count);
+    }
+}
+
+/* Только в граничном для зоны отрезке важен порядок отдельных мест. */
+__kernel void k_zone_filter(__global long *CI, __global const int *hist, int bins, int n, int width) {
+    __local int zones[ZONE_SEGMENT];
+    int lane = get_local_id(0), step = get_local_size(0), segment = get_group_id(0);
+    int start = segment * ZONE_SEGMENT, length = min(ZONE_SEGMENT, n - start);
+    for (int p = lane; p < length; p += step) {
+        long z = CAND(CI, C_ZK, start + p);
+        zones[p] = z == LONG_MAX ? -1 : (int)z;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int p = lane; p < length; p += step) {
+        int z = zones[p];
+        if (z < 0) continue;
+        int left = hist[(size_t)segment * bins + z];
+        if (left > 0)
+            for (int j = 0; j < p; ++j)
+                if (zones[j] == z && --left == 0) break;
+        if (left == 0) CAND(CI, C_OK, start + p) = 0;
+    }
+}
+
 /* Запоминает в zstart позиции первых кандидатов каждой зоны в перестановке. */
 __kernel void k_zone_start(__global const long *order, __global const long *CI,
                            __global long *zstart, int n, int width) {
@@ -261,11 +314,39 @@ __kernel void k_select(__global const long *order, __global const long *CI,
     }
     if (i >= n) return;
     long cum = CAND(CI, C_CUM, i);
-    if (CAND(CI, C_OK, i) && cum <= info[LIMIT]) STATE(WI, W_SEL, cum - 1) = order[i];
+    if (CAND(CI, C_OK, i) && cum <= info[LIMIT]) {
+        STATE(WI, W_SEL, cum - 1) = order[i];
+        STATE(WI, W_LINK, cum - 1) = CAND(CI, C_LINK, order[i]);
+    }
     if (i == n - 1) {
         info[TAKEN] = min(cum, info[LIMIT]);
         if (!info[TAKEN]) info[DONE] = 1;
     }
+}
+
+/* Отдельная группа получает ту же квоту, её места рассматриваются в общем порядке уровня. */
+__kernel void k_divert(__global const long *order, __global const long *CI, __global const char *CB,
+                       __global long *WI, __global long *info, int cap, int group_size, int n, int width) {
+    if (get_global_id(0) || info[DONE]) return;
+    int taken = 0;
+    for (int pos = 0; pos < n; ++pos) {
+        int i = order[pos];
+        if (CB[i] != 1 || !CAND(CB, 1, i) ||
+            (CAND(CI, C_OK, pos) && CAND(CI, C_CUM, pos) <= info[LIMIT])) continue;
+        int count = 0;
+        if (cap) {
+            for (int s = 0; s < taken; ++s)
+                count += CAND(CI, C_ZK, STATE(WI, W_LINK, s)) == CAND(CI, C_ZK, pos);
+            if (count >= cap) continue;
+        }
+        STATE(WI, W_SEL, taken) = i;
+        STATE(WI, W_LINK, taken++) = pos;
+        if (taken == min(group_size, (int)info[LIMIT])) break;
+    }
+    for (int s = 0; s < taken; ++s) STATE(WI, W_LINK, s) = CAND(CI, C_LINK, STATE(WI, W_SEL, s));
+    info[TAKEN] = taken;
+    if (taken) info[BEST_H] = LONG_MAX;
+    else info[DONE] = 1;
 }
 
 /* Регистрирует выбранных потомков в таблице и первого потомка каждого родителя. */
@@ -274,7 +355,7 @@ __kernel void k_settle(__global long *WI, __global const ulong *CU, __global ulo
     int s = get_global_id(0);
     if (s >= info[TAKEN]) return;
     int selected = STATE(WI, W_SEL, s);
-    atom_min(&STATE(WI, W_FIRST, selected >> 2), (long)s);
+    atom_min(&STATE(WI, W_FIRST, STATE(WI, W_LINK, s) >> 2), (long)s);
     ulong key = CAND(CU, 1, selected);
     if (!key) return;
     size_t slots = (size_t)1 << (64 - shift);
@@ -292,7 +373,7 @@ __kernel void k_used(__global long *WI, __global const long *SI, __global const 
     if (s >= width) return;
     STATE(WI, W_COPY, s) = 0;
     if (s < info[TAKEN]) {
-        int p = STATE(WI, W_SEL, s) >> 2;
+        int p = STATE(WI, W_LINK, s) >> 2;
         if (STATE(WI, W_FIRST, p) == s) STATE(WI, W_USED, STATE(SI, S_ROW, p)) = 1;
         else STATE(WI, W_COPY, s) = 1;
     }
@@ -336,7 +417,7 @@ __kernel void k_rows(__global long *WI, __global const long *SI, __global long *
             STATE(WI, W_NEW_ROW, s) = STATE(WI, W_FREE, c);
             STATE(WI, W_CL, c++) = s;
         } else {
-            STATE(WI, W_NEW_ROW, s) = STATE(SI, S_ROW, STATE(WI, W_SEL, s) >> 2);
+            STATE(WI, W_NEW_ROW, s) = STATE(SI, S_ROW, STATE(WI, W_LINK, s) >> 2);
         }
     }
 }
@@ -350,7 +431,7 @@ __kernel void k_copy(__global const long *WI, __global const long *SI, __global 
     if (x >= nw + rows + cols) return;
     for (int k = get_global_id(1); k < info[NCOPY]; k += get_global_size(1)) {
         int s = STATE(WI, W_CL, k), dst = STATE(WI, W_NEW_ROW, s);
-        int src = STATE(SI, S_ROW, STATE(WI, W_SEL, s) >> 2);
+        int src = STATE(SI, S_ROW, STATE(WI, W_LINK, s) >> 2);
         if (x < nw) {
             __global const ulong *from = (__global const ulong *)board_row(src, nw*4, rows_per_chunk, STATE_BUFFERS);
             __global ulong *to = (__global ulong *)board_row(dst, nw*4, rows_per_chunk, STATE_BUFFERS);
@@ -398,14 +479,16 @@ __kernel void k_apply(__global const long *WI, __global ushort *S, __global char
     int s = get_global_id(0);
     if (s >= info[TAKEN]) return;
     int i = STATE(WI, W_SEL, s), rw = STATE(WI, W_NEW_ROW, s);
-    int k = CAND(CI, C_K, i), z = CAND(CI, C_Z, i), j = CAND(CI, C_J, i);
+    uint link = (uint)STATE(WI, W_LINK, s);
+    int d = link & 3, k = CAND(CI, C_K, i), j = CAND(CI, C_J, i);
+    int z = j - prm[P_OFFS + d];
     int cells = prm[P_N], rows = prm[P_ROWS], cols = prm[P_COLS];
     __global ushort *board = board_row(rw, (cells + 3) & ~3, rows_per_chunk, STATE_BUFFERS);
     board[z] = k;
     board[j] = prm[P_BLANK];
     int r = GEO(HOME_R, k), c = GEO(HOME_C, k), cf = CAND(CI, C_CF, i);
     if (cf >= 0) {
-        if ((i & 3) < 2) AT(LR, rows, rw, r) = cf;
+        if (d < 2) AT(LR, rows, rw, r) = cf;
         else AT(LC, cols, rw, c) = cf;
     }
     ulong zj = zob(j, k, cells), zz = zob(z, k, cells);
@@ -414,7 +497,7 @@ __kernel void k_apply(__global const long *WI, __global ushort *S, __global char
     if (GEO(CELL_C, j) == c) AT(CK, cols, rw, c) ^= zj;
     if (GEO(CELL_C, z) == c) AT(CK, cols, rw, c) ^= zz;
     STATE(SI2, S_Z, s) = j;
-    STATE(SI2, S_BACK, s) = z;
+    STATE(SI2, S_REVERSE, s) = d ^ 1;
     STATE(SI2, S_H, s) = CAND(CI, C_H, i);
     STATE(SI2, S_G, s) = CAND(CI, C_G, i);
     STATE(SI2, S_ROW, s) = rw;
@@ -426,8 +509,8 @@ __kernel void k_apply(__global const long *WI, __global ushort *S, __global char
         STATE(SI2, S_M, s) = CAND(CI, C_M, i);
     }
     AT(par, width, slot, s) = prm[P_PREFIX]
-        ? prefix_link(i, k, j, z, cells, cols, prm[P_PREFIX], hash, goals, has_goal)
-        : (uint)i;
+        ? prefix_link(link, k, j, z, cells, cols, prm[P_PREFIX], hash, goals, has_goal)
+        : link;
 }
 
 /* Завершает уровень слота slot. Для pull находит минимум по тройке

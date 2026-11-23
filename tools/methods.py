@@ -10,6 +10,7 @@ import time
 from functools import partial
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, root)
+import defines as ud
 import solver as sv
 
 start = time.monotonic()
@@ -101,16 +102,39 @@ def report_tasks(field, costs, tasks, pool=None, on_result=None, **options):
     return run_tasks(field, costs, timed, pool, on_result=accept, **options)
 
 
-def report_polish(operation, title, field, costs, moves):
+def report_polish(operation, title, field, costs, moves, *args, **kwargs):
     """Применяет operation к moves, печатает F внешней доски до и после доводки в исходных ценах."""
-    if field is not outer_field:
-        return operation(field, costs, moves)
+    if field is not outer_field or kwargs.get('shifted_offset') is not None:
+        return operation(field, costs, moves, *args, **kwargs)
     before = sv._score(field, costs, moves)
     begun = time.monotonic()
-    result = operation(field, costs, moves)
+    result = operation(field, costs, moves, *args, **kwargs)
     elapsed = time.monotonic() - begun
     print(f'\n[ДОВОДКА] {title}, исходные цены: F {before} -> {sv._score(field, costs, result)}, '
           f'ходов {len(moves)} -> {len(result)}, {elapsed:.3f} с', flush=True)
+    return result
+
+
+def report_column_order(operation, field, costs, moves, force, until=None):
+    """Печатает подробности поиска окончания внешней доски и возвращает его штатный ORDER."""
+    if field is not outer_field:
+        return operation(field, costs, moves, force, until)
+    stats = sv.columnorder.TailStats()
+    begun = time.monotonic()
+    result = operation(field, costs, moves, force, until, stats=stats)
+    elapsed = time.monotonic() - begun
+    if stats.skipped is not None:
+        reasons = {'deadline': 'по времени', 'replay_deadline': 'по времени при воспроизведении ORDER',
+                   'partial': 'при неполном исходном ORDER'}
+        print(f'\n[ДОВОДКА] Порядок плиток пропущен {reasons[stats.skipped]}', flush=True)
+        return result
+    points = ','.join(f'{rewind}/{states}/{stop}' for rewind, states, stop in stats.anchors) or 'нет'
+    print(f'\n[ДОВОДКА] Порядок плиток до F={stats.before}, после F={stats.after}, '
+          f'точки={points}, секунд={elapsed:.3f}', flush=True)
+    if stats.cut is not None:
+        # По сохранённому префиксу и прежнему хвосту можно независимо перепроверить прибавку F.
+        tail = ' '.join(f'{tile}{ud.intdir2str[d]}' for tile, d in moves[stats.cut:])
+        print(f'[ДОВОДКА] Порядок плиток исходный хвост от {stats.cut} [{tail}]', flush=True)
     return result
 
 
@@ -208,6 +232,11 @@ def main():
     sv.solve, sv._run_candidate_plan, sv._run = report_solve, report, report_tasks
     sv._final_polish = partial(report_polish, sv._final_polish, 'Прямая')
     sv._reverse_polish = partial(report_polish, sv._reverse_polish, 'Обратная')
+    # Печатаем вклад каждого завершающего этапа только на внешней доске в исходных ценах.
+    sv.endsearch.improve_full_tail = partial(report_polish, sv.endsearch.improve_full_tail, 'Поиск полного окончания')
+    sv.endsearch.improve_inner_windows = partial(report_polish, sv.endsearch.improve_inner_windows, 'Внутренние участки пути')
+    sv._rebuild_answer = partial(report_polish, sv._rebuild_answer, 'Пересборка готового пути')
+    sv.columnorder.improve_tail = partial(report_column_order, sv.columnorder.improve_tail)
     sys.argv = [os.path.join(root, 'main.py')] + args
     runpy.run_path(sys.argv[0], run_name='__main__')
 

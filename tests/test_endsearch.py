@@ -1,4 +1,4 @@
-"""Проверки единственного плана, обратной доводки и свободного окончания пути."""
+"""Проверки единственного плана, обратной доводки и поиска окончаний пути."""
 from concurrent.futures import Future
 import time
 import unittest
@@ -22,21 +22,38 @@ class EndSearchTests(unittest.TestCase):
         loop = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]]
         old = loop+direct
         for alternative, expected in (([],old),(loop+old,old),(direct,direct)):
-            def search(field, fees, *args, search_costs):
+            def search(field, fees, *args, search_costs, long_budget):
                 """Отделяет средние цены поиска от исходной оценки возвращаемого кандидата."""
                 np.testing.assert_array_equal(fees, costs)
                 self.assertEqual(search_costs.tolist(), [3, 3, 3, 3])
+                self.assertFalse(long_budget)
                 return [(alternative,'Поиск')]
-            with self.subTest(path=alternative), mock.patch.multiple(sv, workers=1, interrupted=False, deadline=None), \
+            progress = mock.Mock()
+            with self.subTest(path=alternative), mock.patch.multiple(sv, workers=1, interrupted=False,
+                                                                    deadline=None, progress=progress), \
                  mock.patch.object(sv, '_solve_general', return_value=(old,'Первый',0)), \
                  mock.patch.object(sv, '_solve_candidates', side_effect=search) as searches, \
                  mock.patch.object(sv, '_run_candidate_plan') as repeat, \
                  mock.patch.object(sv, '_final_polish', side_effect=lambda f,c,m:m), \
-                 mock.patch.object(sv, '_reverse_polish', side_effect=lambda f,c,m:m):
+                 mock.patch.object(sv, '_reverse_polish', side_effect=lambda f,c,m:m), \
+                 mock.patch.object(sv.columnorder, 'improve_tail', wraps=sv.columnorder.improve_tail) as ending, \
+                 mock.patch.object(endsearch, 'improve_full_tail', wraps=endsearch.improve_full_tail) as full_tail, \
+                 mock.patch.object(endsearch, 'improve_inner_windows', wraps=endsearch.improve_inner_windows) as inner:
                 result = sv.solve(f, costs, force=True)
+                # Выбор между кандидатами проверяется до доводки, которая сама убирает петлю из победителя.
+                ending.assert_called_once()
+                self.assertEqual(ending.call_args.args[2], expected)
+                full_tail.assert_called_once()
+                self.assertEqual(full_tail.call_args.args[2], direct)
+                inner.assert_called_once()
+                self.assertEqual(inner.call_args.args[2], direct)
+                stages = [call.args for call in progress.call_args_list
+                          if call.args[0].startswith(('Порядок плиток', 'Поиск полного окончания', 'Внутренние участки'))]
+                self.assertEqual(stages, [('Порядок плиток', True), ('Поиск полного окончания', True),
+                                          ('Внутренние участки пути', True)])
                 checked = ch.check_order(f, costs, result)
                 self.assertEqual(checked.placed, f.size - 1)
-                self.assertEqual(checked.cost, ch.check_order(f, costs, expected).cost)
+                self.assertEqual(checked.cost, ch.check_order(f, costs, direct).cost)
                 searches.assert_called_once()
                 repeat.assert_not_called()
 
@@ -48,10 +65,11 @@ class EndSearchTests(unittest.TestCase):
         direct = [[19, ud.LEFT_IVAL]]
         initial = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]] + direct
 
-        def search(board, prices, *args, search_costs):
+        def search(board, prices, *args, search_costs, long_budget):
             """Доставляет готовый ответ единственного плана после истечения общего срока."""
             np.testing.assert_array_equal(prices, fees)
             np.testing.assert_array_equal(search_costs, [3, 3, 3, 3])
+            self.assertTrue(long_budget)
             sv.deadline = time.monotonic() - 1
             sv.interrupted = True
             return [(direct, 'Основной')]
@@ -73,7 +91,7 @@ class EndSearchTests(unittest.TestCase):
         initial = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]] + direct
         plan = [('Первый', 'begin', ('beam', {}))]
 
-        def search(field, prices, full, rounds, pool, *args, search_costs):
+        def search(field, prices, full, rounds, pool, *args, search_costs, long_budget):
             """Выполняет одну задачу настоящим планировщиком с раздельными ценами поиска и оценки."""
             return sv._run_candidate_plan(field, search_costs, plan, pool, score_costs=prices)
 
@@ -148,6 +166,257 @@ class EndSearchTests(unittest.TestCase):
         self.assertIs(answer, deep)
         self.assertEqual([call.args[4] for call in tail.call_args_list], [12, 12, 16, 22, 22])
         polish.assert_called_once_with(field, fees, deep)
+
+    def test_full_tail_preserves_completion_and_incumbent(self):
+        """Даже при высокой цене последнего хода улучшение обязано собрать все плитки в исходных ценах."""
+        field = np.array([[1, 2, 3], [4, -1, 5]])
+        direct = [[5, ud.LEFT_IVAL]]
+        loop = [[4, ud.RIGHT_IVAL], [4, ud.LEFT_IVAL]]
+        moves = np.array(loop + direct)
+        fees = (7, 11, 201, 3)
+        self.assertGreater(ch.check_order(field, fees, []).target, ch.check_order(field, fees, direct).target)
+        self.assertEqual(endsearch.improve_full_tail(field, fees, moves), direct)
+        self.assertIs(endsearch.improve_full_tail(field, fees, direct), direct)
+        self.assertIs(endsearch.improve_full_tail(field, fees, loop), loop)
+        self.assertIs(endsearch.improve_full_tail(field, (0, 0, 0, 0), moves), moves)
+        with mock.patch.object(ch, 'apply_order', side_effect=AssertionError('Срок уже истёк')):
+            self.assertIs(endsearch.improve_full_tail(field, fees, moves, until=0), moves)
+        with mock.patch.object(endsearch, 'FULL_TAIL_NODE_LIMIT', 0):
+            self.assertIs(endsearch.improve_full_tail(field, fees, moves), moves)
+
+    def test_full_tail_keeps_prefix_and_compares_both_savings(self):
+        """Отступ 48 может дополнительно улучшить ответ от отступа 32, сохранив исходный префикс."""
+        field = np.array([[1, 2, 3], [4, -1, 5]])
+        loop = [[4, ud.RIGHT_IVAL], [4, ud.LEFT_IVAL]]
+        moves = loop * 26 + [[5, ud.LEFT_IVAL]]
+        fees = (0, 0, 2**62, 2**62)
+        result = endsearch.improve_full_tail(field, fees, moves)
+        self.assertEqual(result, moves[:5] + [[4, ud.LEFT_IVAL], [5, ud.LEFT_IVAL]])
+        checked = ch.check_order(field, fees, result)
+        self.assertEqual((checked.placed, checked.cost), (5, 7 * 2**62))
+
+    def test_full_tail_can_improve_cost_at_the_same_length(self):
+        """Два полных решения в девять ходов различаются ценами движений по осям."""
+        field = np.array([[1, -1, 2], [8, 5, 3], [4, 7, 6]])
+        fees = (7, 2, 5, 1)
+        moves = [[tile, ud.strdir2int[d]] for tile, d in zip((5, 8, 4, 7, 8, 5, 2, 3, 6), 'URULDDLUU')]
+        self.assertEqual(ch.check_order(field, fees, moves).cost, 43)
+        answer = endsearch.improve_full_tail(field, fees, moves)
+        checked = ch.check_order(field, fees, answer)
+        self.assertEqual((len(answer), checked.placed, checked.cost), (9, 8, 40))
+
+    def test_full_tail_keeps_saving_when_budget_expires_between_starts(self):
+        """Первая точка получает половину времени и сохраняет улучшение, если срок второй уже истёк."""
+        field = np.array([[1, 2, 3], [4, -1, 5]])
+        moves = [[4, ud.RIGHT_IVAL], [4, ud.LEFT_IVAL]] * 26 + [[5, ud.LEFT_IVAL]]
+        fees = (1, 1, 1, 1)
+        search = endsearch._cheaper_full_tail
+        clock = mock.Mock(return_value=0.0)
+
+        def finish_at_deadline(start, prices, ceiling, depth, until):
+            """Переводит часы на общий предел сразу после возврата найденного полного окончания."""
+            self.assertEqual((depth, until), (32, 0.5))
+            tail = search(start, prices, ceiling, depth, until)
+            clock.return_value = 1.0
+            return tail
+
+        with mock.patch.object(endsearch.time, 'monotonic', clock), \
+             mock.patch.object(endsearch, '_cheaper_full_tail', side_effect=finish_at_deadline):
+            answer = endsearch.improve_full_tail(field, fees, moves, until=1.0)
+        self.assertEqual(answer, moves[:21] + [[4, ud.LEFT_IVAL], [5, ud.LEFT_IVAL]])
+
+    def test_full_tail_cost_matches_bounded_single_move_search(self):
+        """Обратная динамика по одиночным ходам даёт точную цену для каждого старта в восьми ходах от цели."""
+        goal = (1, 2, 3, 4, 5, -1)
+        for costs in ((0, 0, 11, 3), (9, 0, 1, 7), (2**62,) * 4):
+            optimal = {goal: 0}
+            for _ in range(8):
+                following = optimal.copy()
+                for state, price in optimal.items():
+                    blank = state.index(-1)
+                    y, x = divmod(blank, 3)
+                    for (dy, dx), fee in zip(((-1, 0), (1, 0), (0, -1), (0, 1)), costs):
+                        if 0 <= y + dy < 2 and 0 <= x + dx < 3:
+                            source = blank + 3 * dy + dx
+                            previous = list(state)
+                            previous[blank], previous[source] = previous[source], -1
+                            key = tuple(previous)
+                            following[key] = min(following.get(key, float('inf')), price + fee)
+                optimal = following
+            for state, expected in optimal.items():
+                with self.subTest(costs=costs, start=state):
+                    field = np.array(state).reshape(2, 3)
+                    tail = endsearch._cheaper_full_tail(field, costs, expected + 1, 8, float('inf'))
+                    self.assertIsNotNone(tail)
+                    checked = ch.check_order(field, costs, tail)
+                    self.assertEqual((checked.placed, checked.cost), (5, expected))
+                    self.assertLessEqual(len(tail), 8)
+
+    def test_inner_window_uses_arbitrary_goal_and_original_tile_numbers(self):
+        """Цель окна содержит плитку в последней клетке, а пустая клетка находится в верхнем ряду."""
+        field = np.array([[3, 5, 4], [1, 2, -1]])
+        target = np.array([[3, -1, 4], [1, 5, 2]])
+        fees = (0, 7, 0, 5)
+        answer = endsearch._cheaper_window(field, target, fees, 13, 2, float('inf'))
+        self.assertEqual(answer, [[2, ud.RIGHT_IVAL], [5, ud.DOWN_IVAL]])
+        checked = ch.check_order(field, fees, answer)
+        np.testing.assert_array_equal(checked.final_field, target)
+        self.assertEqual(checked.cost, 12)
+        self.assertIsNone(endsearch._cheaper_window(field, target, fees, 12, 2, float('inf')))
+
+    def test_inner_windows_cover_blocks_and_end_of_each_grid(self):
+        """Отбор ограничен доступным префиксом, учитывает последнюю неполную ячейку сетки и встречные ходы."""
+        loop = [[4, ud.RIGHT_IVAL], [4, ud.LEFT_IVAL]]
+        eligible = 1201
+        moves = (loop * 625)[:-1]
+        expected = {(eligible * i // 8, 48) for i in range(8)}
+        for length in (32, 48):
+            starts = [s for s in range(0, eligible - length + 1, length) if s >= eligible - 512]
+            expected.update((s, length) for s in [*starts, eligible - length])
+        self.assertEqual(endsearch._inner_windows(moves, (0, 0, 1, 0), float('inf')), sorted(expected))
+        different_tiles = [[1, ud.UP_IVAL], [2, ud.DOWN_IVAL]] + loop
+        self.assertEqual(endsearch._window_saving_bound(different_tiles, 10, 3), 3)
+
+    def test_inner_replacements_preserve_suffix_and_exact_large_saving(self):
+        """Два соседних окна вместе дают больший выигрыш, финальные 48 ходов приводят к полной сборке."""
+        field = np.array([[1, -1, 3], [4, 2, 5]])
+        fees = (0, 3, 2**62, 2**62)
+        loop = [[1, ud.RIGHT_IVAL], [1, ud.LEFT_IVAL]]
+        suffix = loop * 23 + [[2, ud.UP_IVAL], [5, ud.LEFT_IVAL]]
+        moves = np.array(loop * 32 + suffix)
+        original = ch.check_order(field, fees, moves)
+        answer = endsearch.improve_inner_windows(field, fees, moves)
+        np.testing.assert_array_equal(answer, suffix)
+        checked = ch.check_order(field, fees, answer)
+        self.assertEqual((checked.placed, checked.target - original.target), (5, 32 * 2**63))
+        for case, prices in ((moves, (1, 0, 0, 0)), (moves[:79], fees)):
+            self.assertIs(endsearch.improve_inner_windows(field, prices, case), case)
+        self.assertEqual(len(endsearch.improve_inner_windows(field, fees, moves[:80])), 48)
+        self.assertIs(endsearch.improve_inner_windows(field, fees, moves, until=0), moves)
+
+    def test_inner_windows_keep_completed_saving_on_timeout(self):
+        """Первая замена сохраняется при исчерпании всего остатка времени перед вторым окном."""
+        field = np.array([[1, 2, 3], [4, -1, 5]])
+        moves = [[4, ud.RIGHT_IVAL], [4, ud.LEFT_IVAL]] * 56
+        clock = mock.Mock(return_value=0.0)
+
+        def finish_at_deadline(start, target, costs, ceiling, depth, until):
+            """Возвращает пустой путь между совпавшими полями и переводит часы на общий предел."""
+            np.testing.assert_array_equal(start, target)
+            self.assertEqual((ceiling, depth, until), (32, 32, 0.25))
+            clock.return_value = 1.0
+            return []
+
+        with mock.patch.object(endsearch.time, 'monotonic', clock), \
+             mock.patch.object(endsearch, '_cheaper_window', side_effect=finish_at_deadline) as search:
+            answer = endsearch.improve_inner_windows(field, (1, 1, 1, 1), moves, until=1.0)
+        search.assert_called_once()
+        self.assertEqual(answer, moves[32:])
+
+    def test_shifted_windows_align_to_the_entire_order(self):
+        """Окна хвоста начинаются на половине шага всей сетки и сохраняют последние 48 ходов."""
+        moves = [[4, ud.RIGHT_IVAL], [4, ud.LEFT_IVAL]] * 630
+        end = len(moves) - 48
+        for offset in (0, 611):
+            expected = {(s, length) for length in (32, 48) for s in range(end-512, end-length+1)
+                        if (s+offset) % length == length//2 or s == end-length}
+            self.assertEqual(endsearch._inner_windows(moves, (0, 0, 0, 3), float('inf'), offset), sorted(expected))
+
+    def test_expanded_box_finds_shortcut_and_preserves_every_tile(self):
+        """Кратчайший путь в нижних двух рядах требует 15 ходов, с третьим рядом достаточно 13."""
+        field = np.arange(1, 10).reshape(3, 3)
+        field[-1, -1] = ud.EMPTY_CELL_VALUE
+        tiles = (6, 5, 8, 7, 4, 8, 5, 6, 7, 5, 8, 4, 5, 7, 6)
+        moves = [[t, ud.strdir2int[d]] for t, d in zip(tiles, 'DRURDLLURDRULLD', strict=True)]
+        for fee in (1, 2**61):
+            costs = (fee,) * 4
+            old = ch.check_order(field, costs, moves)
+            paths = []
+            for fast in (False, True):
+                with self.subTest(fast=fast, fee=fee), mock.patch.object(sv, 'FAST_POLISH', fast):
+                    args = (field, costs, moves, sv.DEEP_POLISH_SHAPES, 50_000, 40)
+                    self.assertEqual(sv.polish(*args), moves)
+                    paths.append(sv.polish(*args, expand=True))
+                    new = ch.check_order(field, costs, paths[-1])
+                    self.assertEqual((len(paths[-1]), new.cost), (13, 13 * fee))
+                    np.testing.assert_array_equal(new.final_field, old.final_field)
+            self.assertEqual(paths[0], paths[1])
+
+    def test_rebuild_restores_prefix_and_scores_both_modes(self):
+        """Полный режим восстанавливает начало из конца, обычный может закончить до дорогого последнего хода."""
+        field = np.array([[1, 2, 3], [4, -1, 5]])
+        loop = [[4, ud.RIGHT_IVAL], [4, ud.LEFT_IVAL]]
+        direct = [[5, ud.LEFT_IVAL]]
+        moves = loop * 5 + direct
+        costs = (0, 1, 300, 2)
+        for force, expected in ((True, moves[:6] + direct), (False, moves[:6])):
+            with self.subTest(force=force), mock.patch.multiple(sv, _force=force, REBUILD_SUFFIX_MOVES=5):
+                result = sv._rebuild_answer(field, costs, moves)
+                self.assertEqual(result, expected)
+                self.assertGreater(ch.check_order(field, costs, result).target, ch.check_order(field, costs, moves).target)
+        with mock.patch.object(sv, '_force', True):
+            self.assertIs(sv._rebuild_answer(field, (0, 0, 0, 0), moves), moves)
+        with mock.patch.object(sv, 'polish', return_value=[]), self.assertRaisesRegex(ValueError, 'поле'):
+            sv._rebuild_answer(field, costs, moves)
+
+    def test_rebuild_shares_deadline_and_keeps_already_found_path(self):
+        """Прямоугольникам и сдвинутым окнам передаётся один и тот же срок, найденный выигрыш сохраняется."""
+        field = np.array([[1, 2, 3], [4, -1, 5]])
+        loop = [[4, ud.RIGHT_IVAL], [4, ud.LEFT_IVAL]]
+        moves = loop * 60 + [[5, ud.LEFT_IVAL]]
+        costs = (1, 1, 1, 1)
+        clock = mock.Mock(return_value=100.0)
+        for external, stop in ((None, 115.0), (104.0, 104.0)):
+            for expired in (False, True):
+                clock.return_value = 100.0
+                def pad(start, fees, tail, *args, expand, until):
+                    """Убирает одну петлю и при необходимости исчерпывает бюджет первого прохода."""
+                    self.assertTrue(expand)
+                    self.assertEqual(until, stop)
+                    clock.return_value = stop if expired else stop - 0.1
+                    return tail[2:]
+                with self.subTest(external=external, expired=expired), mock.patch.object(sv, '_force', True), \
+                     mock.patch.object(sv.time, 'monotonic', clock), mock.patch.object(sv, 'polish', side_effect=pad), \
+                     mock.patch.object(endsearch, 'improve_inner_windows', side_effect=lambda f,c,m,u,**k:m) as shifted:
+                    answer = sv._rebuild_answer(field, costs, moves, external)
+                    self.assertEqual(answer, moves[2:])
+                    if expired:
+                        shifted.assert_not_called()
+                    else:
+                        self.assertEqual(shifted.call_args.args[-1], stop)
+                        self.assertEqual(shifted.call_args.kwargs, {'shifted_offset': 0})
+        self.assertIs(sv._rebuild_answer(field, costs, moves, until=0), moves)
+
+    def test_solve_rebuilds_after_completion_and_skips_nested_solutions(self):
+        """Доводка получает уже достроенный ответ и выполняется только для внешнего вызова."""
+        field = np.arange(1, 21).reshape(4, 5)
+        field[-1, -2:] = [-1, 19]
+        loop = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]] * 2
+        direct = [[19, ud.LEFT_IVAL]]
+        fees = np.array([2, 3, 7, 5])
+        with mock.patch.multiple(sv, deadline=None, answer_method='Начальная сборка'), \
+             mock.patch.object(sv, '_solve', return_value=loop), mock.patch.object(sv, 'construct', return_value=direct), \
+             mock.patch.object(sv, '_rebuild_answer', wraps=sv._rebuild_answer) as rebuild:
+            self.assertEqual(sv.solve(field, fees, rounds=False, force=True), loop + direct)
+            rebuild.assert_not_called()
+            self.assertEqual(sv.solve(field, fees, force=True), direct)
+            self.assertEqual(rebuild.call_args.args[2], loop + direct)
+            self.assertIn('пересборка готового пути', sv.answer_method)
+
+    def test_normal_polish_skips_inner_windows(self):
+        """Обычный режим доходит до поиска по порядку плиток и сохраняет прежний состав этапов."""
+        field = np.arange(1, 21).reshape(4, 5)
+        field[-1, -2:] = [ud.EMPTY_CELL_VALUE, 19]
+        fees = np.array([0, 6, 3, 1])
+        direct = [[19, ud.LEFT_IVAL]]
+        with mock.patch.multiple(sv, workers=1, interrupted=False, deadline=None), \
+             mock.patch.object(sv, '_solve_general', return_value=(direct, 'Первый', 0)), \
+             mock.patch.object(sv, '_solve_candidates', return_value=[]), \
+             mock.patch.object(sv.columnorder, 'improve_tail', wraps=sv.columnorder.improve_tail) as ending, \
+             mock.patch.object(endsearch, 'improve_inner_windows') as inner:
+            self.assertEqual(sv.solve(field, fees, force=False), direct)
+        ending.assert_called_once()
+        inner.assert_not_called()
 
     def test_deep_tail_checks_time_inside_the_subtree(self):
         """Истечение срока внутри глубокого поиска сохраняет уже достигнутое улучшение."""
