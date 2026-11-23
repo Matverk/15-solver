@@ -234,10 +234,12 @@ def _enqueue(dq, dv, dh, dn, t, x, cols):
 
 @njit(cache=True)
 def run(var, rest, done, cells, cols, empty, fits, max_len, node_limit, stop_s, cst, adj, dist, conflicts, vcost, hcost,
-        tails, rowof, colof, dq, dv, dh, dn, tk, tg, tp, tz, tgen, shift, hf, hh, hz, hc, start, goal, out):
+        tails, rowof, colof, dq, dv, dh, dn, tk, tg, tp, tz, tgen, shift, hf, hh, hz, hc, start, goal, out,
+        expand=False):
     """Цикл polish до шага stop_s: путь свободной клетки - done[:s] и дальше rest[top], rest[top - 1], ..., rest[0];
     cells - поле перед шагом s. Окно [s, e] пути, пока оно лежит в прямоугольнике формы из fits (и не длиннее
-    max_len шагов, -1 - без предела), заменяется самым дешёвым путём search. Возвращает BATCH, FINISHED или GROW"""
+    max_len шагов, -1 - без предела), заменяется самым дешёвым путём search. При expand также допускается
+    соседняя строка или столбец в пределах fits. Возвращает BATCH, FINISHED или GROW"""
     s, e, restart, failed, top, gen = var[S], var[E], var[RESTART], var[FAILED], var[TOP], var[GEN]
     end = s + top
     status = BATCH
@@ -264,25 +266,37 @@ def run(var, rest, done, cells, cols, empty, fits, max_len, node_limit, stop_s, 
             e += 1
             _enqueue(dq, dv, dh, dn, e, x, cols)
         if e - s >= 3 and e > failed:
-            bh, w = r1 - r0 + 1, c1 - c0 + 1
-            n = bh * w
-            for q in range(n):
-                start[q] = cells[(r0 + q // w) * cols + c0 + q % w]
-                goal[q] = start[q]
-            bound = 0
-            a = rest[top]
-            for t in range(s, e):
-                b = rest[top - (t + 1 - s)]
-                qa = (a // cols - r0) * w + a % cols - c0
-                qb = (b // cols - r0) * w + b % cols - c0
-                goal[qa] = goal[qb]
-                goal[qb] = empty
-                d = b - a
-                bound += cst[0] if d == -cols else cst[1] if d == cols else cst[2] if d == -1 else cst[3]
-                a = b
-            gen += 1
-            m = search(start, goal, n, bh, w, empty, bound, node_limit, adj, cst, dist, conflicts, vcost, hcost, tails,
-                       rowof, colof, tk, tg, tp, tz, tgen, gen, shift, hf, hh, hz, hc, out)
+            # Все пять попыток имеют одну цель. Добавленные клетки должны вернуться к своему исходному виду.
+            m = 0
+            for side in range(5 if expand else 1):
+                top_row, left_col = r0 - (side == 1), c0 - (side == 3)
+                bh = r1 - r0 + 1 + (side == 1 or side == 2)
+                w = c1 - c0 + 1 + (side == 3 or side == 4)
+                if side and (top_row < 0 or left_col < 0 or top_row + bh > len(cells) // cols or
+                             left_col + w > cols or not fits[bh, w]):
+                    continue
+                n = bh * w
+                for q in range(n):
+                    start[q] = cells[(top_row + q // w) * cols + left_col + q % w]
+                    goal[q] = start[q]
+                bound = 0
+                a = rest[top]
+                for t in range(s, e):
+                    b = rest[top - (t + 1 - s)]
+                    qa = (a // cols - top_row) * w + a % cols - left_col
+                    qb = (b // cols - top_row) * w + b % cols - left_col
+                    goal[qa] = goal[qb]
+                    goal[qb] = empty
+                    d = b - a
+                    bound += cst[0] if d == -cols else cst[1] if d == cols else cst[2] if d == -1 else cst[3]
+                    a = b
+                gen += 1
+                m = search(start, goal, n, bh, w, empty, bound, node_limit, adj, cst, dist, conflicts, vcost, hcost,
+                           tails, rowof, colof, tk, tg, tp, tz, tgen, gen, shift, hf, hh, hz, hc, out)
+                if m > 0:
+                    break
+                if not side and m == 0:  # в исходном прямоугольнике уже доказан оптимум
+                    failed = e
             if m > 0:
                 ntop = top - (e - s + 1)
                 if ntop + m >= len(rest) or s + ntop + m >= len(done):
@@ -292,13 +306,11 @@ def run(var, rest, done, cells, cols, empty, fits, max_len, node_limit, stop_s, 
                 for k in range(m - 1, -1, -1):
                     q = out[k]
                     top += 1
-                    rest[top] = (r0 + q // w) * cols + c0 + q % w
+                    rest[top] = (top_row + q // w) * cols + left_col + q % w
                 end = s + top
                 failed = -1
                 restart = 1
                 continue    # участок стал дешевле - пробуем ещё раз с того же места
-            if m == 0:      # доказано, что дешевле нет (а не кончился предел поиска)
-                failed = e
         a, b = rest[top], rest[top - 1]
         cells[a] = cells[b]
         cells[b] = empty

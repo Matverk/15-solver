@@ -160,6 +160,7 @@ DEEP_POLISH_HEAVY_MOVES = 400
 FINAL_POLISH_STEPS = ((DEEP_POLISH_SHAPES, 20000, 30, False), (DEEP_POLISH_SHAPES, 50000, 40, False),
                       (((2, 6), (6, 2), (2, 8), (8, 2)), 20000, 30, False), (DEEP_POLISH_SHAPES, 20000, 30, True))
 FINAL_POLISH_ROUNDS = 3
+REBUILD_SUFFIX_MOVES = 8192
 # результаты поисков в окне при глубокой переоптимизации (кроме самой лёгкой): одни и те же участки ищутся
 # снова при повторных проходах и у разных вариантов решения одного поля (у них общие куски). Ключ - вид
 # поиска, размеры окна, цены, расположение в окне (фишки - номера их клеток в конечном расположении окна),
@@ -1568,7 +1569,17 @@ def solve(field, costs, rounds=True, force=False):
                 answer_method = 'Поле уже собрано'
                 return []
         moves = _solve(field, costs, rounds)
-        return best_prefix(field, costs, _complete(field, costs, moves)) if _force else moves
+        if _force:
+            moves = best_prefix(field, costs, _complete(field, costs, moves))
+        until = None if deadline is None else deadline - POLISH_STOP_SHARE * reserve
+        if (rounds and len(moves) >= 3 and min(field.shape) > 1 and field.size > EXACT_MAX_CELLS
+                and (until is None or time.monotonic() < until)):
+            # Только после обязательной достройки известен конец всего ORDER, включая поле для обратного хода.
+            _report('Пересборка готового пути', True)
+            improved = _rebuild_answer(field, costs, moves, until)
+            if improved is not moves:
+                moves, answer_method = improved, f'{answer_method} (пересборка готового пути)'
+        return moves
     finally:
         _force = previous
 
@@ -4530,6 +4541,63 @@ def _final_polish(field, costs, moves):
     return best_prefix(field, costs, moves)
 
 
+def _rebuild_answer(field, costs, moves, until=None):
+    """Пересобирает хвост готового ORDER в исходных ценах. При равенстве F возвращает исходный moves.
+
+    Проход с дополнительной полосой и сдвинутая сетка делят один бюджет до until. В обычном режиме
+    участвует лучший префикс каждого найденного хвоста. В режиме полной сборки вызов идёт после _complete.
+    """
+    now = time.monotonic()
+    stop = now + endsearch.FINAL_REBUILD_SECONDS
+    if until is not None:
+        stop = min(stop, until)
+    if now >= stop or not len(moves):
+        return moves
+    cut = max(0, len(moves) - REBUILD_SUFFIX_MOVES)
+    tail = np.asarray(moves[cut:]).reshape(-1, 2).tolist()
+    start = field
+    if cut and _force:
+        # У полного решения конец известен. Отменяем только хвост даже у пути в миллион ходов.
+        goal = np.arange(1, field.size + 1).reshape(field.shape)
+        goal[-1, -1] = EMPTY
+        start, _ = ch.apply_order(goal, [(t, OPPOSITE_DIR[d]) for t, d in reversed(tail)])
+    else:
+        for pos in range(0, cut, REBUILD_SUFFIX_MOVES):
+            if time.monotonic() >= stop:
+                return moves
+            start, _ = ch.apply_order(start, moves[pos:min(pos + REBUILD_SUFFIX_MOVES, cut)])
+    original = ch.check_order(start, costs, tail)
+    best, value = tail, original.target
+
+    def consider(candidate):
+        """Проверяет поле на стыке и сравнивает F допустимого окончания с лучшим уже найденным."""
+        nonlocal best, value
+        checked = ch.check_order(start, costs, candidate)
+        if not np.array_equal(checked.final_field, original.final_field):
+            raise ValueError('Пересборка изменила поле в конце участка')
+        if not _force:
+            prefix = best_prefix(start, costs, candidate)
+            if len(prefix) < len(candidate):
+                candidate = prefix
+                checked = ch.check_order(start, costs, candidate)
+        if checked.target > value:
+            best, value = candidate, checked.target
+
+    if time.monotonic() < stop:
+        padded = polish(start, costs, tail, DEEP_POLISH_SHAPES, 50_000, 40, expand=True, until=stop)
+        consider(padded)
+        if (len(padded) >= max(endsearch.FULL_TAIL_REWINDS) + min(endsearch.INNER_WINDOW_LENGTHS)
+                and time.monotonic() < stop):
+            shifted = endsearch.improve_inner_windows(start, costs, padded, stop, shifted_offset=cut)
+            if shifted is not padded:
+                consider(shifted)
+    if best is tail:
+        return moves
+    result = list(moves[:cut])
+    result.extend(best)
+    return result
+
+
 def _reverse_polish(field, costs, moves):
     """Проверяет один обратный круг штатных окон; возвращает moves или более дешёвый путь с тем же концом."""
     global interrupted
@@ -4719,18 +4787,26 @@ def _line_work(h, w):
     return work
 
 
+def _polish_expired(until):
+    """Проверяет собственный срок прохода или штатную границу с запасом на завершение решения."""
+    return time.monotonic() >= until if until is not None else _late(POLISH_STOP_SHARE)
+
+
 def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIMIT, max_len=None, conflicts=False,
-           cache=None):
+           cache=None, *, expand=False, until=None):
     """Удешевляет последовательность перемещений, не меняя конечного расположения фишек.
     От каждого хода берётся самый длинный участок пути свободной клетки, который целиком лежит в прямоугольнике
     одной из форм shapes, и заменяется самым дешёвым путём между теми же расположениями фишек в этом
     прямоугольнике (A*, не больше node_limit состояний). Так сокращаются лишние обходы, которые получаются,
     когда путь выбирается ради попутного сдвига фишек к их местам (около 2,5% ходов полной сборки).
-    conflicts=True - поиск с оценкой по конфликтам в линиях (_box_path_lc).
+    conflicts=True - поиск с оценкой по конфликтам в линиях (_box_path_lc). При expand после исходной
+    области проверяются соседние полосы в пределах shapes. until ограничивает время этого прохода.
     cache - словарь для результатов поисков (_window_results), чтобы не повторять одинаковые.
     С numba цикл идёт в машинном коде (_fast_polish): путь тот же, кэш не нужен.
     С пределом времени переоптимизация кончается за долю POLISH_STOP_SHARE запаса на доделку до него: дальше путь
     остаётся как был"""
+    if until is not None and time.monotonic() >= until:
+        return moves
     rows, cols = field.shape
     state = field.flatten().tolist()
     cost_of = {d: int(costs[ud.intdir2costidx[d]]) * COST_SCALE + 1 for d in ud.intdir2costidx}
@@ -4748,7 +4824,7 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
     window_steps = len(moves) if max_len is None else max_len
     if FAST_POLISH and fastpolish is not None and max(tile_costs) * (window_steps + 1 + 16 * (15 + 4)) <= INT64_MAX:
         return _fast_polish(state, path, cols, tuple(sorted(fits)), step_cost, tile_costs, node_limit, max_len,
-                            conflicts, dir_of_step)
+                            conflicts, dir_of_step, expand, until)
     geometry = {}   # (h, w) -> соседи клеток прямоугольника с ценами шагов и таблица расстояний (_box_geometry)
     search = _box_path_lc if conflicts else _box_path
     start_state = state[:]
@@ -4771,6 +4847,36 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
             hi_c.pop()
         hi_c.append(t)
 
+    def search_box(r0, r1, c0, c1):
+        """Ищет замену участка [s, e] в заданном прямоугольнике, сохраняя содержимое всех его клеток."""
+        h, w = r1-r0+1, c1-c0+1
+        geom = geometry.get((h, w))
+        if geom is None:
+            geom = geometry[h, w] = _box_geometry(h, w, step_cost[-cols], step_cost[cols], step_cost[-1], step_cost[1],
+                                                  tile_costs)
+        start = [state[(r0+q//w)*cols + c0 + q % w] for q in range(h*w)]
+        local = start[:]
+        bound = 0
+        for t in range(s, e):
+            a, b = path[t], path[t+1]
+            qa = (a//cols - r0)*w + a % cols - c0
+            qb = (b//cols - r0)*w + b % cols - c0
+            local[qa], local[qb] = local[qb], EMPTY
+            bound += step_cost[b - a]
+        if cache is None:
+            new = search(geom, start, local, bound, node_limit, until)
+        else:
+            label = {v: q for q, v in enumerate(local)}
+            key = (conflicts, h, w, tile_costs, label[EMPTY], tuple(label[v] for v in start), bound, node_limit)
+            new = cache.get(key, _NOT_SEARCHED)
+            if new is _NOT_SEARCHED:
+                if len(cache) >= WINDOW_CACHE_MAX:
+                    cache.clear()
+                new = search(geom, start, local, bound, node_limit, until)
+                if until is None or time.monotonic() < until:
+                    cache[key] = new
+        return new
+
     s = e = 0
     restart = True
     failed_end = -1     # участок, который не удалось удешевить, кончается здесь: его части тоже не удешевить
@@ -4792,41 +4898,29 @@ def polish(field, costs, moves, shapes=POLISH_SHAPES, node_limit=POLISH_NODE_LIM
             e += 1
             push(e)
         if e - s >= 3 and e > failed_end:
-            h, w = r1-r0+1, c1-c0+1
-            geom = geometry.get((h, w))
-            if geom is None:
-                geom = geometry[h, w] = _box_geometry(h, w, step_cost[-cols], step_cost[cols], step_cost[-1], step_cost[1],
-                                                      tile_costs)
-            start = [state[(r0+q//w)*cols + c0 + q % w] for q in range(h*w)]
-            local = start[:]
-            bound = 0
-            for t in range(s, e):
-                a, b = path[t], path[t+1]
-                qa = (a//cols - r0)*w + a % cols - c0
-                qb = (b//cols - r0)*w + b % cols - c0
-                local[qa], local[qb] = local[qb], EMPTY
-                bound += step_cost[b - a]
-            if cache is None:
-                new = search(geom, start, local, bound, node_limit)
-            else:
-                label = {v: q for q, v in enumerate(local)}
-                key = (conflicts, h, w, tile_costs, label[EMPTY], tuple(label[v] for v in start), bound, node_limit)
-                new = cache.get(key, _NOT_SEARCHED)
-                if new is _NOT_SEARCHED:
-                    if len(cache) >= WINDOW_CACHE_MAX:
-                        cache.clear()
-                    new = cache[key] = search(geom, start, local, bound, node_limit)
-            if isinstance(new, list):
-                path[s:e+1] = [(r0+q//w)*cols + c0 + q % w for q in new]
-                failed_end = -1
-                restart = True
-                continue    # участок стал дешевле - пробуем ещё раз с того же места
-            if new is None:     # доказано, что дешевле нет (а не кончился предел поиска)
-                failed_end = e
+            boxes = [(r0, r1, c0, c1)]
+            if expand:
+                boxes.extend(((r0-1, r1, c0, c1), (r0, r1+1, c0, c1),
+                              (r0, r1, c0-1, c1), (r0, r1, c0, c1+1)))
+            for top, bottom, left, right in boxes:
+                h, w = bottom - top + 1, right - left + 1
+                if top < 0 or bottom >= rows or left < 0 or right >= cols or (h, w) not in fits:
+                    continue
+                new = search_box(top, bottom, left, right)
+                if isinstance(new, list):
+                    path[s:e+1] = [(top+q//w)*cols + left + q % w for q in new]
+                    failed_end, restart = -1, True
+                    break
+                if new is None and (top, bottom, left, right) == boxes[0]:
+                    failed_end = e     # в исходном прямоугольнике доказан оптимум
+                if until is not None and time.monotonic() >= until:
+                    break
+            if restart:
+                continue
         a, b = path[s], path[s+1]
         state[a], state[b] = state[b], EMPTY
         s += 1
-        if s % 256 == 0 and _late(POLISH_STOP_SHARE):
+        if (until is not None or s % 256 == 0) and _polish_expired(until):
             break   # путь и так верный: дальше он не переоптимизирован
         if progress is not None and s % 4096 == 0:
             _report(f'пройдено {100*s // len(path)}% ходов')
@@ -4870,7 +4964,8 @@ def _polish_tables(fits, tile_costs):
     return fit, adj, dist
 
 
-def _fast_polish(state, path, cols, fits, step_cost, tile_costs, node_limit, max_len, conflicts, dir_of_step):
+def _fast_polish(state, path, cols, fits, step_cost, tile_costs, node_limit, max_len, conflicts, dir_of_step,
+                 expand=False, until=None):
     """Цикл polish в машинном коде (fastpolish.run) пачками шагов пути, между пачками - проверка предела времени
     (_late) и сообщение о ходе; пачка растёт, пока идёт меньше 5 мс"""
     fit, adj, dist = _polish_tables(fits, tile_costs)
@@ -4895,18 +4990,21 @@ def _fast_polish(state, path, cols, fits, step_cost, tile_costs, node_limit, max
     scratch = [np.zeros(16, np.int64) for _ in range(3)]   # для поиска с конфликтами в линиях
     shift = np.uint64(64 - bits)
     chunk = 1
+    stride = 1 if until is not None else 256     # короткий самостоятельный бюджет проверяем и на малых хвостах
+    # В обычных проходах Numba компилирует значение по умолчанию как константу и убирает обход сторон.
+    box_options = (True,) if expand else ()
     while True:
         s = int(var[fastpolish.S])
         t = time.perf_counter()
         status = fastpolish.run(var, rest, done, cells, cols, EMPTY, fit, -1 if max_len is None else max_len,
-                                node_limit, (s // 256 + chunk) * 256, cst, adj, dist, bool(conflicts), c_up + c_down,
-                                c_left + c_right, *scratch, dq, dv, dh, dn, tk, tg, tp, tz, tgen, shift, hf, hh, hz,
-                                hc, start, goal, out)
+                                node_limit, (s // stride + chunk) * stride, cst, adj, dist, bool(conflicts),
+                                c_up + c_down, c_left + c_right, *scratch, dq, dv, dh, dn, tk, tg, tp, tz, tgen,
+                                shift, hf, hh, hz, hc, start, goal, out, *box_options)
         t = time.perf_counter() - t
         if status == fastpolish.GROW:   # путь стал длиннее, чем помещается
             rest, done = (np.concatenate((a, np.empty(len(a), np.int64))) for a in (rest, done))
             continue
-        if status == fastpolish.FINISHED or _late(POLISH_STOP_SHARE):
+        if status == fastpolish.FINISHED or _polish_expired(until):
             break   # путь и так верный: дальше он не переоптимизирован
         now = int(var[fastpolish.S])
         if progress is not None and now // 4096 != s // 4096:
@@ -4979,10 +5077,10 @@ def _line_conflicts(content, length, blank, own, goal_pos):
     return len(seq) - len(tails)
 
 
-def _box_path(geom, start, goal, bound, node_limit):
+def _box_path(geom, start, goal, bound, node_limit, until=None):
     """Самый дешёвый путь свободной клетки в прямоугольнике от расположения start до goal, если он дешевле
     bound: список номеров клеток, где по очереди стоит свободная клетка. None - такого пути нет,
-    False - поиск превысил node_limit. A*, оценка - сумма взвешенных расстояний фишек до их мест в goal.
+    False - поиск превысил node_limit или срок until. A*, оценка - сумма взвешенных расстояний фишек до их мест в goal.
     Фишки перенумеровываются номерами своих клеток в goal, так что goal - это (0, 1, 2, ...).
     Расположение хранится одним числом (клетка q - 4 бита, первая клетка - старшие), элемент кучи - тоже
     одно число ((f * bound + h) * 16 + клетка свободной) * 16^n + расположение: числа сравниваются быстрее
@@ -5005,7 +5103,7 @@ def _box_path(geom, start, goal, bound, node_limit):
     heap = [((h0*bound + h0)*16 + start.index(blank) << bits) | code]
     while heap:
         node_limit -= 1
-        if node_limit < 0:
+        if node_limit < 0 or (until is not None and node_limit % 256 == 0 and time.monotonic() >= until):
             return False
         item = heapq.heappop(heap)
         st = item & mask
@@ -5040,10 +5138,10 @@ def _box_path(geom, start, goal, bound, node_limit):
     return None
 
 
-def _box_path_lc(geom, start, goal, bound, node_limit):
+def _box_path_lc(geom, start, goal, bound, node_limit, until=None):
     """Самый дешёвый путь свободной клетки в прямоугольнике от расположения start до goal, если он дешевле
     bound: список номеров клеток, где по очереди стоит свободная клетка. None - такого пути нет,
-    False - поиск превысил node_limit. Фишки перенумеровываются номерами своих клеток в goal,
+    False - поиск превысил node_limit или срок until. Фишки перенумеровываются номерами своих клеток в goal,
     так что goal - это (0, 1, 2, ...).
     A*, оценка - сумма взвешенных расстояний фишек до их мест в goal плюс конфликты в линиях: если две фишки
     стоят в строке, где их места, но в обратном порядке, одна из них должна выйти из строки и вернуться
@@ -5091,7 +5189,7 @@ def _box_path_lc(geom, start, goal, bound, node_limit):
     heap = [(((h0*bound + h0)*16 + start.index(blank) << bits | code) << bits) | tcode]
     while heap:
         node_limit -= 1
-        if node_limit < 0:
+        if node_limit < 0 or (until is not None and node_limit % 256 == 0 and time.monotonic() >= until):
             return False
         item = heapq.heappop(heap)
         tt = item & mask

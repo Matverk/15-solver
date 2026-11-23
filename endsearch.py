@@ -13,12 +13,13 @@ TAIL_DEPTH = 12
 TAIL_DEPTHS = (TAIL_DEPTH, 16, 22)
 TAIL_REWINDS = (0, 4, 8, 16)
 
+FINAL_REBUILD_SECONDS = 15.0     # отдельный предел каждой итоговой пересборки в остатке штатного времени
 FULL_TAIL_REWINDS = (32, 48)
-FULL_TAIL_SECONDS = 8.0
+FULL_TAIL_SECONDS = FINAL_REBUILD_SECONDS
 FULL_TAIL_NODE_LIMIT = 400_000
 
 INNER_WINDOW_LENGTHS = (32, 48)
-INNER_WINDOW_SECONDS = 8.0
+INNER_WINDOW_SECONDS = FINAL_REBUILD_SECONDS
 INNER_WINDOW_BAND = 512
 INNER_WINDOW_BLOCKS = 8
 INNER_WINDOW_SAMPLES = 64
@@ -245,8 +246,8 @@ def _window_saving_bound(window, vertical_cost, horizontal_cost):
                + min(n[ud.LEFT_IVAL], n[ud.RIGHT_IVAL]) * horizontal_cost for n in counts.values())
 
 
-def _inner_windows(moves, costs, until):
-    """Выбирает начала и длины окон до обработанного окончания ORDER в исходных ценах и до срока until."""
+def _inner_windows(moves, costs, until, shifted_offset=None):
+    """Выбирает окна до обработанного окончания. Для хвоста со смещением shifted_offset берёт сдвинутую сетку."""
     end = len(moves) - max(FULL_TAIL_REWINDS)
     up, down, left, right = map(int, costs)
     vertical_cost, horizontal_cost = up + down, left + right
@@ -259,7 +260,8 @@ def _inner_windows(moves, costs, until):
 
     selected = set()
     blocks = min(INNER_WINDOW_BLOCKS, max(1, end // max(INNER_WINDOW_LENGTHS)))
-    for block in range(blocks):
+    # Разреженный отбор по всему ORDER уже пройден к моменту повторного поиска на сдвинутой сетке.
+    for block in range(blocks if shifted_offset is None else 0):
         if time.monotonic() >= until:
             return []
         first, stop = end * block // blocks, end * (block + 1) // blocks
@@ -279,7 +281,9 @@ def _inner_windows(moves, costs, until):
         if time.monotonic() >= until:
             return []
         if end - first >= length:
-            aligned = (first + length - 1) // length * length
+            # При доводке хвоста начало сетки отсчитывается от начала всего пути.
+            phase = 0 if shifted_offset is None else length // 2 - shifted_offset
+            aligned = first + (phase - first) % length
             starts = set(range(aligned, end - length + 1, length)) | {end - length}
             for start in starts:
                 if (start, length) not in selected and bound(start, length):
@@ -323,10 +327,11 @@ def _best_disjoint_windows(proposals):
     return chosen[::-1]
 
 
-def improve_inner_windows(field, costs, moves, until=None):
+def improve_inner_windows(field, costs, moves, until=None, *, shifted_offset=None):
     """Удешевляет внутренние участки ORDER, сохраняя поле на стыках. При равенстве возвращает moves.
 
     Отбор, восстановление полей и поиски делят до INNER_WINDOW_SECONDS времени, оставшегося до until.
+    Если указан shifted_offset, moves начинается с этого хода ORDER и проверяется поздняя сетка со сдвигом.
     """
     now = time.monotonic()
     stop = now + INNER_WINDOW_SECONDS if until is None else min(until, now + INNER_WINDOW_SECONDS)
@@ -334,7 +339,7 @@ def improve_inner_windows(field, costs, moves, until=None):
         return moves
     windows = []
     board, pos = field, 0
-    for start, length in _inner_windows(moves, costs, stop):
+    for start, length in _inner_windows(moves, costs, stop, shifted_offset):
         if time.monotonic() >= stop:
             return moves
         # Все старты упорядочены. Даже на длинном пути нужный префикс воспроизводится только один раз.

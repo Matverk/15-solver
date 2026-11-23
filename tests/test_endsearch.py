@@ -313,6 +313,96 @@ class EndSearchTests(unittest.TestCase):
         search.assert_called_once()
         self.assertEqual(answer, moves[32:])
 
+    def test_shifted_windows_align_to_the_entire_order(self):
+        """Окна хвоста начинаются на половине шага всей сетки и сохраняют последние 48 ходов."""
+        moves = [[4, ud.RIGHT_IVAL], [4, ud.LEFT_IVAL]] * 630
+        end = len(moves) - 48
+        for offset in (0, 611):
+            expected = {(s, length) for length in (32, 48) for s in range(end-512, end-length+1)
+                        if (s+offset) % length == length//2 or s == end-length}
+            self.assertEqual(endsearch._inner_windows(moves, (0, 0, 0, 3), float('inf'), offset), sorted(expected))
+
+    def test_expanded_box_finds_shortcut_and_preserves_every_tile(self):
+        """Кратчайший путь в нижних двух рядах требует 15 ходов, с третьим рядом достаточно 13."""
+        field = np.arange(1, 10).reshape(3, 3)
+        field[-1, -1] = ud.EMPTY_CELL_VALUE
+        tiles = (6, 5, 8, 7, 4, 8, 5, 6, 7, 5, 8, 4, 5, 7, 6)
+        moves = [[t, ud.strdir2int[d]] for t, d in zip(tiles, 'DRURDLLURDRULLD', strict=True)]
+        for fee in (1, 2**61):
+            costs = (fee,) * 4
+            old = ch.check_order(field, costs, moves)
+            paths = []
+            for fast in (False, True):
+                with self.subTest(fast=fast, fee=fee), mock.patch.object(sv, 'FAST_POLISH', fast):
+                    args = (field, costs, moves, sv.DEEP_POLISH_SHAPES, 50_000, 40)
+                    self.assertEqual(sv.polish(*args), moves)
+                    paths.append(sv.polish(*args, expand=True))
+                    new = ch.check_order(field, costs, paths[-1])
+                    self.assertEqual((len(paths[-1]), new.cost), (13, 13 * fee))
+                    np.testing.assert_array_equal(new.final_field, old.final_field)
+            self.assertEqual(paths[0], paths[1])
+
+    def test_rebuild_restores_prefix_and_scores_both_modes(self):
+        """Полный режим восстанавливает начало из конца, обычный может закончить до дорогого последнего хода."""
+        field = np.array([[1, 2, 3], [4, -1, 5]])
+        loop = [[4, ud.RIGHT_IVAL], [4, ud.LEFT_IVAL]]
+        direct = [[5, ud.LEFT_IVAL]]
+        moves = loop * 5 + direct
+        costs = (0, 1, 300, 2)
+        for force, expected in ((True, moves[:6] + direct), (False, moves[:6])):
+            with self.subTest(force=force), mock.patch.multiple(sv, _force=force, REBUILD_SUFFIX_MOVES=5):
+                result = sv._rebuild_answer(field, costs, moves)
+                self.assertEqual(result, expected)
+                self.assertGreater(ch.check_order(field, costs, result).target, ch.check_order(field, costs, moves).target)
+        with mock.patch.object(sv, '_force', True):
+            self.assertIs(sv._rebuild_answer(field, (0, 0, 0, 0), moves), moves)
+        with mock.patch.object(sv, 'polish', return_value=[]), self.assertRaisesRegex(ValueError, 'поле'):
+            sv._rebuild_answer(field, costs, moves)
+
+    def test_rebuild_shares_deadline_and_keeps_already_found_path(self):
+        """Прямоугольникам и сдвинутым окнам передаётся один и тот же срок, найденный выигрыш сохраняется."""
+        field = np.array([[1, 2, 3], [4, -1, 5]])
+        loop = [[4, ud.RIGHT_IVAL], [4, ud.LEFT_IVAL]]
+        moves = loop * 60 + [[5, ud.LEFT_IVAL]]
+        costs = (1, 1, 1, 1)
+        clock = mock.Mock(return_value=100.0)
+        for external, stop in ((None, 115.0), (104.0, 104.0)):
+            for expired in (False, True):
+                clock.return_value = 100.0
+                def pad(start, fees, tail, *args, expand, until):
+                    """Убирает одну петлю и при необходимости исчерпывает бюджет первого прохода."""
+                    self.assertTrue(expand)
+                    self.assertEqual(until, stop)
+                    clock.return_value = stop if expired else stop - 0.1
+                    return tail[2:]
+                with self.subTest(external=external, expired=expired), mock.patch.object(sv, '_force', True), \
+                     mock.patch.object(sv.time, 'monotonic', clock), mock.patch.object(sv, 'polish', side_effect=pad), \
+                     mock.patch.object(endsearch, 'improve_inner_windows', side_effect=lambda f,c,m,u,**k:m) as shifted:
+                    answer = sv._rebuild_answer(field, costs, moves, external)
+                    self.assertEqual(answer, moves[2:])
+                    if expired:
+                        shifted.assert_not_called()
+                    else:
+                        self.assertEqual(shifted.call_args.args[-1], stop)
+                        self.assertEqual(shifted.call_args.kwargs, {'shifted_offset': 0})
+        self.assertIs(sv._rebuild_answer(field, costs, moves, until=0), moves)
+
+    def test_solve_rebuilds_after_completion_and_skips_nested_solutions(self):
+        """Доводка получает уже достроенный ответ и выполняется только для внешнего вызова."""
+        field = np.arange(1, 21).reshape(4, 5)
+        field[-1, -2:] = [-1, 19]
+        loop = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]] * 2
+        direct = [[19, ud.LEFT_IVAL]]
+        fees = np.array([2, 3, 7, 5])
+        with mock.patch.multiple(sv, deadline=None, answer_method='Начальная сборка'), \
+             mock.patch.object(sv, '_solve', return_value=loop), mock.patch.object(sv, 'construct', return_value=direct), \
+             mock.patch.object(sv, '_rebuild_answer', wraps=sv._rebuild_answer) as rebuild:
+            self.assertEqual(sv.solve(field, fees, rounds=False, force=True), loop + direct)
+            rebuild.assert_not_called()
+            self.assertEqual(sv.solve(field, fees, force=True), direct)
+            self.assertEqual(rebuild.call_args.args[2], loop + direct)
+            self.assertIn('пересборка готового пути', sv.answer_method)
+
     def test_normal_polish_skips_inner_windows(self):
         """Обычный режим доходит до поиска по порядку плиток и сохраняет прежний состав этапов."""
         field = np.arange(1, 21).reshape(4, 5)

@@ -82,6 +82,16 @@ class MethodsReport(unittest.TestCase):
             result = methods.report_polish(lambda f, c, m: direct, 'Прямая', field, costs, detour)
         self.assertIs(result, direct)
         self.assertIn('F 297 -> 299', output.getvalue())
+        output = io.StringIO()
+        def rebuild(f, c, m, until, *, shifted_offset=None):
+            """Принимает срок и смещение с теми же параметрами, что и доводка."""
+            self.assertEqual(until, 15.0)
+            return direct
+        with patch.object(methods, 'outer_field', field), redirect_stdout(output):
+            self.assertIs(methods.report_polish(rebuild, 'Пересборка', field, costs, detour, 15.0), direct)
+            methods.report_polish(rebuild, 'Вложенные окна', field, costs, detour, 15.0, shifted_offset=0)
+        self.assertIn('Пересборка, исходные цены: F 297 -> 299', output.getvalue())
+        self.assertNotIn('Вложенные окна', output.getvalue())
         solved = np.array([[1, 2], [3, ud.EMPTY_CELL_VALUE]])
         with patch.object(sv, 'answer_method', None), redirect_stdout(output):
             self.assertEqual(methods.report_solve(solved, costs, force=True), [])

@@ -102,13 +102,13 @@ def report_tasks(field, costs, tasks, pool=None, on_result=None, **options):
     return run_tasks(field, costs, timed, pool, on_result=accept, **options)
 
 
-def report_polish(operation, title, field, costs, moves):
+def report_polish(operation, title, field, costs, moves, *args, **kwargs):
     """Применяет operation к moves, печатает F внешней доски до и после доводки в исходных ценах."""
-    if field is not outer_field:
-        return operation(field, costs, moves)
+    if field is not outer_field or kwargs.get('shifted_offset') is not None:
+        return operation(field, costs, moves, *args, **kwargs)
     before = sv._score(field, costs, moves)
     begun = time.monotonic()
-    result = operation(field, costs, moves)
+    result = operation(field, costs, moves, *args, **kwargs)
     elapsed = time.monotonic() - begun
     print(f'\n[ДОВОДКА] {title}, исходные цены: F {before} -> {sv._score(field, costs, result)}, '
           f'ходов {len(moves)} -> {len(result)}, {elapsed:.3f} с', flush=True)
@@ -232,6 +232,10 @@ def main():
     sv.solve, sv._run_candidate_plan, sv._run = report_solve, report, report_tasks
     sv._final_polish = partial(report_polish, sv._final_polish, 'Прямая')
     sv._reverse_polish = partial(report_polish, sv._reverse_polish, 'Обратная')
+    # Печатаем вклад каждого завершающего этапа только на внешней доске в исходных ценах.
+    sv.endsearch.improve_full_tail = partial(report_polish, sv.endsearch.improve_full_tail, 'Поиск полного окончания')
+    sv.endsearch.improve_inner_windows = partial(report_polish, sv.endsearch.improve_inner_windows, 'Внутренние участки пути')
+    sv._rebuild_answer = partial(report_polish, sv._rebuild_answer, 'Пересборка готового пути')
     sv.columnorder.improve_tail = partial(report_column_order, sv.columnorder.improve_tail)
     sys.argv = [os.path.join(root, 'main.py')] + args
     runpy.run_path(sys.argv[0], run_name='__main__')
