@@ -2,7 +2,7 @@
 chcp 65001
 set "PYTHONIOENCODING=utf-8"
 cd %~dp0
-set "testsDir=benchmarks\test2_boards/"
+set "testsDir=TeacherTests\02\"
 set "logFname=runs.log"
 set "prev_logFname=runs_prev.log"
 
