@@ -104,6 +104,7 @@ import checker as ch
 import pathsplice
 import beamprefix
 import endsearch
+import columnorder
 try:
     import fastbeam     # шаги лучевого поиска в машинном коде, если установлена numba (pip install numba)
 except ImportError:
@@ -1662,6 +1663,13 @@ def _solve(field, costs, rounds=True):
         best = _final_polish(field, costs, best)
         if rounds and (deadline is None or _time_left() > TASK_START_SHARE * reserve):
             best, method = _refine_answer(field, costs, best, method)
+        if rounds:
+            # Общий конец обеих доводок позволяет сравнить новый хвост с окончательным ORDER в исходных ценах.
+            _report('Порядок плиток', True)
+            until = None if deadline is None else deadline - POLISH_STOP_SHARE * reserve
+            improved = columnorder.improve_tail(field, costs, best, _force, until)
+            if improved is not best:
+                best, method = improved, f'{method} (порядок плиток)'
     finally:
         reserve = outer
         if pool is not None:

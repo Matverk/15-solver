@@ -10,6 +10,7 @@ import time
 from functools import partial
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, root)
+import defines as ud
 import solver as sv
 
 start = time.monotonic()
@@ -114,6 +115,29 @@ def report_polish(operation, title, field, costs, moves):
     return result
 
 
+def report_column_order(operation, field, costs, moves, force, until=None):
+    """Печатает подробности поиска окончания внешней доски и возвращает его штатный ORDER."""
+    if field is not outer_field:
+        return operation(field, costs, moves, force, until)
+    stats = sv.columnorder.TailStats()
+    begun = time.monotonic()
+    result = operation(field, costs, moves, force, until, stats=stats)
+    elapsed = time.monotonic() - begun
+    if stats.skipped is not None:
+        reasons = {'deadline': 'по времени', 'replay_deadline': 'по времени при воспроизведении ORDER',
+                   'partial': 'при неполном исходном ORDER'}
+        print(f'\n[ДОВОДКА] Порядок плиток пропущен {reasons[stats.skipped]}', flush=True)
+        return result
+    points = ','.join(f'{rewind}/{states}/{stop}' for rewind, states, stop in stats.anchors) or 'нет'
+    print(f'\n[ДОВОДКА] Порядок плиток до F={stats.before}, после F={stats.after}, '
+          f'точки={points}, секунд={elapsed:.3f}', flush=True)
+    if stats.cut is not None:
+        # По сохранённому префиксу и прежнему хвосту можно независимо перепроверить прибавку F.
+        tail = ' '.join(f'{tile}{ud.intdir2str[d]}' for tile, d in moves[stats.cut:])
+        print(f'[ДОВОДКА] Порядок плиток исходный хвост от {stats.cut} [{tail}]', flush=True)
+    return result
+
+
 def report_solve(field, costs, *args, **kwargs):
     """Возвращает штатный ORDER и печатает его фактическую F и источник, в том числе при раннем выходе."""
     global outer_field, outer_costs
@@ -208,6 +232,7 @@ def main():
     sv.solve, sv._run_candidate_plan, sv._run = report_solve, report, report_tasks
     sv._final_polish = partial(report_polish, sv._final_polish, 'Прямая')
     sv._reverse_polish = partial(report_polish, sv._reverse_polish, 'Обратная')
+    sv.columnorder.improve_tail = partial(report_column_order, sv.columnorder.improve_tail)
     sys.argv = [os.path.join(root, 'main.py')] + args
     runpy.run_path(sys.argv[0], run_name='__main__')
 

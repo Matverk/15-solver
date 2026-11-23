@@ -28,16 +28,24 @@ class EndSearchTests(unittest.TestCase):
                 self.assertEqual(search_costs.tolist(), [3, 3, 3, 3])
                 self.assertFalse(long_budget)
                 return [(alternative,'Поиск')]
-            with self.subTest(path=alternative), mock.patch.multiple(sv, workers=1, interrupted=False, deadline=None), \
+            progress = mock.Mock()
+            with self.subTest(path=alternative), mock.patch.multiple(sv, workers=1, interrupted=False,
+                                                                    deadline=None, progress=progress), \
                  mock.patch.object(sv, '_solve_general', return_value=(old,'Первый',0)), \
                  mock.patch.object(sv, '_solve_candidates', side_effect=search) as searches, \
                  mock.patch.object(sv, '_run_candidate_plan') as repeat, \
                  mock.patch.object(sv, '_final_polish', side_effect=lambda f,c,m:m), \
-                 mock.patch.object(sv, '_reverse_polish', side_effect=lambda f,c,m:m):
+                 mock.patch.object(sv, '_reverse_polish', side_effect=lambda f,c,m:m), \
+                 mock.patch.object(sv.columnorder, 'improve_tail', wraps=sv.columnorder.improve_tail) as ending:
                 result = sv.solve(f, costs, force=True)
+                # Выбор между кандидатами проверяется до доводки, которая сама убирает петлю из победителя.
+                ending.assert_called_once()
+                self.assertEqual(ending.call_args.args[2], expected)
+                stages = [call.args for call in progress.call_args_list if call.args[0].startswith('Порядок плиток')]
+                self.assertEqual(stages, [('Порядок плиток', True)])
                 checked = ch.check_order(f, costs, result)
                 self.assertEqual(checked.placed, f.size - 1)
-                self.assertEqual(checked.cost, ch.check_order(f, costs, expected).cost)
+                self.assertEqual(checked.cost, ch.check_order(f, costs, direct).cost)
                 searches.assert_called_once()
                 repeat.assert_not_called()
 
