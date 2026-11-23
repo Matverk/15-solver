@@ -22,10 +22,11 @@ class EndSearchTests(unittest.TestCase):
         loop = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]]
         old = loop+direct
         for alternative, expected in (([],old),(loop+old,old),(direct,direct)):
-            def search(field, fees, *args, search_costs):
+            def search(field, fees, *args, search_costs, long_budget):
                 """Отделяет средние цены поиска от исходной оценки возвращаемого кандидата."""
                 np.testing.assert_array_equal(fees, costs)
                 self.assertEqual(search_costs.tolist(), [3, 3, 3, 3])
+                self.assertFalse(long_budget)
                 return [(alternative,'Поиск')]
             with self.subTest(path=alternative), mock.patch.multiple(sv, workers=1, interrupted=False, deadline=None), \
                  mock.patch.object(sv, '_solve_general', return_value=(old,'Первый',0)), \
@@ -48,10 +49,11 @@ class EndSearchTests(unittest.TestCase):
         direct = [[19, ud.LEFT_IVAL]]
         initial = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]] + direct
 
-        def search(board, prices, *args, search_costs):
+        def search(board, prices, *args, search_costs, long_budget):
             """Доставляет готовый ответ единственного плана после истечения общего срока."""
             np.testing.assert_array_equal(prices, fees)
             np.testing.assert_array_equal(search_costs, [3, 3, 3, 3])
+            self.assertTrue(long_budget)
             sv.deadline = time.monotonic() - 1
             sv.interrupted = True
             return [(direct, 'Основной')]
@@ -73,7 +75,7 @@ class EndSearchTests(unittest.TestCase):
         initial = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]] + direct
         plan = [('Первый', 'begin', ('beam', {}))]
 
-        def search(field, prices, full, rounds, pool, *args, search_costs):
+        def search(field, prices, full, rounds, pool, *args, search_costs, long_budget):
             """Выполняет одну задачу настоящим планировщиком с раздельными ценами поиска и оценки."""
             return sv._run_candidate_plan(field, search_costs, plan, pool, score_costs=prices)
 

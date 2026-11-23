@@ -21,12 +21,11 @@
    берётся лучший. Поля до 9 клеток решаются перебором всех расположений.
 4. Из всей последовательности перемещений берётся префикс с наибольшей целевой функцией F.
    Если уже по первым линиям видно, что сборка не окупится (большие случайные поля), она бросается.
-   На полях больше 100 x 100 сборка не начинается, если не окупается даже по нижней оценке (сумма
-   расстояний фишек до мест с ценами ходов).
-5. Отдельно пробуется жадная установка только выгодных фишек (каждая дешевле K), с нуля и после
-   лучшего префикса полной сборки. На больших случайных полях выигрывает этот вариант. Если полная сборка
-   не окупается, жадная установка идёт ещё и в 16 других порядках фишек (к оценке фишки при выборе -
-   случайная добавка, у каждого порядка своё семя, так что ответ всегда тот же), берётся лучший.
+   На полях больше 100 x 100 в свободном режиме начальная сборка допускается по сумме манхэттенских
+   смещений фишек и награде за их установку.
+5. Жадная установка выбирает фишки, которые стоят дешевле K. Для полной сборки её путь достраивается
+   по линиям. В свободном режиме до 100 x 100 внешний план допускает 16 порядков установки
+   с разными семенами. Частичный путь может выиграть даже при небольших смещениях фишек.
 6. Поле до 25 x 25 и почти собранное поле любого размера (фишки смещены в среднем не больше чем на 2 клетки,
    как у поля, перемешанного ходами от собранного) ещё и распутывается (unwind): свободная клетка ведётся так,
    чтобы фишки шли к своим местам (у перемешанного поля - назад по следу перемешивания), остаток решается
@@ -43,7 +42,7 @@
    из клеток на чётном расстоянии от угла, свободная клетка - на её месте. До такого расположения поиск
    может дойти до конца, а сборка оставляет лишнюю фишку только в последнем блоке. На полях до 16 клеток
    пробуются все такие клетки (на 4 x 4 - точный оптимум на 22 полях из 24), на больших - три, а от 25 клеток
-   к лучшей из них ищет ещё и очень широкий луч.
+   к первой по дополнительному расстоянию до угла ищет ещё и очень широкий луч.
    В ответ идёт вариант с наибольшей F. Если установлена numba, шаги лучевого поиска идут в машинном коде
    (fastbeam.py): ходы те же, а поиск в 1,7-13 раз быстрее (больше всего - на больших полях, где луч узкий);
    переоптимизация ходов тоже (fastpolish.py): тот же путь в 7-20 раз быстрее.
@@ -192,8 +191,8 @@ CONSTRUCT_VARIANTS = tuple((away, col_first)
 PORTFOLIO_MAX_CELLS = 400
 LINE_LOOKAHEAD_SHARE = 0.25   # сравниваем вторую линию при разнице оценок до четверти цены первой линии
 PORTFOLIO_DEEP = 2
-# на полях больше стольких клеток (по условию поле не больше 100 x 100) полная сборка не делается, если даже
-# по нижней оценке она не окупится: там первая же её линия, после которой это видно (construct, give_up),
+# на полях больше стольких клеток (по условию поле не больше 100 x 100) полная сборка пропускается, если
+# прогноз числа шагов достигает награды за фишки: там первая же линия сборки (construct, give_up)
 # собирается от минуты (200 x 200) до часов (1000 x 1000). На меньших полях сборка всё равно делается:
 # её начало бывает выгодным, даже когда вся сборка не окупается (дорогие ходы)
 SKIP_HOPELESS_MIN_CELLS = 100 * 100
@@ -206,7 +205,7 @@ PLACE_CHEAP_MAX_CELLS = 65 * 65
 # (stage=True, text - название этапа) и по ходу этапа (stage=False, text - сколько сделано)
 progress = None
 GREEDY_BLOCK = 8    # сторона квадратов, по которым жадная установка ищет ближайшие выгодные фишки
-# где полная сборка не окупается, жадная установка идёт ещё и в GREEDY_ORDERS других порядках фишек
+# при допустимом частичном ответе жадная установка идёт ещё и в GREEDY_ORDERS других порядках фишек
 # (_greedy_order): при выборе следующей фишки её оценка умножается на 1 + случайная добавка до GREEDY_NOISE
 # (у каждой фишки своя, семя - номер порядка, так что ответ всегда тот же), берётся лучший порядок.
 # На 6 полях 60 x 60 - 100 x 100 (цены 1 1 1 1 и 2 1 1 1) solve() лучше на всех: +22...+415 F (в сумме +1 636,
@@ -331,7 +330,6 @@ BEAM_ZONE = 3
 # на больших - BEAM_DEFECTS клеток, для фишек которых путь в угол дешевле всего по сравнению с путём на своё место
 BEAM_ALL_DEFECTS_CELLS = 16
 BEAM_DEFECTS = 3
-BEAM_DEFECTS_DEEP = 2   # из них глубокая переоптимизация доводит столько лучших
 # на решаемом поле от BEAM_WIDE_MIN_CELLS клеток - ещё один поиск с в BEAM_WIDE раз большим числом состояний:
 # шире луч - в среднем лучше решение (на 23 решаемых полях 6 x 6 - 10 x 10 в среднем +39 F), хотя на отдельных
 # полях узкий поиск лучше, поэтому пробуются оба. На полях 4 x 4 и 5 x 5 выигрыша почти нет, на нерешаемых
@@ -432,14 +430,10 @@ ROUNDS_MID_SCALES = (3, 6)
 # поле зон BEAM_ZONE x BEAM_ZONE мало (7 x 30 - 30), и при spread 64 луч сужается втрое, а при 16 - нет.
 # 7 x 30 +1 822 F (+13,5%), 8 x 25 +182; на 6 x 20, 5 x 25 хуже других способов
 ROUNDS_MID_SPREAD_RUNS = ((3, 16),)
-# поле от ROUNDS_EDGE_MIN_CELLS клеток, где жадная установка лучше сборки (full - нет; на больших случайных полях
-# сборка бросается по прогнозу), решается ещё и поисками по очереди с возвратом к середине беспорядка
-# (ROUNDS_EDGE_RUNS - (во сколько раз шире луч, с области скольких клеток)), если они могут обогнать лучший ответ:
-# F сборки всего поля (без отказа по прогнозу) + ROUNDS_EDGE_GAIN ходов по средней цене хода больше него
-# (_edge_rounds_pay). Поиски по очереди дешевле этой сборки на 17-20 тысяч ходов: на 58 x 58 и 59 x 59
-# F 34 533 и 31 196 вместо 25 989 и 25 401 у жадной установки, а на 60 x 60 (25 620 против 25 777) и 63 x 63 они
-# хуже. Сборка для оценки (полминуты на 60 x 60) не делается, если поиски не обгонят ответ даже при
-# ROUNDS_EDGE_RATIO ходах сборки на единицу суммы расстояний фишек до мест (на полях 55 x 55 - 63 x 63 - 2,46-2,49)
+# При оценке состава плана считаем шаг по любой оси за единицу. На перемешанных 55×55 — 63×63 сборка
+# тратила 2,46–2,49 хода на единицу суммарного смещения. Лучи с возвратом к середине беспорядка
+# экономили до 17–20 тысяч ходов. По этому запасу допускаем их и на границе окупаемости сборки.
+UNIT_COSTS = (1, 1, 1, 1)
 ROUNDS_EDGE_MIN_CELLS = 50 * 50
 ROUNDS_EDGE_RUNS = ((6, 1225), (12, 1225))
 ROUNDS_EDGE_GAIN = 17000
@@ -471,8 +465,8 @@ ROUNDS_WINDOWS = ((ROUNDS_WINDOW_LINES, 0), (ROUNDS_WIDE_WINDOW_LINES, 2), (ROUN
 # и почти всё поле собирается линиями (2,2-3 хода на единицу суммы расстояний фишек до мест), а с ним луч идёт
 # в разных местах поля сразу (1,65-1,7 хода): одним вариантом (3, 64) 25 x 25 +3,8% F к лучшему из остальных,
 # 30 x 30 +10%, 35 x 35 +21%, 40 x 40 +24%, 50 x 50 +80%. Они идут на поле от ROUNDS_MIN_CELLS клеток, если
-# полная сборка окупается, а если нет - когда K * P - ROUNDS_SPREAD_RATIO * (сумма расстояний фишек до мест
-# с ценами ходов) больше ответа (_spread_rounds_pay). В плане - после остальных вариантов поисков по очереди (кроме
+# полная сборка окупается по геометрическому прогнозу или награда за оставшиеся фишки превышает
+# ROUNDS_SPREAD_RATIO * сумму смещений в шагах. В плане - после остальных вариантов поисков по очереди (кроме
 # ROUNDS_FIRST_RUNS): в процессах начинаются раньше них, первым - последний. Поиски начинаются с области не больше
 # ROUNDS_SPREAD_MAX_CELLS клеток (края большего поля - сборкой). Предел был из-за памяти: таблицы луча по числу клеток
 # в квадрате, на 70 x 70 - по 190 МБ (теперь их нет: fastbeam считает без них, на numpy они - до BEAM_TABLE_CELLS
@@ -512,10 +506,8 @@ ROUNDS_FIRST_MIN_CELLS = 55 * 55
 # Граница по короткой стороне оставляет прежний план у вытянутых полей той же площади.
 ROUNDS_FORCE_MIN_SIDE = 48
 ROUNDS_FORCE_MIN_SECONDS = 15 * 60
-# На близких 48×50 — 55×56 обычные лучи повторяли или уступали готовому ответу. У всех четырёх полей
-# среднее смещение фишки было меньше 0,04. У nearly_solved предел шире, до двух клеток.
-ROUNDS_FORCE_NEAR_MAX_SIDE = 56
-ROUNDS_FORCE_NEAR_MAX_SHIFT = 0.04
+# На перемешанных 20×20 обычные rounds не выиграли и добавили больше минуты, на 16×16 — лишь 16 с.
+ROUNDS_PLAIN_DENSE_MIN_SIDE = 20
 ROUNDS_FIRST_RATIO = 1.66
 ROUNDS_FIRST_MAX_CELLS = 86 * 86
 ROUNDS_FIRST_WORK = 75000
@@ -1603,6 +1595,8 @@ def _solve(field, costs, rounds=True):
     _window_results.clear()
     solvable = ch.is_solvable(field)
     most = field.size - (1 if solvable else 2)     # наибольшее P
+    # Начальная сборка в исходных ценах может занять разное время на одной доске.
+    long_budget = (_time_left() or 0) > ROUNDS_FORCE_MIN_SECONDS
 
     def score(moves):
         return _score(field, costs, moves) if _force else ch.check_order(field, costs, moves).target
@@ -1627,26 +1621,14 @@ def _solve(field, costs, rounds=True):
     spent = time.monotonic() - begun - portfolio     # для запаса на доделку (финальную переоптимизацию)
     if score(quick) > score(best):
         best, method = quick, quick_method
-    # полная сборка окупается, т.е. сборка по линиям собрала все фишки. Если _force, то full должно быть всегда True
-    initial = ch.check_order(field, costs, best)
-    full = initial.placed >= most - 1
-    if _force and not all_methods and initial.placed == field.size - 1:
+    if _force and not all_methods:
+        initial = ch.check_order(field, costs, best)
         # Только равенство с точной ценой уже проверенного полного ORDER позволяет пропустить общий поиск.
-        if _full_cost_proven(field, costs, initial.cost):
+        if initial.placed == field.size - 1 and _full_cost_proven(field, costs, initial.cost):
             answer_method = method
             _report('Стоимость полной сборки достигла нижней границы', True)
             return best
-    # сборка не окупилась, но с поисками по очереди может окупиться (ROUNDS_EDGE_RUNS)
-    edge = rounds and not full and field.size >= ROUNDS_EDGE_MIN_CELLS and _edge_rounds_pay(field, costs, score(best))
-    spread = rounds and field.size >= ROUNDS_MIN_CELLS and (
-        full or _spread_rounds_pay(field, costs, score(best), ROUNDS_SPREAD_RATIO))
-    first = rounds and field.size >= ROUNDS_FIRST_MIN_CELLS and (
-        spread or _spread_rounds_pay(field, costs, score(best), ROUNDS_FIRST_RATIO))
-    auto = rounds and deadline is not None and (
-        ROUNDS_FIRST_MIN_CELLS <= field.size <= ROUNDS_AUTO_MAX_CELLS and (
-            first or _spread_rounds_pay(field, costs, score(best), ROUNDS_AUTO_RATIO))
-        or ROUNDS_AUTO_MID_MIN_CELLS <= field.size < ROUNDS_FIRST_MIN_CELLS and (
-            spread or _spread_rounds_pay(field, costs, score(best), ROUNDS_AUTO_MID_RATIO)))
+    full, edge, spread, first, auto = _plan_modes(field, solvable, rounds, _force, deadline is not None)
     # запас на доделку - по этому полю, если решение не идёт внутри способа решения большего поля (solve_middle)
     outer = reserve
     reserve = max(reserve, RESERVE_BASE + RESERVE_FACTOR * spent)
@@ -1660,7 +1642,7 @@ def _solve(field, costs, rounds=True):
     try:
         try:
             found = _solve_candidates(field, costs, full, rounds, pool, edge, spread, first, auto,
-                                      search_costs=plan_costs)
+                                      search_costs=plan_costs, long_budget=long_budget)
         except (Exception, KeyboardInterrupt) as error:
             if pool is None or isinstance(error, KeyboardInterrupt):
                 raise
@@ -1668,7 +1650,7 @@ def _solve(field, costs, rounds=True):
             _stop(pool)
             pool = None
             found = _solve_candidates(field, costs, full, rounds, None, edge, spread, first, auto,
-                                      search_costs=plan_costs)
+                                      search_costs=plan_costs, long_budget=long_budget)
         top = _score(field, costs, best)
         for moves, name in found:
             if moves is not None:
@@ -1713,8 +1695,36 @@ def _refine_answer(field, costs, best, method):
     return best, method
 
 
+def _plan_modes(field, solvable, rounds, force, timed):
+    """По расстановке и режиму возвращает признаки full, edge, spread, first, auto внешнего плана."""
+    # Сравниваем оценку числа ходов с наградой за ещё не установленные фишки. На нерешаемом поле
+    # одна из них обязательно останется вне места. Ни оценка, ни точка сравнения не зависят от найденного ORDER.
+    distance, gain = full_solve_bounds(field, UNIT_COSTS)
+    if not solvable:
+        gain -= ud.TILE_REWARD
+    line_steps = ROUNDS_EDGE_RATIO * distance
+    full = force or line_steps <= gain
+    cells = field.size
+    edge = rounds and not full and cells >= ROUNDS_EDGE_MIN_CELLS and line_steps < gain + ROUNDS_EDGE_GAIN
+    spread = rounds and cells >= ROUNDS_MIN_CELLS and (full or ROUNDS_SPREAD_RATIO * distance < gain)
+    first = rounds and cells >= ROUNDS_FIRST_MIN_CELLS and (spread or ROUNDS_FIRST_RATIO * distance < gain)
+    auto = rounds and timed and (
+        ROUNDS_FIRST_MIN_CELLS <= cells <= ROUNDS_AUTO_MAX_CELLS and (first or ROUNDS_AUTO_RATIO * distance < gain)
+        or ROUNDS_AUTO_MID_MIN_CELLS <= cells < ROUNDS_FIRST_MIN_CELLS
+        and (spread or ROUNDS_AUTO_MID_RATIO * distance < gain))
+    return full, edge, spread, first, auto
+
+
+def _skip_plain_rounds(field):
+    """Исключать ли обычные лучи в долгом параллельном -f по размеру и расположению фишек."""
+    short = min(field.shape)
+    # На локальных 32×36 лучи входили в верхнюю седьмую на всех восьми полях, на крупных — уступали.
+    return short >= ROUNDS_FORCE_MIN_SIDE or (
+        short >= ROUNDS_PLAIN_DENSE_MIN_SIDE and 2 * ch.count_placed(field) < field.size - 1 and not nearly_solved(field))
+
+
 def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False, scores=None,
-                      search_costs=None):
+                      search_costs=None, long_budget=None):
     """Лучшее решение поля способами, кроме сборки и жадной установки (их даёт _solve_general), каждое доведено
     глубокой переоптимизацией (_candidates), по порядку: распутывание, лучевые поиски (у нерешаемого поля - ещё
     и к фишке в углу), поиски «сначала дальние фишки», варианты большого поля (full - полная сборка окупается,
@@ -1722,17 +1732,20 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     обогнать ответ; spread - поиски по очереди с разнообразием лучей ROUNDS_SPREAD_RUNS, first - ещё и такие поиски
     с широким первым поиском ROUNDS_FIRST_RUNS и ROUNDS_WIDE_FIRST_RUNS, auto - и с первым поиском по замеренной
     скорости, ROUNDS_AUTO), жадная установка
-    в других порядках фишек (если полная сборка не окупается). Способы начинаются с конца (_run): сначала
+    в других порядках фишек при допустимом частичном ответе. Способы начинаются с конца (_run): сначала
     быстрые жадные установки, потом самые выгодные долгие поиски.
     pool - процессы, где способы решаются одновременно (ответы те же: каждый решается сам по себе);
     None - по очереди в этом процессе. Возвращает список из одного (ходы, название) либо пустой список.
     scores - необязательный список, в который добавляются (F, название) всех готовых вариантов без их ходов.
-    search_costs задаёт цены исполнения; состав плана и отбор готовых путей определяются исходными costs."""
+    search_costs задаёт цены исполнения, costs — оценку готовых путей. long_budget фиксирует класс
+    лимита времени до начальной сборки. При прямом вызове он определяется здесь."""
     solvable = ch.is_solvable(field)
     plan = []   # способы по порядку: (заголовок, вид, параметр) для _candidates
     gpu_pair = None
     try_unwind = all_methods or field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field)
-    long_parallel = _force and pool is not None and (_time_left() or 0) > ROUNDS_FORCE_MIN_SECONDS
+    if long_budget is None:
+        long_budget = (_time_left() or 0) > ROUNDS_FORCE_MIN_SECONDS
+    long_parallel = _force and pool is not None and long_budget
     long_force = long_parallel and min(field.shape) >= ROUNDS_FORCE_MIN_SIDE
     if try_unwind:
         plan.append(('Распутывание поля', 'begin', ('unwind', {})))
@@ -1751,21 +1764,17 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
             plan.append(('Очень широкий лучевой поиск', 'begin', ('beam', huge)))
         to = None       # у нерешаемого поля - клетка, к фишке в которой ведут остальные поиски
         if not solvable:
-            # поиски к расположениям с фишкой в углу: глубокая переоптимизация (она дольше всего) - у лучших
-            defects = defect_cells(field, costs)
+            # Фиксируем угловые цели по числу шагов. Даже если у разных цен получились разные пути,
+            # список задач, включая самый широкий луч, определяется одной исходной расстановкой.
+            defects = defect_cells(field, UNIT_COSTS)
             if field.size > BEAM_ALL_DEFECTS_CELLS:
                 defects = defects[:BEAM_DEFECTS]
-            begun = _run(field, costs, [('Лучевой поиск к фишке в углу', _begin, ('beam', dict(defect=x)))
-                                        for x in defects], pool)
-            tried = sorted(((m, x) for m, x in zip(begun, defects) if m is not None),
-                           key=lambda v: -ch.check_order(field, costs, best_prefix(field, costs, v[0])).target)
-            plan += [('Лучевой поиск к фишке в углу: доводка', 'finish', m) for m, _ in tried[:BEAM_DEFECTS_DEEP]]
-            if tried:
-                to = tried[0][1]
-                if fits(BEAM_HUGE_MIN_CELLS):
-                    plan.append(('Очень широкий лучевой поиск к фишке в углу', 'begin', ('beam', dict(huge, defect=to))))
-                if fits(BEAM_FAR_MIN_CELLS):
-                    plan.append(('Лучевой поиск: сначала дальние фишки', 'far', to))
+            plan += [('Лучевой поиск к фишке в углу', 'begin', ('beam', dict(defect=x))) for x in defects]
+            to = defects[0]
+            if fits(BEAM_HUGE_MIN_CELLS):
+                plan.append(('Очень широкий лучевой поиск к фишке в углу', 'begin', ('beam', dict(huge, defect=to))))
+            if fits(BEAM_FAR_MIN_CELLS):
+                plan.append(('Лучевой поиск: сначала дальние фишки', 'far', to))
         elif all_methods or fits(BEAM_FAR_MIN_CELLS):
             plan.append(('Лучевой поиск: сначала дальние фишки', 'far', None))
         if all_methods or fits(BEAM_FAR_HUGE_MIN_CELLS) and (solvable or to is not None):
@@ -1787,11 +1796,7 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         if field.size >= ROUNDS_WIDEST_MIN_CELLS:
             k, start = ROUNDS_WIDEST_RUN
             runs.append((k, min(start, field.size), ROUNDS_SWEEPS, True, 0))
-        # На 55×56 победил широкий первый поиск на GPU. Выше порога CPU сокращаем план только при наличии карты.
-        if all_methods or not (long_force and try_unwind and max(field.shape) <= ROUNDS_FORCE_NEAR_MAX_SIDE
-                               and mean_shift(field) <= ROUNDS_FORCE_NEAR_MAX_SHIFT
-                               and (field.size < ROUNDS_FIRST_MIN_CELLS or gpu_ready())):
-            plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds', run) for run in runs]
+        plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds', run) for run in runs]
     elif rounds and full and min(field.shape) >= ROUNDS_MID_MIN_SIDE and max(field.shape) >= ROUNDS_MID_MIN_LENGTH:
         plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds', (k, field.size, ROUNDS_SWEEPS, False, 0))
                  for k in ROUNDS_MID_SCALES]
@@ -1800,9 +1805,7 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     elif rounds and edge:
         plan += [('Лучевые поиски по очереди со сборкой линий', 'rounds',
                   (k, min(start, field.size), ROUNDS_SWEEPS, True, 0)) for k, start in ROUNDS_EDGE_RUNS]
-    if (long_parallel and rounds and not all_methods and min(field.shape) >= 10 and max(field.shape) <= 100
-            and min(costs) != max(costs)):
-        # На 16 полях с неодинаковыми ценами итоговые пути совпали, а обычные rounds заняли лишнее время.
+    if long_parallel and rounds and not all_methods and _skip_plain_rounds(field):
         # Фильтруем до назначения индексов GPU, чтобы последовательная пара получила прежние задачи.
         plan = [task for task in plan if task[1] != 'rounds' or task[2][4] != 0]
     if all_methods or spread:
@@ -1845,14 +1848,17 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
                 title, kind, args = plan[-1]
                 gpu_pair = len(plan) - 1, len(plan)
                 plan.append((title, kind, (*args[:4], other, *args[5:])))
-    if field.size >= REACH_MIN_CELLS and (not full or field.size >= REACH_FULL_MIN_CELLS):
+    # В свободном режиме даже при выгодной по геометрии полной сборке исходные цены могут
+    # сделать частичный ORDER лучшим. Оставляем способы для такой цели в их штатном диапазоне размеров.
+    partial = not full or (rounds and not _force)
+    if field.size >= REACH_MIN_CELLS and (partial or field.size >= REACH_FULL_MIN_CELLS):
         if gpu_ready() and not any(p[1] == 'rounds' and p[2][-1] is True for p in plan):
             plan.append(('Лучевой поиск по близким фишкам', 'reach_gpu', max(REACH_STEPS)))
         plan += [('Лучевой поиск по близким фишкам', 'reach', steps) for steps in REACH_STEPS[::-1]]
-    if all_methods or not full and field.size <= GREEDY_ORDERS_MAX_CELLS:
+    if all_methods or partial and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
     options = {}
-    # Сохраняем сокращение основного плана для исходных неравных цен при поиске в средних.
+    # Только собранному плану передаются рабочие цены и исходные цены отбора готовых решений.
     prices = costs if search_costs is None else search_costs
     if search_costs is not None:
         options['score_costs'] = costs
@@ -1934,19 +1940,6 @@ def _method_name(title, kind, param, index=0):
         return (f'{title} (до {param} шагов{", на видеокарте" if kind == "reach_gpu" else ""}'
                 f'{", остаток - жадной установкой" if index else ""})')
     return title
-
-
-def _edge_rounds_pay(field, costs, best):
-    """Могут ли поиски по очереди ROUNDS_EDGE_RUNS обогнать ответ с F best на поле, где полная сборка не окупилась:
-    F сборки всего поля (без отказа по прогнозу) + ROUNDS_EDGE_GAIN ходов по средней цене хода больше best.
-    Сборка не делается, если по сумме расстояний фишек до мест видно, что поиски не обгонят ответ
-    даже при ROUNDS_EDGE_RATIO ходах сборки на единицу этой суммы"""
-    lower, gain = full_solve_bounds(field, costs)
-    bonus = ROUNDS_EDGE_GAIN * float(np.mean(costs))
-    if gain - ROUNDS_EDGE_RATIO * lower + bonus <= best:
-        return False
-    _report('Сборка всего поля: окупятся ли поиски по очереди', True)
-    return ch.check_order(field, costs, construct(field, costs)).target + bonus > best
 
 
 def _first_runs(cells):
@@ -2077,16 +2070,6 @@ def _manhattan(field):
     cells = np.nonzero(tiles != EMPTY)[0]
     home = tiles[cells] - 1
     return int((np.abs(home // cols - cells // cols) + np.abs(home % cols - cells % cols)).sum())
-
-
-def _spread_rounds_pay(field, costs, best, ratio):
-    """Могут ли поиски по очереди с разнообразием лучей (ROUNDS_SPREAD_RUNS) обогнать ответ с F best на поле, где
-    полная сборка не окупилась: K * P (все фишки, какие можно, на местах) - ratio * (сумма расстояний фишек
-    до мест с ценами ходов) больше best. У случайного поля с ценами 1 при ROUNDS_SPREAD_RATIO - до 65 x 65 - 68 x 68,
-    при ROUNDS_FIRST_RATIO (поиски ROUNDS_FIRST_RUNS) - до 85 x 85 - 86 x 86"""
-    lower = full_solve_bounds(field, costs)[0]
-    most = field.size - (1 if ch.is_solvable(field) else 2)
-    return ud.TILE_REWARD * most - ratio * lower > best
 
 
 def _begin(field, costs, method, kwargs):
@@ -2303,16 +2286,14 @@ def _solve_general(field, costs, details=False):
     там field - расположение после их ходов, и F ответа (K * P - стоимость) их ходов не учитывает.
     details - вернуть ещё название варианта, давшего решение (для answer_method), и сколько секунд шли варианты
     сборки, кроме первого (для запаса на доделку reserve)"""
-    # варианты: полная сборка (лучший префикс), жадная установка выгодных фишек,
-    # и жадная установка после лучшего префикса полной сборки. Жадная установка - либо сразу без учёта
-    # подвода свободной клетки, либо сначала с учётом, потом без (дальние группы фишек - в конце).
-    # С нуля она пропускается, если сборка уже дала больше, чем сумма выгод всех фишек по отдельности
-    # (жадная установка получает не больше ~80% этой суммы), а после сборки - если та поставила все фишки
+    # Геометрическая оценка в шагах определяет набор начальных способов. Сами маршруты,
+    # их префиксы и победителя считаем в переданных ценах, в том числе для начального ответа внешнего плана.
     count = len(CONSTRUCT_VARIANTS) if field.size <= PORTFOLIO_MAX_CELLS else 1
-    lower, gain = full_solve_bounds(field, costs)
-    if not _force and field.size > SKIP_HOPELESS_MIN_CELLS and lower >= gain:
+    distance, gain = full_solve_bounds(field, UNIT_COSTS)
+    line_steps = ROUNDS_EDGE_RATIO * distance
+    if not _force and field.size > SKIP_HOPELESS_MIN_CELLS and line_steps >= gain:
         count = 0
-        _report(f'Полная сборка пропущена (стоит от {lower:_}, даёт {gain:_})'.replace('_', ' '), True)
+        _report(f'Полная сборка пропущена (оценка {line_steps:_.0f} шагов, награда {gain:_})'.replace('_', ' '), True)
     built = []  # (F, номер варианта, лучший префикс переоптимизированной сборки)
     ready = []  # когда готов каждый вариант (time.monotonic())
     for away, col_first in CONSTRUCT_VARIANTS[:count]:
@@ -2324,23 +2305,16 @@ def _solve_general(field, costs, details=False):
         ready.append(time.monotonic())
     ranked = sorted(built, key=lambda v: (-v[0], v[1]))
     prefix = ranked[0][2] if ranked else []
-    result = ch.check_order(field, costs, prefix)
-    starts = []
-    if not prefix or result.target < Board(field, costs).single_tiles_bound():
-        starts.append([])
-    if prefix and result.placed < field.size - 1:
-        starts.append(prefix)
     variants = [(prefix, 'Сборка по линиям')]   # (ходы, название)
-    if _force and field.size <= PLACE_CHEAP_MAX_CELLS:
-        for start in starts:
-            for passes in ((True, False), (False,)):
-                _report(f'Жадная установка фишек (вариант {len(variants)} из {2*len(starts)})', True)
-                board = Board(field, costs)
-                board.apply_moves(start)
-                for pay_travel in passes:
-                    board.place_cheap_tiles(pay_travel)
-                title = 'Сборка по линиям, остаток - жадной установкой фишек' if start else 'Жадная установка фишек'
-                variants.append((best_prefix(field, costs, _complete(field, costs, board.moves)), title))
+    # С -f префикс построенной сборки уже полный. Жадный вариант начинает с исходной доски.
+    if (_force and field.size <= PLACE_CHEAP_MAX_CELLS
+            and ud.TILE_REWARD * (field.size - 1) - line_steps < Board(field, UNIT_COSTS).single_tiles_bound()):
+        for passes in ((True, False), (False,)):
+            _report(f'Жадная установка фишек (вариант {len(variants)} из 2)', True)
+            board = Board(field, costs)
+            for pay_travel in passes:
+                board.place_cheap_tiles(pay_travel)
+            variants.append((best_prefix(field, costs, _complete(field, costs, board.moves)), 'Жадная установка фишек'))
     best, name = max(variants, key=lambda v: ch.check_order(field, costs, v[0]).target)
     if best is not prefix:  # префиксы сборки уже переоптимизированы
         _report('Переоптимизация ходов', True)
@@ -2923,7 +2897,8 @@ def _quick_solve(field, costs):
         for pay_travel in passes:
             board.place_cheap_tiles(pay_travel)
         variants.append(best_prefix(field, costs, _complete(field, costs, board.moves)))
-    searches = [beam] if ch.is_solvable(field) else [partial(beam, defect=x) for x in defect_cells(field, costs)[:3]]
+    searches = [beam] if ch.is_solvable(field) else [
+        partial(beam, defect=x) for x in defect_cells(field, UNIT_COSTS)[:BEAM_DEFECTS]]
     for method in searches:
         board = Board(field, costs)
         method(board)

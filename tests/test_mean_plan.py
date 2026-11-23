@@ -43,7 +43,7 @@ class MeanPlanTests(unittest.TestCase):
                     for call in search.call_args_list:
                         np.testing.assert_array_equal(call.args[1], costs)
                         np.testing.assert_array_equal(call.kwargs['search_costs'], np.full(4, mean, dtype=np.int64))
-                        self.assertEqual(set(call.kwargs), {'search_costs'})
+                        self.assertIs(call.kwargs['long_budget'], False)
                     repeat.assert_not_called()
                     np.testing.assert_array_equal(polish.call_args.args[1], costs)
                     self.assertEqual(stop.call_count, int(retry))
@@ -69,23 +69,85 @@ class MeanPlanTests(unittest.TestCase):
                 np.testing.assert_array_equal(search.call_args.args[1], costs)
                 np.testing.assert_array_equal(search.call_args.kwargs['search_costs'], expected)
 
-    def test_plan_membership_keeps_original_prices(self):
-        """Средние рабочие цены сохраняют состав и параметры основного плана при действующей отсечке rounds."""
+    def test_prices_do_not_select_tasks(self):
+        """При разных ценах, включая нули, совпадают кортежи всех задач и индексы GPU в каждом режиме."""
+        rng = np.random.default_rng(42)
+        for shape in ((4, 5), (12, 19), (48, 50), (100, 100)):
+            field = rng.permutation(np.prod(shape)).reshape(shape)
+            field[field == 0] = ud.EMPTY_CELL_VALUE
+            solvable = shape != (4, 5)
+            if ch.is_solvable(field) != solvable:
+                a, b = np.flatnonzero((field == 1) | (field == 2))
+                field.flat[a], field.flat[b] = field.flat[b], field.flat[a]
+            for force in (False, True):
+                if force and not solvable:
+                    continue
+                full, edge, spread, first, auto = sv._plan_modes(field, solvable, True, force, True)
+                reference = None
+                for prices in ((1, 1, 1, 1), (9, 9, 1, 1), (1, 1, 9, 9), (0, 6, 1, 3), (0, 0, 0, 0)):
+                    costs = np.array(prices)
+                    working = np.full(4, (sum(prices) + 2) // 4)
+                    with self.subTest(shape=shape, force=force, prices=prices), \
+                            mock.patch.multiple(sv, _force=force, all_methods=False), \
+                            mock.patch.object(sv, 'gpu_ready', return_value=True), \
+                            mock.patch.object(sv, '_run_candidate_plan', return_value=[]) as run:
+                        sv._solve_candidates(field, costs, full, True, object(), edge, spread, first, auto,
+                                             search_costs=working, long_budget=True)
+                        _, actual, plan, _, _, pair = run.call_args.args
+                        np.testing.assert_array_equal(actual, working)
+                        np.testing.assert_array_equal(run.call_args.kwargs['score_costs'], costs)
+                        if reference is None:
+                            reference = (plan, pair)
+                        self.assertEqual((plan, pair), reference)
+
+    def test_modes_independent_of_initial_answer_and_elapsed_time(self):
+        """Полный и пустой начальные ответы в исходных ценах дают один план при одном начальном лимите."""
         field = np.arange(1, 229).reshape(12, 19)
-        field[-1, -1] = ud.EMPTY_CELL_VALUE
-        costs = np.array([5, 1, 7, 2])
-        average = np.full(4, 4, dtype=np.int64)
-        with mock.patch.multiple(sv, _force=True, all_methods=False, deadline=time.monotonic() + 3000), \
-                mock.patch.object(sv, 'gpu_ready', return_value=False), \
-                mock.patch.object(sv, '_run_candidate_plan', return_value=[]) as run:
-            pool = object()
-            sv._solve_candidates(field, costs, True, True, pool)
-            original_plan = run.call_args.args[2]
-            sv._solve_candidates(field, costs, True, True, pool, search_costs=average)
-            self.assertEqual(run.call_args.args[2], original_plan)
-            np.testing.assert_array_equal(run.call_args.args[1], average)
-            sv._solve_candidates(field, average, True, True, pool)
-            self.assertGreater(len(run.call_args.args[2]), len(original_plan))
+        field[-1, -3:] = [ud.EMPTY_CELL_VALUE, 226, 227]
+        direct = [[226, ud.LEFT_IVAL], [227, ud.LEFT_IVAL]]
+        reference = None
+        for force in (False, True):
+            for path, prices in ((direct, [1, 1, 1, 1]), ([], [0, 20, 3, 1])):
+                with self.subTest(force=force, prices=prices), \
+                        mock.patch.multiple(sv, workers=1, _force=force, deadline=time.monotonic() + 3000), \
+                        mock.patch.object(sv, '_time_left', return_value=3000) as left, \
+                        mock.patch.object(sv, '_solve_general') as initial, \
+                        mock.patch.object(sv, '_full_cost_proven', return_value=False), \
+                        mock.patch.object(sv, '_solve_candidates', return_value=[(direct, 'Кандидат')]) as search, \
+                        mock.patch.object(sv, '_final_polish', side_effect=lambda f, c, m: m), \
+                        mock.patch.object(sv, '_refine_answer', side_effect=lambda f, c, m, name: (m, name)):
+                    def prepare(*args, **kwargs):
+                        """Моделирует начальную сборку, которая израсходовала большую часть лимита."""
+                        left.return_value = 120
+                        return path, 'Начальный', 0
+
+                    initial.side_effect = prepare
+                    sv._solve(field, np.array(prices))
+                    self.assertTrue(search.call_args.kwargs['long_budget'])
+                    modes = search.call_args.args[2:4] + search.call_args.args[5:]
+                    if path:
+                        reference = modes
+                    self.assertEqual(modes, reference)
+
+    def test_initial_greedy_admission_uses_unit_steps(self):
+        """Набор начальных вариантов одинаков при разных ценах, а конструктор решения получает исходные."""
+        field = np.arange(1, 21).reshape(4, 5)
+        field[-1, -2:] = [ud.EMPTY_CELL_VALUE, 19]
+        direct = [[19, ud.LEFT_IVAL]]
+        for distance, attempts in ((0, 0), (1000, 3)):
+            for prices in ((1, 1, 1, 1), (9, 0, 4, 0)):
+                costs = np.array(prices)
+                with self.subTest(distance=distance, prices=prices), mock.patch.object(sv, '_force', True), \
+                        mock.patch.object(sv, 'full_solve_bounds', return_value=(distance, 100)) as bounds, \
+                        mock.patch.object(sv, 'construct', return_value=direct) as construct, \
+                        mock.patch.object(sv, 'polish', side_effect=lambda f, c, m: m), \
+                        mock.patch.object(sv, 'deep_polish', side_effect=lambda f, c, m, conf: m), \
+                        mock.patch.object(sv, '_complete', return_value=direct), \
+                        mock.patch.object(sv.Board, 'place_cheap_tiles') as greedy:
+                    sv._solve_general(field, costs)
+                    bounds.assert_called_once_with(field, sv.UNIT_COSTS)
+                    np.testing.assert_array_equal(construct.call_args.args[1], costs)
+                    self.assertEqual(greedy.call_count, attempts)
 
 
 if __name__ == '__main__':

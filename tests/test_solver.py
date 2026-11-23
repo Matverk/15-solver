@@ -900,7 +900,7 @@ class TestBigVariants(unittest.TestCase):
         """Способы решения в отдельных процессах дают те же ходы, что по очереди: варианты большого поля (8 x 8:
         середина 4 x 4 отдельным полем, поиски по очереди с обычным лучом со всего поля, втрое более широким
         с области 6 x 6, с возвратом свободной клетки в угол области и к центру беспорядка) и solve целиком
-        на нерешаемом поле 5 x 5 (сначала поиски к фишке в углу, потом по лучшей из них остальные способы)
+        на нерешаемом поле 5 x 5 с поисками к угловым фишкам в общем плане
         с тем же способом, давшим ответ"""
         rng = random.Random(3)
         field, costs = random_field(rng, 8, 8), np.array([2, 1, 1, 1])
@@ -918,7 +918,8 @@ class TestBigVariants(unittest.TestCase):
             self.assertIn('готово 5 из 5', reports)     # решались в процессах, а не по очереди
             reports.clear()
             sv.workers = 3
-            together = sv.solve(small, costs), sv.answer_method
+            with mock.patch.object(sv, '_run_candidate_plan', wraps=sv._run_candidate_plan) as execute:
+                together = sv.solve(small, costs), sv.answer_method
         finally:
             sv.progress, sv.workers = None, 1
         self.assertEqual(parallel, serial)
@@ -926,7 +927,10 @@ class TestBigVariants(unittest.TestCase):
             for moves in found:     # None - решения с окнами на поздней стадии не было
                 if moves is not None:
                     self.assertEqual(ch.check_order(field, costs, moves).placed, 63 if ch.is_solvable(field) else 62)
-        self.assertIn('Способы решения одновременно (3)', reports)     # поиски к фишке в углу
+        execute.assert_called_once()
+        plan = execute.call_args.args[2]
+        self.assertEqual(sum(title == 'Лучевой поиск к фишке в углу' for title, _, _ in plan), sv.BEAM_DEFECTS)
+        self.assertIn(f'Способы решения одновременно ({len(plan)})', reports)
         self.assertEqual(together, alone)
 
     def test_plan(self):
@@ -976,7 +980,7 @@ class TestBigVariants(unittest.TestCase):
         # Оба дополнительных метода включаются от 15 клеток, даже если полная сборка не окупается.
         self.assertEqual((len(beams[1]), far[1]), (2, 1))
         self.assertEqual([kind for kind, _ in plans[1]].count('greedy'), sv.GREEDY_ORDERS)
-        self.assertEqual(plans[2][-1], ('rounds', (12, 900, sv.ROUNDS_SWEEPS, True, 0)))
+        self.assertEqual(plans[2][-1-len(greedy)], ('rounds', (12, 900, sv.ROUNDS_SWEEPS, True, 0)))
         rounds = [[p for kind, p in plan if kind == 'rounds'] for plan in plans[3:]]
         mid = [[(k, cells, sv.ROUNDS_SWEEPS, False, 0) for k in sv.ROUNDS_MID_SCALES] +
                [(k, cells, sv.ROUNDS_SWEEPS, True, s) for k, s in sv.ROUNDS_MID_SPREAD_RUNS] for cells in (125, 224)]
@@ -989,9 +993,9 @@ class TestBigVariants(unittest.TestCase):
         self.assertEqual(plans[-3], [('rounds', p) for p in spread] + greedy)
         self.assertEqual(plans[-2], [('rounds', p) for p in spread + first] + greedy)
         self.assertEqual(plans[-1], [('rounds', p) for p in spread + first + auto] + greedy)
-        # лучевой поиск по близким фишкам - где полная сборка не окупается и поле от REACH_MIN_CELLS клеток
+        # В свободном режиме частичный ответ допустим и при геометрическом прогнозе полной сборки.
         by_steps = [('reach', steps) for steps in sv.REACH_STEPS[::-1]]
-        self.assertEqual(reach, [[]] * 8 + [by_steps] * 6)
+        self.assertEqual(reach, [[]] * 2 + [by_steps] + [[]] * 5 + [by_steps] * 6)
 
     def test_first_runs(self):
         """Ширина первого поиска - по размеру области (ROUNDS_FIRST_RUNS): на 58 x 58 луч первого поиска в 5 и 6 раз
@@ -1120,13 +1124,12 @@ class TestBigVariants(unittest.TestCase):
             sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
 
     def test_auto_small(self):
-        """С пределом времени вариант ROUNDS_AUTO идёт и на поле 12 x 12 (разнообразия лучей там нет), если по сумме
-        расстояний фишек при ROUNDS_AUTO_MID_RATIO ходов на её единицу он обгонит ответ; на 11 x 11 - нет"""
+        """На поле 12×12 с лимитом времени план включает адаптивный поиск. Поле 11×11 меньше порога."""
         rng = random.Random(1)
         flags = []
 
         def capture(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False,
-                    *, search_costs=None):
+                    *, search_costs, long_budget):
             np.testing.assert_array_equal(search_costs, costs)
             flags.append((spread, auto))
             return []
@@ -1143,14 +1146,12 @@ class TestBigVariants(unittest.TestCase):
         self.assertEqual(flags, [(False, True), (False, False)])
 
     def test_auto_mid_costs(self):
-        """С пределом времени вариант ROUNDS_AUTO идёт и на поле 40 x 40 с ценами 2, где разнообразие лучей
-        не окупается (spread): по сумме расстояний фишек при ROUNDS_AUTO_MID_RATIO ходов на её единицу он обгонит
-        жадную установку; с ценами 4 - нет, без предела времени - тоже нет"""
+        """На поле 40×40 набор способов одинаков при ценах 2 и 4. Адаптивная ширина требует лимита времени."""
         field = random_field(random.Random(3), 40, 40)
         flags = []
 
         def capture(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False,
-                    *, search_costs=None):
+                    *, search_costs, long_budget):
             np.testing.assert_array_equal(search_costs, costs)
             flags.append((spread, auto))
             return []
@@ -1163,7 +1164,7 @@ class TestBigVariants(unittest.TestCase):
                     sv.solve(field, np.array([cost] * 4))
         finally:
             sv.deadline, sv.reserve, sv.interrupted = None, 0.0, False
-        self.assertEqual(flags, [(False, True), (False, False), (False, False)])
+        self.assertEqual(flags, [(True, True), (True, True), (True, False)])
 
     def test_auto_variant(self):
         """Вариант ROUNDS_AUTO идёт с шириной, сроком и наибольшей шириной первого поиска и лучом остальных поисков
@@ -1284,60 +1285,41 @@ class TestBigVariants(unittest.TestCase):
             if eligible:
                 for options in ({'force': False}, {'parallel': False}, {'seconds': 900}, {'seconds': None}):
                     with self.subTest(options=options):
-                        self.assertEqual(self.large_plan(field, **options),
-                                         self.large_plan(field, gpu=False, **options))
+                        gpu_plan = [t for t in self.large_plan(field, **options) if t[0] != 'reach_gpu']
+                        self.assertEqual(gpu_plan, self.large_plan(field, gpu=False, **options))
         near = scrambled_field(rng, 48, 50, 30)
         self.assertEqual(self.large_plan(near), self.large_plan(near, gpu=False))
 
-    def test_force_near_rounds_plan(self):
-        """Только у очень близкого поля в измеренном диапазоне долгий -f пропускает обычные лучи."""
-        rng = random.Random(81109)
-        for rows, cols in ((48, 50), (55, 56)):
-            field = scrambled_field(rng, rows, cols, 24)
-            base = self.large_plan(field, seconds=900)
-            retained = [task for task in base if not (task[0] == 'rounds' and task[1][4] == 0)]
-            with self.subTest(shape=field.shape):
-                self.assertLess(len(retained), len(base))
-                self.assertEqual(self.large_plan(field), retained)
-                self.assertEqual(self.large_plan(field, parallel=False), base)
-                self.assertEqual(self.large_plan(field, force=False), [t for t in base if t[0] != 'corner'])
-                self.assertEqual(self.large_plan(field, all_methods=True),
-                                 self.large_plan(field, seconds=900, all_methods=True))
-                cpu = self.large_plan(field, seconds=900, gpu=False)
-                expected = retained if field.size < sv.ROUNDS_FIRST_MIN_CELLS else cpu
-                self.assertEqual(self.large_plan(field, gpu=False), expected)
+    def test_force_plain_rounds_by_field(self):
+        """Обычные лучи сохраняются на узких и компактных локальных полях независимо от цен."""
+        rng = random.Random(67)
+        near = scrambled_field(random.Random(42), 20, 20, 1000)
+        self.assertTrue(sv.nearly_solved(near))
+        self.assertLess(2 * ch.count_placed(near), near.size - 1)
+        partial = scrambled_field(rng, 20, 20, 0)
+        partial[:8] = partial[:8, ::-1].copy()
+        self.assertFalse(sv.nearly_solved(partial))
+        self.assertGreater(2 * ch.count_placed(partial), partial.size - 1)
+        for field, skip in ((near, False), (partial, False), (random_field(rng, 19, 32), False),
+                            (random_field(rng, 20, 20), True), (scrambled_field(rng, 47, 50, 24), False),
+                            (scrambled_field(rng, 48, 50, 24), True), (random_field(rng, 51, 52), True),
+                            (random_field(rng, 90, 90), True), (random_field(rng, 100, 100), True)):
+            for prices in ((1, 1, 1, 1), (0, 6, 1, 3), (0, 0, 0, 0)):
+                with self.subTest(shape=field.shape, prices=prices):
+                    base = self.large_plan(field, gpu=False, prices=prices, seconds=900)
+                    retained = [t for t in base if t[0] != 'rounds' or t[1][4] != 0]
+                    self.assertLess(len(retained), len(base))
+                    self.assertEqual(self.large_plan(field, gpu=False, prices=prices), retained if skip else base)
 
-        # Три смещённые фишки в каждой строке всё ещё подходят для распутывания, но среднее смещение выше 0,04.
-        field = scrambled_field(rng, 48, 50, 0)
-        field[:, :3] = field[:, [1, 2, 0]]
-        self.assertTrue(sv.nearly_solved(field))
-        self.assertGreater(sv.mean_shift(field), sv.ROUNDS_FORCE_NEAR_MAX_SHIFT)
-        for other in (field, scrambled_field(rng, 47, 50, 24), scrambled_field(rng, 55, 57, 24)):
-            self.assertEqual(self.large_plan(other), self.large_plan(other, seconds=900))
-
-    def test_force_plain_rounds_with_unequal_prices(self):
-        """Долгий параллельный -f удаляет только обычные rounds в проверенном диапазоне размеров и цен."""
-        rng = random.Random(111216)
-        prices = (0, 6, 1, 3)
-        field = scrambled_field(rng, 16, 16, 60)
-
-        def plain(task):
-            """Возвращает признак обычного поиска со сборкой линий по виду задачи и разнообразию луча."""
-            return task[0] == 'rounds' and task[1][4] == 0
-
-        base = self.large_plan(field, prices=prices, seconds=900)
-        retained = [task for task in base if not plain(task)]
-        self.assertLess(len(retained), len(base))
-        for gpu in (True, False):
-            self.assertEqual(self.large_plan(field, prices=prices, seconds=3000, gpu=gpu), retained)
-        for options in ({'parallel': False}, {'force': False}, {'all_methods': True}, {'seconds': None}):
+    def test_plain_rounds_scope(self):
+        """Отсечка касается только обычных лучей в долгом параллельном плане принудительной сборки."""
+        field = scrambled_field(random.Random(42), 48, 50, 24)
+        for options in ({'parallel': False}, {'force': False}, {'all_methods': True}, {'seconds': 900}, {'seconds': None}):
             with self.subTest(options=options):
-                self.assertTrue(any(map(plain, self.large_plan(field, prices=prices, **options))))
-        self.assertTrue(any(map(plain, self.large_plan(field))))
-        for rows, cols in ((9, 25), (101, 14)):
-            with self.subTest(shape=(rows, cols)):
-                other = scrambled_field(rng, rows, cols, 60)
-                self.assertTrue(any(map(plain, self.large_plan(other, prices=prices))))
+                plan = self.large_plan(field, **options)
+                self.assertTrue(any(kind == 'rounds' and param[4] == 0 for kind, param in plan))
+        for gpu in (True, False):
+            self.assertFalse(any(kind == 'rounds' and param[4] == 0 for kind, param in self.large_plan(field, gpu=gpu)))
 
     def test_gpu_plan(self):
         """С видеокартой (gpu_ready) в плане есть ещё вариант с самым широким из первых поисков - на видеокарте
@@ -1436,31 +1418,24 @@ class TestBigVariants(unittest.TestCase):
             with self.assertRaises(MemoryError):
                 sv._reach_beam(field, costs, 36)
 
-    def test_edge_rounds_pay(self):
-        """Поиски по очереди там, где полная сборка не окупилась: сборка всего поля для оценки делается, только если
-        по сумме расстояний фишек поиски могут обогнать ответ, и они идут, если F сборки + ROUNDS_EDGE_GAIN
-        (цены ходов 1) больше F ответа"""
-        field, costs = random_field(random.Random(6), 50, 50), np.array([1, 1, 1, 1])
-        start = ch.check_order(field, costs, []).target     # F без ходов (сборка подменена пустой)
-        with mock.patch.object(sv, 'construct', return_value=[]) as built:
-            self.assertFalse(sv._edge_rounds_pay(field, costs, 10**9))
-            built.assert_not_called()
-            self.assertTrue(sv._edge_rounds_pay(field, costs, start + sv.ROUNDS_EDGE_GAIN - 1))
-            self.assertFalse(sv._edge_rounds_pay(field, costs, start + sv.ROUNDS_EDGE_GAIN))
-            self.assertEqual(built.call_count, 2)
-
-    def test_spread_rounds_pay(self):
-        """Поиски по очереди с разнообразием лучей там, где полная сборка не окупилась, идут, если 100 * P -
-        ROUNDS_SPREAD_RATIO * сумма расстояний фишек до мест больше F ответа: на 60 x 60 - да, на 100 x 100 - нет"""
-        rng, costs = random.Random(6), np.array([1, 1, 1, 1])
-        field = random_field(rng, 60, 60)
-        most = field.size - (1 if ch.is_solvable(field) else 2)
-        bound = ud.TILE_REWARD * most - sv.ROUNDS_SPREAD_RATIO * sv.full_solve_bounds(field, costs)[0]
-        self.assertGreater(bound, 50000)
-        self.assertTrue(sv._spread_rounds_pay(field, costs, bound - 1, sv.ROUNDS_SPREAD_RATIO))
-        self.assertFalse(sv._spread_rounds_pay(field, costs, bound, sv.ROUNDS_SPREAD_RATIO))
-        for ratio in (sv.ROUNDS_SPREAD_RATIO, sv.ROUNDS_FIRST_RATIO):
-            self.assertFalse(sv._spread_rounds_pay(random_field(rng, 100, 100), costs, 0, ratio))
+    def test_geometric_rounds_modes(self):
+        """Прогнозы пороговых вариантов используют шаги фишек и учитывают достижимое число мест."""
+        field = random_field(random.Random(6), 60, 60)
+        distance = 100_000
+        edge = int(sv.ROUNDS_EDGE_RATIO * distance) - sv.ROUNDS_EDGE_GAIN
+        spread = int(sv.ROUNDS_SPREAD_RATIO * distance)
+        first = int(sv.ROUNDS_FIRST_RATIO * distance)
+        auto = int(sv.ROUNDS_AUTO_RATIO * distance)
+        for gain, expected in ((edge, (False, False, True, True, True)), (edge + 1, (False, True, True, True, True)),
+                               (spread, (False, False, False, True, True)), (first, (False, False, False, False, True)),
+                               (auto, (False, False, False, False, False))):
+            with self.subTest(gain=gain), mock.patch.object(sv, 'full_solve_bounds', return_value=(distance, gain)) as bounds:
+                self.assertEqual(sv._plan_modes(field, True, True, False, True), expected)
+                bounds.assert_called_once_with(field, sv.UNIT_COSTS)
+        with mock.patch.object(sv, 'full_solve_bounds', return_value=(distance, auto + 1)):
+            self.assertFalse(sv._plan_modes(field, False, True, False, True)[4])
+            self.assertFalse(sv._plan_modes(field, True, True, False, False)[4])
+            self.assertEqual(sv._plan_modes(field, True, False, True, False), (True, False, False, False, False))
 
     def test_anytime(self):
         """С пределом времени долгие поиски кончаются к сроку: вариант поисков по очереди с разнообразием лучей
