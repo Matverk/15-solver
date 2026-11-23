@@ -1670,6 +1670,12 @@ def _solve(field, costs, rounds=True):
             improved = columnorder.improve_tail(field, costs, best, _force, until)
             if improved is not best:
                 best, method = improved, f'{method} (порядок плиток)'
+            if _force and (until is None or time.monotonic() < until):
+                # Ищем выигрыш сверх доводки по столбцам на том же остатке штатного времени.
+                _report('Поиск полного окончания', True)
+                improved = endsearch.improve_full_tail(field, costs, best, until)
+                if improved is not best:
+                    best, method = improved, f'{method} (поиск полного окончания)'
     finally:
         reserve = outer
         if pool is not None:

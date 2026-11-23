@@ -1,4 +1,4 @@
-"""Проверки единственного плана, обратной доводки и свободного окончания пути."""
+"""Проверки единственного плана, обратной доводки и поиска окончаний пути."""
 from concurrent.futures import Future
 import time
 import unittest
@@ -36,13 +36,17 @@ class EndSearchTests(unittest.TestCase):
                  mock.patch.object(sv, '_run_candidate_plan') as repeat, \
                  mock.patch.object(sv, '_final_polish', side_effect=lambda f,c,m:m), \
                  mock.patch.object(sv, '_reverse_polish', side_effect=lambda f,c,m:m), \
-                 mock.patch.object(sv.columnorder, 'improve_tail', wraps=sv.columnorder.improve_tail) as ending:
+                 mock.patch.object(sv.columnorder, 'improve_tail', wraps=sv.columnorder.improve_tail) as ending, \
+                 mock.patch.object(endsearch, 'improve_full_tail', wraps=endsearch.improve_full_tail) as full_tail:
                 result = sv.solve(f, costs, force=True)
                 # Выбор между кандидатами проверяется до доводки, которая сама убирает петлю из победителя.
                 ending.assert_called_once()
                 self.assertEqual(ending.call_args.args[2], expected)
-                stages = [call.args for call in progress.call_args_list if call.args[0].startswith('Порядок плиток')]
-                self.assertEqual(stages, [('Порядок плиток', True)])
+                full_tail.assert_called_once()
+                self.assertEqual(full_tail.call_args.args[2], direct)
+                stages = [call.args for call in progress.call_args_list
+                          if call.args[0].startswith(('Порядок плиток', 'Поиск полного окончания'))]
+                self.assertEqual(stages, [('Порядок плиток', True), ('Поиск полного окончания', True)])
                 checked = ch.check_order(f, costs, result)
                 self.assertEqual(checked.placed, f.size - 1)
                 self.assertEqual(checked.cost, ch.check_order(f, costs, direct).cost)
@@ -158,6 +162,91 @@ class EndSearchTests(unittest.TestCase):
         self.assertIs(answer, deep)
         self.assertEqual([call.args[4] for call in tail.call_args_list], [12, 12, 16, 22, 22])
         polish.assert_called_once_with(field, fees, deep)
+
+    def test_full_tail_preserves_completion_and_incumbent(self):
+        """Даже при высокой цене последнего хода улучшение обязано собрать все плитки в исходных ценах."""
+        field = np.array([[1, 2, 3], [4, -1, 5]])
+        direct = [[5, ud.LEFT_IVAL]]
+        loop = [[4, ud.RIGHT_IVAL], [4, ud.LEFT_IVAL]]
+        moves = np.array(loop + direct)
+        fees = (7, 11, 201, 3)
+        self.assertGreater(ch.check_order(field, fees, []).target, ch.check_order(field, fees, direct).target)
+        self.assertEqual(endsearch.improve_full_tail(field, fees, moves), direct)
+        self.assertIs(endsearch.improve_full_tail(field, fees, direct), direct)
+        self.assertIs(endsearch.improve_full_tail(field, fees, loop), loop)
+        self.assertIs(endsearch.improve_full_tail(field, (0, 0, 0, 0), moves), moves)
+        with mock.patch.object(ch, 'apply_order', side_effect=AssertionError('Срок уже истёк')):
+            self.assertIs(endsearch.improve_full_tail(field, fees, moves, until=0), moves)
+        with mock.patch.object(endsearch, 'FULL_TAIL_NODE_LIMIT', 0):
+            self.assertIs(endsearch.improve_full_tail(field, fees, moves), moves)
+
+    def test_full_tail_keeps_prefix_and_compares_both_savings(self):
+        """Отступ 48 может дополнительно улучшить ответ от отступа 32, сохранив исходный префикс."""
+        field = np.array([[1, 2, 3], [4, -1, 5]])
+        loop = [[4, ud.RIGHT_IVAL], [4, ud.LEFT_IVAL]]
+        moves = loop * 26 + [[5, ud.LEFT_IVAL]]
+        fees = (0, 0, 2**62, 2**62)
+        result = endsearch.improve_full_tail(field, fees, moves)
+        self.assertEqual(result, moves[:5] + [[4, ud.LEFT_IVAL], [5, ud.LEFT_IVAL]])
+        checked = ch.check_order(field, fees, result)
+        self.assertEqual((checked.placed, checked.cost), (5, 7 * 2**62))
+
+    def test_full_tail_can_improve_cost_at_the_same_length(self):
+        """Два полных решения в девять ходов различаются ценами движений по осям."""
+        field = np.array([[1, -1, 2], [8, 5, 3], [4, 7, 6]])
+        fees = (7, 2, 5, 1)
+        moves = [[tile, ud.strdir2int[d]] for tile, d in zip((5, 8, 4, 7, 8, 5, 2, 3, 6), 'URULDDLUU')]
+        self.assertEqual(ch.check_order(field, fees, moves).cost, 43)
+        answer = endsearch.improve_full_tail(field, fees, moves)
+        checked = ch.check_order(field, fees, answer)
+        self.assertEqual((len(answer), checked.placed, checked.cost), (9, 8, 40))
+
+    def test_full_tail_keeps_saving_when_budget_expires_between_starts(self):
+        """Первая точка получает половину времени и сохраняет улучшение, если срок второй уже истёк."""
+        field = np.array([[1, 2, 3], [4, -1, 5]])
+        moves = [[4, ud.RIGHT_IVAL], [4, ud.LEFT_IVAL]] * 26 + [[5, ud.LEFT_IVAL]]
+        fees = (1, 1, 1, 1)
+        search = endsearch._cheaper_full_tail
+        clock = mock.Mock(return_value=0.0)
+
+        def finish_at_deadline(start, prices, ceiling, depth, until):
+            """Переводит часы на общий предел сразу после возврата найденного полного окончания."""
+            self.assertEqual((depth, until), (32, 0.5))
+            tail = search(start, prices, ceiling, depth, until)
+            clock.return_value = 1.0
+            return tail
+
+        with mock.patch.object(endsearch.time, 'monotonic', clock), \
+             mock.patch.object(endsearch, '_cheaper_full_tail', side_effect=finish_at_deadline):
+            answer = endsearch.improve_full_tail(field, fees, moves, until=1.0)
+        self.assertEqual(answer, moves[:21] + [[4, ud.LEFT_IVAL], [5, ud.LEFT_IVAL]])
+
+    def test_full_tail_cost_matches_bounded_single_move_search(self):
+        """Обратная динамика по одиночным ходам даёт точную цену для каждого старта в восьми ходах от цели."""
+        goal = (1, 2, 3, 4, 5, -1)
+        for costs in ((0, 0, 11, 3), (9, 0, 1, 7), (2**62,) * 4):
+            optimal = {goal: 0}
+            for _ in range(8):
+                following = optimal.copy()
+                for state, price in optimal.items():
+                    blank = state.index(-1)
+                    y, x = divmod(blank, 3)
+                    for (dy, dx), fee in zip(((-1, 0), (1, 0), (0, -1), (0, 1)), costs):
+                        if 0 <= y + dy < 2 and 0 <= x + dx < 3:
+                            source = blank + 3 * dy + dx
+                            previous = list(state)
+                            previous[blank], previous[source] = previous[source], -1
+                            key = tuple(previous)
+                            following[key] = min(following.get(key, float('inf')), price + fee)
+                optimal = following
+            for state, expected in optimal.items():
+                with self.subTest(costs=costs, start=state):
+                    field = np.array(state).reshape(2, 3)
+                    tail = endsearch._cheaper_full_tail(field, costs, expected + 1, 8, float('inf'))
+                    self.assertIsNotNone(tail)
+                    checked = ch.check_order(field, costs, tail)
+                    self.assertEqual((checked.placed, checked.cost), (5, expected))
+                    self.assertLessEqual(len(tail), 8)
 
     def test_deep_tail_checks_time_inside_the_subtree(self):
         """Истечение срока внутри глубокого поиска сохраняет уже достигнутое улучшение."""
