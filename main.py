@@ -402,16 +402,15 @@ if __name__ == '__main__':
                 if sv.progress is not None:
                     sv.progress.done()
                 print(f'{ud.TIME_LOG_KW} Решение - за {time_solve_end-time_solve_start:f} с')
-                dash = ud.console_symbol('—', '-')
                 if sv.answer_method:
                     method = sv.answer_method
-                    print(f'{ud.INFO_LOG_KW} Метод {dash} {method[:1].lower()}{method[1:]}')
+                    print(f'{ud.INFO_LOG_KW} Метод: {method[:1].lower()}{method[1:]}')
                 if sv.answer_improvements:
                     *first, last = [name[:1].lower() + name[1:] for name in sv.answer_improvements]
                     if first:
                         print(f'{ud.INFO_LOG_KW} Прирост F дали {", ".join(first)} и {last}')
                     else:
-                        print(f'{ud.INFO_LOG_KW} Прирост F {dash} {last}')
+                        print(f'{ud.INFO_LOG_KW} Прирост F: {last}')
                 if sv.interrupted:
                     print(f'{ud.WARN_LOG_KW} Предел времени: часть способов решения закончена раньше (остаток - сборкой) или не начата, ответ - лучший из них')
                 result = ch.check_order(field, costs, order)    # решение проверяется независимо

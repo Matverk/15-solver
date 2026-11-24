@@ -68,7 +68,7 @@ class MethodsReport(unittest.TestCase):
             logged = output.getvalue()
             self.assertEqual(methods.report_column_order(search, field.copy(), costs, detour, True), result)
             self.assertEqual(output.getvalue(), logged)
-        self.assertIn('Поиск окончания по порядку фишек | F 493 → 497 (+4) | ходов 3 → 1', logged)
+        self.assertIn('Поиск окончания по порядку фишек | F 493 -> 497 (+4) | ходов 3 -> 1', logged)
         self.assertIn(' с | точки=3/', logged)
         self.assertIn('исходный хвост от 0 [4R 4L 5L]', logged)
         self.assertIn('Поиск окончания по порядку фишек пропущен по времени', logged)
@@ -83,7 +83,7 @@ class MethodsReport(unittest.TestCase):
         with patch.object(methods, 'outer_field', field), redirect_stdout(output):
             result = methods.report_polish(lambda f, c, m: direct, sv.STAGE_DIRECT, field, costs, detour)
         self.assertIs(result, direct)
-        self.assertRegex(output.getvalue(), r'Прямая доводка пути \| F 297 → 299 \(\+2\) \| ходов 3 → 1 \| \d+,\d{3} с')
+        self.assertRegex(output.getvalue(), r'Прямая доводка пути \| F 297 -> 299 \(\+2\) \| ходов 3 -> 1 \| \d+,\d{3} с')
         output = io.StringIO()
         def rebuild(f, c, m, until, *, shifted_offset=None):
             """Принимает срок и смещение с теми же параметрами, что и доводка."""
@@ -92,7 +92,7 @@ class MethodsReport(unittest.TestCase):
         with patch.object(methods, 'outer_field', field), redirect_stdout(output):
             self.assertIs(methods.report_polish(rebuild, 'Пересборка', field, costs, detour, 15.0), direct)
             methods.report_polish(rebuild, 'Вложенные окна', field, costs, detour, 15.0, shifted_offset=0)
-        self.assertIn('Пересборка | F 297 → 299 (+2)', output.getvalue())
+        self.assertIn('Пересборка | F 297 -> 299 (+2)', output.getvalue())
         self.assertNotIn('Вложенные окна', output.getvalue())
         solved = np.array([[1, 2], [3, ud.EMPTY_CELL_VALUE]])
         with patch.object(sv, 'answer_method', None), redirect_stdout(output):
