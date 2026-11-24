@@ -273,12 +273,14 @@ class TestSolve(unittest.TestCase):
             self.assertEqual(sv.answer_method, 'Перебор всех расположений (оптимум)')
 
     def test_answer_method(self):
-        """Какой способ дал ответ (answer_method, его выводит main.py): у поля в одну линию - свободная клетка
-        в выгодный конец, у собранных полей ходов нет"""
+        """На одной линии пустая клетка может остановиться внутри поля. У собранного поля ходов нет."""
         costs = np.array([1, 1, 1, 1])
         self.assertEqual(ch.check_order(np.array([[1, E, 2]]), costs, sv.solve(np.array([[1, E, 2]]), costs)).target,
                          200 - 1)
-        self.assertEqual(sv.answer_method, 'Поле в одну линию: свободная клетка - в выгодный конец')
+        self.assertEqual(sv.answer_method, 'Выбор положения пустой клетки на одной линии')
+        line = np.array([[E, 1, 3, 2, 4]])
+        self.assertEqual(sv.solve(line, costs), [[1, ud.LEFT_IVAL]])
+        self.assertEqual(sv.answer_method, 'Выбор положения пустой клетки на одной линии')
         for rows, cols in ((1, 3), (4, 5)):
             solved = np.array(list(range(1, rows * cols)) + [E]).reshape(rows, cols)
             with self.subTest(rows=rows, cols=cols):
@@ -930,7 +932,7 @@ class TestBigVariants(unittest.TestCase):
         execute.assert_called_once()
         plan = execute.call_args.args[2]
         self.assertEqual(sum(title == 'Лучевой поиск к фишке в углу' for title, _, _ in plan), sv.BEAM_DEFECTS)
-        self.assertIn(f'Способы решения одновременно ({len(plan)})', reports)
+        self.assertTrue(any(text.startswith(f'Параллельный поиск ({len(plan)} задач') for text in reports))
         self.assertEqual(together, alone)
 
     def test_plan(self):
@@ -1129,7 +1131,7 @@ class TestBigVariants(unittest.TestCase):
         flags = []
 
         def capture(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False,
-                    *, search_costs, long_budget):
+                    *, search_costs, long_budget, short_winner):
             np.testing.assert_array_equal(search_costs, costs)
             flags.append((spread, auto))
             return []
@@ -1151,7 +1153,7 @@ class TestBigVariants(unittest.TestCase):
         flags = []
 
         def capture(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False,
-                    *, search_costs, long_budget):
+                    *, search_costs, long_budget, short_winner):
             np.testing.assert_array_equal(search_costs, costs)
             flags.append((spread, auto))
             return []
@@ -1224,7 +1226,7 @@ class TestBigVariants(unittest.TestCase):
         """Названия способов для вывода (answer_method): у поисков по очереди - ширина луча, разнообразие или
         область, с которой начинаются поиски, возврат свободной клетки и окна на поздней стадии (номер решения
         варианта), у жадной установки - номер порядка"""
-        rounds, spread = 'Лучевые поиски по очереди со сборкой линий', 'Поиски по очереди с разнообразием лучей'
+        rounds, spread = 'Лучевой поиск со сборкой линий', 'Лучевой поиск со сборкой линий (отбор по зонам)'
         for step, index, want in (
                 ((rounds, 'rounds', (1, 625, 0, False, 0)), 0, f'{rounds} (обычный луч, с области до 625 клеток)'),
                 ((rounds, 'rounds', (12, 900, 8, True, 0)), 2,
@@ -1605,14 +1607,14 @@ class TestProgress(unittest.TestCase):
         try:
             rng = random.Random(9)
             sv.solve(random_field(rng, 12, 12), np.array([1, 1, 1, 1]))
-            self.assertEqual(calls[0], ('Сборка поля по линиям (вариант 1 из 12)', True))
+            self.assertEqual(calls[0], ('Сборка по линиям (вариант 1 из 12)', True))
             self.assertIn(('собрано линий 0 из 19, ходов 0', False), calls)
-            self.assertIn(('Очень широкий лучевой поиск: сначала дальние фишки', True), calls)
+            self.assertIn(('Очень широкий лучевой поиск с приоритетом дальних фишек', True), calls)
             calls.clear()
             field, costs = random_field(rng, 101, 101), np.array([60, 60, 60, 60])
             moves = sv.solve(field, costs)
             self.assertTrue(calls[0][0].startswith('Полная сборка пропущена'))
-            self.assertFalse(any(text.startswith('Сборка поля') for text, _ in calls))
+            self.assertFalse(any(text.startswith('Сборка по линиям') for text, _ in calls))
             self.assertGreaterEqual(ch.check_order(field, costs, moves).target, ud.TILE_REWARD * ch.count_placed(field))
             self.assertEqual(sv.answer_method, 'Жадная установка фишек' if moves else sv.NO_MOVES_METHOD)
         finally:

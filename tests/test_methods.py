@@ -66,10 +66,10 @@ class MethodsReport(unittest.TestCase):
             logged = output.getvalue()
             self.assertEqual(methods.report_column_order(search, field.copy(), costs, detour, True), result)
             self.assertEqual(output.getvalue(), logged)
-        self.assertIn('Порядок плиток до F=493, после F=497, точки=3/', logged)
-        self.assertIn('секунд=', logged)
+        self.assertIn('Поиск окончания по порядку фишек | F 493 → 497 (+4) | ходов 3 → 1', logged)
+        self.assertIn(' с | точки=3/', logged)
         self.assertIn('исходный хвост от 0 [4R 4L 5L]', logged)
-        self.assertIn('Порядок плиток пропущен по времени', logged)
+        self.assertIn('Поиск окончания по порядку фишек пропущен по времени', logged)
 
     def test_polish_and_early_exit_show_actual_scores(self):
         """Доводка сравнивает свои вход и выход; ранний ответ без планов сохраняет название и итоговую F."""
@@ -79,9 +79,9 @@ class MethodsReport(unittest.TestCase):
         detour = direct + [[3, ud.RIGHT_IVAL], [3, ud.LEFT_IVAL]]
         output = io.StringIO()
         with patch.object(methods, 'outer_field', field), redirect_stdout(output):
-            result = methods.report_polish(lambda f, c, m: direct, 'Прямая', field, costs, detour)
+            result = methods.report_polish(lambda f, c, m: direct, sv.STAGE_DIRECT, field, costs, detour)
         self.assertIs(result, direct)
-        self.assertIn('F 297 -> 299', output.getvalue())
+        self.assertRegex(output.getvalue(), r'Прямая доводка пути \| F 297 → 299 \(\+2\) \| ходов 3 → 1 \| \d+,\d{3} с')
         output = io.StringIO()
         def rebuild(f, c, m, until, *, shifted_offset=None):
             """Принимает срок и смещение с теми же параметрами, что и доводка."""
@@ -90,10 +90,37 @@ class MethodsReport(unittest.TestCase):
         with patch.object(methods, 'outer_field', field), redirect_stdout(output):
             self.assertIs(methods.report_polish(rebuild, 'Пересборка', field, costs, detour, 15.0), direct)
             methods.report_polish(rebuild, 'Вложенные окна', field, costs, detour, 15.0, shifted_offset=0)
-        self.assertIn('Пересборка, исходные цены: F 297 -> 299', output.getvalue())
+        self.assertIn('Пересборка | F 297 → 299 (+2)', output.getvalue())
         self.assertNotIn('Вложенные окна', output.getvalue())
         solved = np.array([[1, 2], [3, ud.EMPTY_CELL_VALUE]])
         with patch.object(sv, 'answer_method', None), redirect_stdout(output):
             self.assertEqual(methods.report_solve(solved, costs, force=True), [])
-        self.assertIn('[ИТОГ] F = 300, ходов 0, способ: Поле уже собрано', output.getvalue())
+        self.assertIn('[ИТОГ] F = 300, ходов 0, метод: Поле уже собрано', output.getvalue())
         self.assertIsNone(methods.outer_field)
+
+    def test_short_winner_keeps_variant_details_in_report(self):
+        """Метод итогового пути одинаков в двух CLI, а диагностический победитель сохраняет параметры луча."""
+        field = np.array([[1, 2], [ud.EMPTY_CELL_VALUE, 3]])
+        costs = np.ones(4, dtype=int)
+        direct = [[3, ud.LEFT_IVAL]]
+        plan = [(sv.ZONED_ROUNDS_METHOD, 'rounds', (6, 4, 0, True, 64))]
+        output = io.StringIO()
+        with patch.object(sv, '_best_candidates', return_value=(direct, 0, [(0, 299)])), \
+             patch.object(sv, 'deadline', None), redirect_stdout(output):
+            for run in (sv._run_candidate_plan, methods.report):
+                scores = []
+                self.assertEqual(run(field, costs, plan, None, scores, short_winner=True),
+                                 [(direct, sv.ZONED_ROUNDS_METHOD)])
+                self.assertIn('разнообразие 64', scores[0][1])
+        winner = next(line for line in output.getvalue().splitlines() if 'Победитель плана' in line)
+        self.assertIn('отбор по зонам', winner)
+        self.assertIn('луч в 6 раз шире', winner)
+
+    def test_diagnostics_show_real_partial_score_in_windows_encoding(self):
+        """При перенаправлении в Windows-1251 журнал выводит действительную F неполного пути и читаемую стрелку."""
+        field = np.array([[1, 2], [ud.EMPTY_CELL_VALUE, 3]])
+        sink = io.BytesIO()
+        with io.TextIOWrapper(sink, encoding='cp1251', write_through=True) as stdout, redirect_stdout(stdout), \
+             patch.object(methods, 'outer_field', field), patch.object(sv, '_force', True):
+            methods.report_polish(lambda f,c,m: m, sv.STAGE_DIRECT, field, (1, 1, 1, 1), [])
+            self.assertIn('F 200 -> 200 (0) | ходов 0 -> 0', sink.getvalue().decode('cp1251'))

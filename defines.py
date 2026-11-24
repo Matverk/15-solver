@@ -1,5 +1,6 @@
 """Пользовательские настройки и ключевые слова."""
 from enum import Enum
+import sys
 from colorama import Fore
 
 DEFAULT_OUT_FNAME_SUFFIX = '_SOLVED.txt'
@@ -96,3 +97,12 @@ TIME_LOG_KW = Fore.GREEN + '[ ВРЕМЯ]'
 INFO_LOG_KW = '[ИНФОРМ]'
 WARN_LOG_KW = Fore.YELLOW + '[ПРЕДУП]'
 ERROR_LOG_KW = Fore.RED + '[ОШИБКА]'
+
+
+def console_symbol(symbol, fallback):
+    """Выбирает знак для текущего stdout. При перенаправлении в кодировку Windows использует доступную замену."""
+    try:
+        symbol.encode(getattr(sys.stdout, 'encoding', None) or 'utf-8')
+    except UnicodeEncodeError:
+        return fallback
+    return symbol

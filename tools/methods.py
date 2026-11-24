@@ -36,8 +36,8 @@ def unnumbered(found):
     return [(moves, name.split(' ', 1)[1]) for moves, name in found]
 
 
-def report_winner(label, scored, found, scores):
-    """Печатает оценки плана label, возвращает путь без диагностического номера, дополняя scores при запросе."""
+def report_winner(label, scored, found, scores, short_plan=None):
+    """Печатает оценки и подробный вариант. Для short_plan возвращает исходный заголовок задачи победителя."""
     print(f'\n[СПОСОБЫ] {label}, к {time.monotonic() - start:.0f} с дали решения ({len(scored)}):',
           flush=True)
     for value, name in sorted(scored, reverse=True):
@@ -48,6 +48,9 @@ def report_winner(label, scored, found, scores):
         return found
     moves, name = found[0]
     print(f'[ПОИСК] Победитель плана до общей доводки: {name}, ходов {len(moves)}', flush=True)
+    if short_plan is not None:
+        number = int(name.split(' ', 1)[0][1:])
+        return [(moves, short_plan[number - 1][0])]
     return unnumbered(found)
 
 
@@ -59,8 +62,9 @@ def report(field, costs, plan, pool, scores=None, gpu_pair=None, **options):
     if options.get('score_costs') is not None:
         label += f", оценка в исходных ценах {tuple(map(int, options['score_costs']))}"
     scored = []
+    short_plan = plan if options.pop('short_winner', False) else None
     found = run_plan(field, costs, numbered, pool, scored, gpu_pair, **options)
-    return report_winner(label, scored, found, scores)
+    return report_winner(label, scored, found, scores, short_plan)
 
 
 def task_parameters(kind, param, score_costs=None):
@@ -102,16 +106,25 @@ def report_tasks(field, costs, tasks, pool=None, on_result=None, **options):
     return run_tasks(field, costs, timed, pool, on_result=accept, **options)
 
 
+def print_polish(title, before, after, old_length, new_length, elapsed, details=''):
+    """Печатает исходную и итоговую F, прибавку, длины пути и время одного этапа в секундах."""
+    arrow = ud.console_symbol('→', '->')
+    delta = f'{after - before:+d}' if after != before else '0'
+    seconds = f'{elapsed:.3f}'.replace('.', ',')
+    print(f'\n[ДОВОДКА] {title} | F {before} {arrow} {after} ({delta}) | ходов {old_length} {arrow} {new_length} '
+          f'| {seconds} с{details}', flush=True)
+
+
 def report_polish(operation, title, field, costs, moves, *args, **kwargs):
     """Применяет operation к moves, печатает F внешней доски до и после доводки в исходных ценах."""
     if field is not outer_field or kwargs.get('shifted_offset') is not None:
         return operation(field, costs, moves, *args, **kwargs)
-    before = sv._score(field, costs, moves)
+    before = sv._score(field, costs, moves, allow_partial=True)
     begun = time.monotonic()
     result = operation(field, costs, moves, *args, **kwargs)
     elapsed = time.monotonic() - begun
-    print(f'\n[ДОВОДКА] {title}, исходные цены: F {before} -> {sv._score(field, costs, result)}, '
-          f'ходов {len(moves)} -> {len(result)}, {elapsed:.3f} с', flush=True)
+    after = before if result is moves else sv._score(field, costs, result, allow_partial=True)
+    print_polish(title, before, after, len(moves), len(result), elapsed)
     return result
 
 
@@ -126,15 +139,15 @@ def report_column_order(operation, field, costs, moves, force, until=None):
     if stats.skipped is not None:
         reasons = {'deadline': 'по времени', 'replay_deadline': 'по времени при воспроизведении ORDER',
                    'partial': 'при неполном исходном ORDER'}
-        print(f'\n[ДОВОДКА] Порядок плиток пропущен {reasons[stats.skipped]}', flush=True)
+        print(f'\n[ДОВОДКА] {sv.STAGE_COLUMN_ORDER} пропущен {reasons[stats.skipped]}', flush=True)
         return result
     points = ','.join(f'{rewind}/{states}/{stop}' for rewind, states, stop in stats.anchors) or 'нет'
-    print(f'\n[ДОВОДКА] Порядок плиток до F={stats.before}, после F={stats.after}, '
-          f'точки={points}, секунд={elapsed:.3f}', flush=True)
+    print_polish(sv.STAGE_COLUMN_ORDER, stats.before, stats.after, len(moves), len(result), elapsed,
+                 f' | точки={points}')
     if stats.cut is not None:
         # По сохранённому префиксу и прежнему хвосту можно независимо перепроверить прибавку F.
         tail = ' '.join(f'{tile}{ud.intdir2str[d]}' for tile, d in moves[stats.cut:])
-        print(f'[ДОВОДКА] Порядок плиток исходный хвост от {stats.cut} [{tail}]', flush=True)
+        print(f'[ДОВОДКА] {sv.STAGE_COLUMN_ORDER} | исходный хвост от {stats.cut} [{tail}]', flush=True)
     return result
 
 
@@ -146,7 +159,7 @@ def report_solve(field, costs, *args, **kwargs):
     outer_field, outer_costs = field, tuple(map(int, costs))
     try:
         moves = solve(field, costs, *args, **kwargs)
-        print(f'[ИТОГ] F = {sv._score(field, costs, moves)}, ходов {len(moves)}, способ: {sv.answer_method}',
+        print(f'[ИТОГ] F = {sv._score(field, costs, moves, allow_partial=True)}, ходов {len(moves)}, метод: {sv.answer_method}',
               flush=True)
         return moves
     finally:
@@ -230,12 +243,13 @@ def main():
         del args[k:k + 2]
         sv._pool = pool
     sv.solve, sv._run_candidate_plan, sv._run = report_solve, report, report_tasks
-    sv._final_polish = partial(report_polish, sv._final_polish, 'Прямая')
-    sv._reverse_polish = partial(report_polish, sv._reverse_polish, 'Обратная')
+    sv._final_polish = partial(report_polish, sv._final_polish, sv.STAGE_DIRECT)
+    sv._reverse_polish = partial(report_polish, sv._reverse_polish, sv.STAGE_REVERSE)
+    sv._free_tail = partial(report_polish, sv._free_tail, sv.STAGE_FREE_TAIL)
     # Печатаем вклад каждого завершающего этапа только на внешней доске в исходных ценах.
-    sv.endsearch.improve_full_tail = partial(report_polish, sv.endsearch.improve_full_tail, 'Поиск полного окончания')
-    sv.endsearch.improve_inner_windows = partial(report_polish, sv.endsearch.improve_inner_windows, 'Внутренние участки пути')
-    sv._rebuild_answer = partial(report_polish, sv._rebuild_answer, 'Пересборка готового пути')
+    sv.endsearch.improve_full_tail = partial(report_polish, sv.endsearch.improve_full_tail, sv.STAGE_FULL_TAIL)
+    sv.endsearch.improve_inner_windows = partial(report_polish, sv.endsearch.improve_inner_windows, sv.STAGE_INNER_WINDOWS)
+    sv._rebuild_answer = partial(report_polish, sv._rebuild_answer, sv.STAGE_REBUILD)
     sv.columnorder.improve_tail = partial(report_column_order, sv.columnorder.improve_tail)
     sys.argv = [os.path.join(root, 'main.py')] + args
     runpy.run_path(sys.argv[0], run_name='__main__')
