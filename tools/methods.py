@@ -128,11 +128,12 @@ def report_polish(operation, title, field, costs, moves, *args, **kwargs):
     return result
 
 
-def report_column_order(operation, field, costs, moves, force, until=None):
+def report_column_order(operation, field, costs, moves, force, until=None, stats=None):
     """Печатает подробности поиска окончания внешней доски и возвращает его штатный ORDER."""
     if field is not outer_field:
-        return operation(field, costs, moves, force, until)
-    stats = sv.columnorder.TailStats()
+        return operation(field, costs, moves, force, until, stats=stats)
+    if stats is None:
+        stats = sv.columnorder.TailStats()
     begun = time.monotonic()
     result = operation(field, costs, moves, force, until, stats=stats)
     elapsed = time.monotonic() - begun

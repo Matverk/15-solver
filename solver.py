@@ -1584,12 +1584,17 @@ def solve(field, costs, rounds=True, force=False):
                 answer_improvements = ()
                 return []
         moves = _solve(field, costs, rounds, improvements)
-        if _force:
-            from_empty = not len(moves)
-            moves = best_prefix(field, costs, _complete(field, costs, moves))
-            if from_empty and len(moves):
-                answer_method = 'Сборка по линиям'
         until = None if deadline is None else deadline - POLISH_STOP_SHARE * reserve
+        if _force:
+            original_length = len(moves)
+            moves = _complete(field, costs, moves)
+            was_completed = len(moves) > original_length
+            moves = best_prefix(field, costs, moves)
+            if not original_length and len(moves):
+                answer_method = 'Сборка по линиям'
+            if rounds and was_completed:
+                # Только достройка дала полный путь, поэтому в основном поиске эти два этапа ещё не работали.
+                moves = _polish_full_answer(field, costs, moves, until, improvements)
         if (rounds and len(moves) >= 3 and min(field.shape) > 1 and field.size > EXACT_MAX_CELLS
                 and (until is None or time.monotonic() < until)):
             # Только после обязательной достройки известен конец всего ORDER, включая поле для обратного хода.
@@ -1700,32 +1705,47 @@ def _solve(field, costs, rounds=True, improvements=None):
             # Общий конец обеих доводок позволяет сравнить новый хвост с окончательным ORDER в исходных ценах.
             _report(STAGE_COLUMN_ORDER, True)
             until = None if deadline is None else deadline - POLISH_STOP_SHARE * reserve
-            improved = columnorder.improve_tail(field, costs, best, _force, until)
+            stats = columnorder.TailStats()
+            improved = columnorder.improve_tail(field, costs, best, _force, until, stats)
             if improved is not best:
                 if not len(best):
                     method = STAGE_COLUMN_ORDER
                 best = improved
                 improvements.append(STAGE_COLUMN_ORDER)
-            if _force and (until is None or time.monotonic() < until):
-                # Ищем выигрыш сверх доводки по столбцам на том же остатке штатного времени.
-                _report(STAGE_FULL_TAIL, True)
-                improved = endsearch.improve_full_tail(field, costs, best, until)
-                if improved is not best:
-                    best = improved
-                    improvements.append(STAGE_FULL_TAIL)
-                if until is None or time.monotonic() < until:
-                    # После полного окончания можно удешевить более ранние участки, сохранив поле на каждом стыке.
-                    _report(STAGE_INNER_WINDOWS, True)
-                    improved = endsearch.improve_inner_windows(field, costs, best, until)
-                    if improved is not best:
-                        best = improved
-                        improvements.append(STAGE_INNER_WINDOWS)
+            if solvable:
+                best = _polish_full_answer(field, costs, best, until, improvements, placed=stats.placed)
     finally:
         reserve = outer
         if pool is not None:
             pool.shutdown(cancel_futures=True)
     answer_method = method if best else NO_MOVES_METHOD
     return best
+
+
+def _polish_full_answer(field, costs, moves, until, improvements, *, placed=None):
+    """Удешевляет полный ORDER до срока until и записывает выигравшие этапы. placed — известное P этого пути."""
+    if not len(moves):
+        return moves
+    if placed is None:
+        # После достройки или прерванного воспроизведения конечное P ещё неизвестно.
+        board = field
+        for start in range(0, len(moves), 8192):
+            if until is not None and time.monotonic() >= until:
+                return moves
+            board, _ = ch.apply_order(board, moves[start:start + 8192])
+        placed = ch.count_placed(board)
+    if placed != field.size - 1:
+        return moves
+    for stage, improve in ((STAGE_FULL_TAIL, endsearch.improve_full_tail),
+                           (STAGE_INNER_WINDOWS, endsearch.improve_inner_windows)):
+        if until is not None and time.monotonic() >= until:
+            break
+        _report(stage, True)
+        improved = improve(field, costs, moves, until)
+        if improved is not moves:
+            moves = improved
+            improvements.append(stage)
+    return moves
 
 
 def _free_tail(field, costs, moves, until):

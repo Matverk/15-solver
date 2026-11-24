@@ -60,8 +60,10 @@ class MethodsReport(unittest.TestCase):
         search = sv.columnorder.improve_tail
         output = io.StringIO()
         with patch.object(methods, 'outer_field', field), redirect_stdout(output):
-            result = methods.report_column_order(search, field, costs, detour, True)
+            stats = sv.columnorder.TailStats()
+            result = methods.report_column_order(search, field, costs, detour, True, stats=stats)
             self.assertEqual(result, [[5, ud.LEFT_IVAL]])
+            self.assertEqual(stats.placed, field.size - 1)
             self.assertIs(methods.report_column_order(search, field, costs, detour, True, 0), detour)
             logged = output.getvalue()
             self.assertEqual(methods.report_column_order(search, field.copy(), costs, detour, True), result)
