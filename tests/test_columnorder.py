@@ -44,6 +44,22 @@ class ColumnOrderTests(unittest.TestCase):
                 self.assertEqual(tail.value, expected - 17)
                 self.assertEqual(checker.check_order(field, prices, tail.moves).target, expected)
 
+    def test_reports_placed_for_the_returned_path(self):
+        """Окончание может завершить сборку или отказаться от дорогого хода. При пропуске P известно после повтора."""
+        field = np.array([[1, 2, 3], [4, ud.EMPTY_CELL_VALUE, 5]])
+        full = [[5, ud.LEFT_IVAL]]
+        for moves, fees, force, expected in (([], (1, 1, 1, 1), False, full),
+                                             (full, (1, 1, 200, 1), False, []),
+                                             (full, (1, 1, 1, 1), True, full),
+                                             ([], (1, 1, 1, 1), True, [])):
+            with self.subTest(moves=moves, fees=fees, force=force):
+                stats = columnorder.TailStats()
+                result = columnorder.improve_tail(field, fees, moves, force, stats=stats)
+                self.assertEqual(result, expected)
+                self.assertEqual(stats.placed, checker.check_order(field, fees, result).placed)
+        self.assertIs(columnorder.improve_tail(field, fees, full, True, until=0, stats=stats), full)
+        self.assertIsNone(stats.placed)
+
     def test_preserves_incumbent_and_expensive_cost(self):
         """Равенство и истёкший срок сохраняют исходный объект, стоимость может превысить int64."""
         field = np.array([[1, -1, 2], [4, 5, 3]])

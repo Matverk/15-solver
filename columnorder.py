@@ -42,13 +42,14 @@ class SearchResult(NamedTuple):
 
 @dataclass
 class TailStats:
-    """Сведения для диагностического CLI о точках старта, F и замене исходного хвоста."""
+    """Сведения о поиске и числе установленных фишек в возвращённом ORDER, если его удалось воспроизвести."""
 
     anchors: list[tuple[int, int, str]] = field(default_factory=list)
     before: int | None = None
     after: int | None = None
     cut: int | None = None
     skipped: str | None = None
+    placed: int | None = None
 
 
 def _restore(board, directions, nodes, endpoint):
@@ -220,11 +221,13 @@ def improve_tail(field, costs, moves, force, until=None, stats=None):
     """
     started = monotonic()
     until = min(started + SECONDS, until) if until is not None else started + SECONDS
+    placed = None
 
     def skip(reason):
         """Возвращает исходный путь и отмечает причину пропуска при запросе статистики."""
         if stats is not None:
             stats.skipped = reason
+            stats.placed = placed
         return moves
 
     if started >= until:
@@ -269,8 +272,10 @@ def improve_tail(field, costs, moves, force, until=None, stats=None):
             if checked.target - paid != found.value or (force and checked.placed != field.size - 1):
                 raise ValueError('Ошибочная оценка или воспроизведение окончания по столбцам')
             best, replacement = found.value, (cut, found.moves)
+            placed = checked.placed
     if stats is not None:
         stats.before, stats.after = initial, best
+        stats.placed = placed
     if replacement is None:
         return moves
     cut, tail = replacement

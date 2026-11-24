@@ -32,7 +32,7 @@ class MeanPlanTests(unittest.TestCase):
                         mock.patch.object(sv, '_solve_general', return_value=(initial, 'Начальный', 0)), \
                         mock.patch.object(sv, '_solve_candidates') as search, \
                         mock.patch.object(sv, '_run_candidate_plan') as repeat, \
-                        mock.patch.object(sv, '_final_polish', side_effect=lambda f, c, m: m) as polish, \
+                        mock.patch.object(sv, '_final_polish', side_effect=lambda f, c, m, stages: m) as polish, \
                         mock.patch.object(sv, '_reverse_polish', side_effect=lambda f, c, m: m):
                     search.side_effect = [RuntimeError('Сбой пула'), [(direct, 'Основной')]] if retry else [[(direct, 'Основной')]]
                     result = sv.solve(field, costs, force=True)
@@ -63,7 +63,7 @@ class MeanPlanTests(unittest.TestCase):
                     mock.patch.object(sv, '_full_cost_proven', return_value=False), \
                     mock.patch.object(sv, '_solve_general', return_value=(direct, 'Начальный', 0)), \
                     mock.patch.object(sv, '_solve_candidates', return_value=[]) as search, \
-                    mock.patch.object(sv, '_final_polish', side_effect=lambda f, c, m: m), \
+                    mock.patch.object(sv, '_final_polish', side_effect=lambda f, c, m, stages: m), \
                     mock.patch.object(sv, '_refine_answer', return_value=(direct, 'Начальный')):
                 sv.solve(field, costs, force=force, rounds=rounds)
                 np.testing.assert_array_equal(search.call_args.args[1], costs)
@@ -114,8 +114,8 @@ class MeanPlanTests(unittest.TestCase):
                         mock.patch.object(sv, '_solve_general') as initial, \
                         mock.patch.object(sv, '_full_cost_proven', return_value=False), \
                         mock.patch.object(sv, '_solve_candidates', return_value=[(direct, 'Кандидат')]) as search, \
-                        mock.patch.object(sv, '_final_polish', side_effect=lambda f, c, m: m), \
-                        mock.patch.object(sv, '_refine_answer', side_effect=lambda f, c, m, name: (m, name)):
+                        mock.patch.object(sv, '_final_polish', side_effect=lambda f, c, m, stages: m), \
+                        mock.patch.object(sv, '_refine_answer', side_effect=lambda f, c, m, name, stages: (m, name)):
                     def prepare(*args, **kwargs):
                         """Моделирует начальную сборку, которая израсходовала большую часть лимита."""
                         left.return_value = 120

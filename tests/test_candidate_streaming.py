@@ -285,7 +285,7 @@ class CandidateStreaming(unittest.TestCase):
                 mock.patch.object(sv, 'exact_search_fits', return_value=False), \
                 mock.patch.object(sv, '_solve_general', return_value=(self.direct, 'Начальный ответ', 0.0)), \
                 mock.patch.object(sv, '_solve_candidates', return_value=[(self.detour, 'Поиск')]), \
-                mock.patch.object(sv, '_final_polish', side_effect=lambda field, costs, moves: moves):
+                mock.patch.object(sv, '_final_polish', side_effect=lambda field, costs, moves, stages: moves):
             moves = sv.solve(self.field, np.zeros(4, dtype=int), rounds=False)
         self.assertIs(moves, self.direct)
         self.assertEqual(sv.answer_method, 'Начальный ответ')

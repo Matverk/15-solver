@@ -22,7 +22,7 @@ class EndSearchTests(unittest.TestCase):
         loop = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]]
         old = loop+direct
         for alternative, expected in (([],old),(loop+old,old),(direct,direct)):
-            def search(field, fees, *args, search_costs, long_budget):
+            def search(field, fees, *args, search_costs, long_budget, short_winner):
                 """Отделяет средние цены поиска от исходной оценки возвращаемого кандидата."""
                 np.testing.assert_array_equal(fees, costs)
                 self.assertEqual(search_costs.tolist(), [3, 3, 3, 3])
@@ -34,7 +34,7 @@ class EndSearchTests(unittest.TestCase):
                  mock.patch.object(sv, '_solve_general', return_value=(old,'Первый',0)), \
                  mock.patch.object(sv, '_solve_candidates', side_effect=search) as searches, \
                  mock.patch.object(sv, '_run_candidate_plan') as repeat, \
-                 mock.patch.object(sv, '_final_polish', side_effect=lambda f,c,m:m), \
+                 mock.patch.object(sv, '_final_polish', side_effect=lambda f,c,m,stages:m), \
                  mock.patch.object(sv, '_reverse_polish', side_effect=lambda f,c,m:m), \
                  mock.patch.object(sv.columnorder, 'improve_tail', wraps=sv.columnorder.improve_tail) as ending, \
                  mock.patch.object(endsearch, 'improve_full_tail', wraps=endsearch.improve_full_tail) as full_tail, \
@@ -47,10 +47,9 @@ class EndSearchTests(unittest.TestCase):
                 self.assertEqual(full_tail.call_args.args[2], direct)
                 inner.assert_called_once()
                 self.assertEqual(inner.call_args.args[2], direct)
-                stages = [call.args for call in progress.call_args_list
-                          if call.args[0].startswith(('Порядок плиток', 'Поиск полного окончания', 'Внутренние участки'))]
-                self.assertEqual(stages, [('Порядок плиток', True), ('Поиск полного окончания', True),
-                                          ('Внутренние участки пути', True)])
+                titles = [sv.STAGE_COLUMN_ORDER, sv.STAGE_FULL_TAIL, sv.STAGE_INNER_WINDOWS]
+                self.assertEqual([call.args for call in progress.call_args_list if call.args[0] in titles],
+                                 [(title, True) for title in titles])
                 checked = ch.check_order(f, costs, result)
                 self.assertEqual(checked.placed, f.size - 1)
                 self.assertEqual(checked.cost, ch.check_order(f, costs, direct).cost)
@@ -65,7 +64,7 @@ class EndSearchTests(unittest.TestCase):
         direct = [[19, ud.LEFT_IVAL]]
         initial = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]] + direct
 
-        def search(board, prices, *args, search_costs, long_budget):
+        def search(board, prices, *args, search_costs, long_budget, short_winner):
             """Доставляет готовый ответ единственного плана после истечения общего срока."""
             np.testing.assert_array_equal(prices, fees)
             np.testing.assert_array_equal(search_costs, [3, 3, 3, 3])
@@ -91,7 +90,7 @@ class EndSearchTests(unittest.TestCase):
         initial = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]] + direct
         plan = [('Первый', 'begin', ('beam', {}))]
 
-        def search(field, prices, full, rounds, pool, *args, search_costs, long_budget):
+        def search(field, prices, full, rounds, pool, *args, search_costs, long_budget, short_winner):
             """Выполняет одну задачу настоящим планировщиком с раздельными ценами поиска и оценки."""
             return sv._run_candidate_plan(field, search_costs, plan, pool, score_costs=prices)
 
@@ -150,6 +149,7 @@ class EndSearchTests(unittest.TestCase):
         initial = [[2, ud.DOWN_IVAL], [2, ud.UP_IVAL]]
         shallow = []
         deep = [[5, ud.LEFT_IVAL]]
+        stages = []
 
         def one_pass(_field, _costs, path, _until, depth):
             """Имитирует улучшения на глубинах 12 и 22 для проверки порядка вызовов."""
@@ -161,11 +161,12 @@ class EndSearchTests(unittest.TestCase):
 
         with mock.patch.multiple(sv, _force=False, deadline=None), \
              mock.patch.object(endsearch, 'improve_tail', side_effect=one_pass) as tail, \
-             mock.patch.object(sv, '_final_polish', side_effect=lambda f, c, m: m) as polish:
-            answer, _ = sv._refine_answer(field, fees, initial, 'Начальный путь')
+             mock.patch.object(sv, '_final_polish', side_effect=lambda f, c, m, stages: m) as polish:
+            answer, _ = sv._refine_answer(field, fees, initial, 'Начальный путь', stages)
         self.assertIs(answer, deep)
+        self.assertEqual(stages, [sv.STAGE_FREE_TAIL])
         self.assertEqual([call.args[4] for call in tail.call_args_list], [12, 12, 16, 22, 22])
-        polish.assert_called_once_with(field, fees, deep)
+        polish.assert_called_once_with(field, fees, deep, stages)
 
     def test_full_tail_preserves_completion_and_incumbent(self):
         """Даже при высокой цене последнего хода улучшение обязано собрать все плитки в исходных ценах."""
@@ -396,27 +397,131 @@ class EndSearchTests(unittest.TestCase):
         fees = np.array([2, 3, 7, 5])
         with mock.patch.multiple(sv, deadline=None, answer_method='Начальная сборка'), \
              mock.patch.object(sv, '_solve', return_value=loop), mock.patch.object(sv, 'construct', return_value=direct), \
+             mock.patch.object(endsearch, 'improve_full_tail', side_effect=lambda f,c,m,u:m) as tail, \
+             mock.patch.object(endsearch, 'improve_inner_windows', wraps=endsearch.improve_inner_windows) as inner, \
              mock.patch.object(sv, '_rebuild_answer', wraps=sv._rebuild_answer) as rebuild:
             self.assertEqual(sv.solve(field, fees, rounds=False, force=True), loop + direct)
+            tail.assert_not_called()
+            inner.assert_not_called()
             rebuild.assert_not_called()
             self.assertEqual(sv.solve(field, fees, force=True), direct)
+            tail.assert_called_once_with(field, fees, loop + direct, None)
+            inner.assert_called_once_with(field, fees, loop + direct, None)
             self.assertEqual(rebuild.call_args.args[2], loop + direct)
-            self.assertIn('пересборка готового пути', sv.answer_method)
+            self.assertEqual(sv.answer_method, 'Начальная сборка')
+            self.assertEqual(sv.answer_improvements, (sv.STAGE_REBUILD,))
+        with mock.patch.object(sv, '_solve', return_value=[]), mock.patch.object(sv, 'construct', return_value=direct):
+            self.assertEqual(sv.solve(field, fees, force=True), direct)
+            self.assertEqual((sv.answer_method, sv.answer_improvements), ('Сборка по линиям', ()))
 
-    def test_normal_polish_skips_inner_windows(self):
-        """Обычный режим доходит до поиска по порядку плиток и сохраняет прежний состав этапов."""
+    def test_normal_polishes_only_complete_column_order_result(self):
+        """Обе стадии получают полный путь после доводки, даже если исходный план предполагал частичную сборку."""
+        field = np.arange(1, 21).reshape(4, 5)
+        field[-2, -2] = ud.EMPTY_CELL_VALUE
+        field[-1, -2:] = [14, 19]
+        partial = [[14, ud.UP_IVAL]]
+        direct = partial + [[19, ud.LEFT_IVAL]]
+        loop = [[9, ud.DOWN_IVAL], [9, ud.UP_IVAL]]
+        for plan_full, initial, ending, fees in (
+                (False, partial, loop * 4 + direct, (1, 1, 1, 1)),
+                (True, direct, partial, (1, 1, 150, 1))):
+            with self.subTest(plan_full=plan_full), mock.patch.multiple(sv, workers=1, deadline=None), \
+                 mock.patch.object(sv, '_plan_modes', return_value=(plan_full, False, False, False, False)), \
+                 mock.patch.object(sv, '_solve_general', return_value=(initial, 'Начальная сборка', 0)), \
+                 mock.patch.object(sv, '_solve_candidates', return_value=[]), \
+                 mock.patch.object(sv, '_final_polish', side_effect=lambda f,c,m,stages:m), \
+                 mock.patch.object(sv, '_free_tail', side_effect=lambda f,c,m,u:m), \
+                 mock.patch.object(sv.columnorder, 'improve_tail', return_value=ending) as column, \
+                 mock.patch.object(endsearch, 'improve_full_tail', wraps=endsearch.improve_full_tail) as tail, \
+                 mock.patch.object(endsearch, 'improve_inner_windows', wraps=endsearch.improve_inner_windows) as inner:
+                result = sv.solve(field, fees)
+                self.assertEqual(column.call_args.args[2], initial)
+                self.assertGreater(ch.check_order(field, fees, ending).target, ch.check_order(field, fees, initial).target)
+                if ch.check_order(field, fees, ending).placed < field.size - 1:
+                    tail.assert_not_called()
+                    inner.assert_not_called()
+                    self.assertEqual(result, partial)
+                    self.assertEqual(sv.answer_improvements, (sv.STAGE_COLUMN_ORDER,))
+                else:
+                    tail.assert_called_once_with(field, fees, ending, None)
+                    inner.assert_called_once_with(field, fees, direct, None)
+                    self.assertEqual(result, direct)
+                    checked = ch.check_order(field, fees, result)
+                    self.assertEqual((checked.placed, checked.cost), (19, 2))
+                    self.assertGreater(checked.target, ch.check_order(field, fees, ending).target)
+                    self.assertEqual(sv.answer_improvements, (sv.STAGE_COLUMN_ORDER, sv.STAGE_FULL_TAIL))
+
+    def test_full_answer_polish_stops_at_shared_deadline(self):
+        """До срока сохраняется удешевление хвоста, а после срока следующий поиск уже не запускается."""
+        field = np.array([[1, 2, 3], [4, -1, 5]])
+        fees = (1, 1, 1, 1)
+        direct = [[5, ud.LEFT_IVAL]]
+        moves = [[4, ud.RIGHT_IVAL], [4, ud.LEFT_IVAL]] + direct
+        stages = []
+        clock = mock.Mock(return_value=0.0)
+
+        def finish(board, prices, path, until):
+            """Имитирует возврат выигравшего пути ровно в переданный срок."""
+            clock.return_value = until
+            return direct
+
+        with mock.patch.object(sv.time, 'monotonic', clock), \
+             mock.patch.object(endsearch, 'improve_full_tail', side_effect=finish) as tail, \
+             mock.patch.object(endsearch, 'improve_inner_windows') as inner:
+            self.assertEqual(sv._polish_full_answer(field, fees, moves, 1.0, stages), direct)
+            self.assertIs(sv._polish_full_answer(field, fees, moves, 1.0, stages), moves)
+            tail.assert_called_once_with(field, fees, moves, 1.0)
+            inner.assert_not_called()
+            self.assertEqual(stages, [sv.STAGE_FULL_TAIL])
+
+    def test_answer_lists_only_strict_gains_of_the_winning_path(self):
+        """Общая доводка отличает укорочение с той же F от прибавки и не наследует этапы другого поля."""
         field = np.arange(1, 21).reshape(4, 5)
         field[-1, -2:] = [ud.EMPTY_CELL_VALUE, 19]
-        fees = np.array([0, 6, 3, 1])
         direct = [[19, ud.LEFT_IVAL]]
-        with mock.patch.multiple(sv, workers=1, interrupted=False, deadline=None), \
-             mock.patch.object(sv, '_solve_general', return_value=(direct, 'Первый', 0)), \
-             mock.patch.object(sv, '_solve_candidates', return_value=[]), \
-             mock.patch.object(sv.columnorder, 'improve_tail', wraps=sv.columnorder.improve_tail) as ending, \
-             mock.patch.object(endsearch, 'improve_inner_windows') as inner:
-            self.assertEqual(sv.solve(field, fees, force=False), direct)
-        ending.assert_called_once()
-        inner.assert_not_called()
+        loop = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]]
+        initial = loop * 3 + direct
+        fees = np.array([2, 3, 7, 5])
+        # Сначала выигрывает прямая доводка, затем поиск по порядку фишек и заключительная пересборка.
+        def first_pass(board, prices, path, *args):
+            """Заменяет только исходный путь. Следующий круг получает уже укороченный вариант."""
+            return path[2:] if len(path) == len(initial) else path
+        with mock.patch.multiple(sv, workers=1, deadline=None), \
+             mock.patch.object(sv, '_solve_general', return_value=(initial, 'Начальная сборка', 0)), \
+             mock.patch.object(sv, '_solve_candidates', return_value=[]), mock.patch.object(sv, 'polish', first_pass), \
+             mock.patch.object(sv, '_reverse_polish', side_effect=lambda f,c,m:m), \
+             mock.patch.object(sv.columnorder, 'improve_tail', side_effect=lambda f,c,m,*args:m[2:]), \
+             mock.patch.object(endsearch, 'improve_full_tail', side_effect=lambda f,c,m,*args:m), \
+             mock.patch.object(endsearch, 'improve_inner_windows', side_effect=lambda f,c,m,*args:m), \
+             mock.patch.object(sv, '_rebuild_answer', side_effect=lambda f,c,m,u:m[2:]):
+            self.assertEqual(sv.solve(field, fees, force=True), direct)
+            self.assertEqual(sv.answer_method, 'Начальная сборка')
+            self.assertEqual(sv.answer_improvements, (sv.STAGE_DIRECT, sv.STAGE_COLUMN_ORDER, sv.STAGE_REBUILD))
+        solved = np.array([[1, 2], [3, ud.EMPTY_CELL_VALUE]])
+        self.assertEqual(sv.solve(solved, fees, force=True), [])
+        self.assertEqual((sv.answer_method, sv.answer_improvements), ('Поле уже собрано', ()))
+
+        stages = []
+        tied = direct + [[19, ud.RIGHT_IVAL]] + direct
+        self.assertEqual(sv._final_polish(field, (0, 0, 0, 0), tied, stages), direct)
+        self.assertEqual(stages, [])
+        for _ in range(2):
+            self.assertEqual(sv._final_polish(field, fees, tied, stages), direct)
+        self.assertEqual(stages, [sv.STAGE_DIRECT])
+
+    def test_first_moves_from_an_ending_have_their_own_method(self):
+        """При пустом начальном пути источником становится поиск, действительно построивший первые ходы."""
+        field = np.arange(1, 21).reshape(4, 5)
+        field[-1, -2:] = [ud.EMPTY_CELL_VALUE, 19]
+        direct = [[19, ud.LEFT_IVAL]]
+        for free, title in ((True, sv.STAGE_FREE_TAIL), (False, sv.STAGE_COLUMN_ORDER)):
+            with self.subTest(free=free), mock.patch.multiple(sv, workers=1, deadline=None), \
+                 mock.patch.object(sv, '_solve_general', return_value=([], 'Начальная сборка', 0)), \
+                 mock.patch.object(sv, '_solve_candidates', return_value=[]), \
+                 mock.patch.object(sv, '_free_tail', side_effect=lambda f,c,m,u:direct if free else m), \
+                 mock.patch.object(sv.columnorder, 'improve_tail', side_effect=lambda f,c,m,*args:m if free else direct):
+                self.assertEqual(sv.solve(field, np.ones(4, dtype=int)), direct)
+                self.assertEqual((sv.answer_method, sv.answer_improvements), (title, (title,)))
 
     def test_deep_tail_checks_time_inside_the_subtree(self):
         """Истечение срока внутри глубокого поиска сохраняет уже достигнутое улучшение."""
