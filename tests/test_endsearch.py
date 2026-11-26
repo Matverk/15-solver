@@ -13,6 +13,31 @@ import solver as sv
 
 
 class EndSearchTests(unittest.TestCase):
+    def test_closed_loops_preserve_tiles_and_only_accept_a_saving(self):
+        # Из клетки 4 первый обход идёт влево, второй вправо. Перестановка
+        # убирает ребро 5→4 вместе с обратным, если обходы коммутируют.
+        field = np.array([[1, 2, 3], [4, 5, -1], [6, 7, 8]])
+        dirs = {1: ud.LEFT_IVAL, -1: ud.RIGHT_IVAL, 3: ud.UP_IVAL, -3: ud.DOWN_IVAL}
+        for second, costs, gain in (
+                ([5, 8, 7, 4], [2, 3, 5, 0], 5),
+                ([5, 8, 7, 4], [2, 3, 0, 0], 0),
+                ([5, 2, 1, 4], [2, 3, 5, 0], 0)):
+            with self.subTest(second=second, costs=costs):
+                path = [5, 4, 3, 0, 1, 4] + second
+                cells = field.ravel().tolist()
+                moves = []
+                for src, dst in zip(path, path[1:]):
+                    moves.append([cells[dst], dirs[dst - src]])
+                    cells[src], cells[dst] = cells[dst], cells[src]
+                self.assertIs(endsearch.improve_closed_loops(field, costs, moves, 0), moves)
+                result = endsearch.improve_closed_loops(field, costs, moves)
+                before = ch.check_order(field, costs, moves)
+                after = ch.check_order(field, costs, result)
+                np.testing.assert_array_equal(after.final_field, before.final_field)
+                self.assertEqual(before.cost - after.cost, gain)
+                if not gain:
+                    self.assertIs(result, moves)
+
     def test_forced_plan_compares_finished_paths_at_original_prices(self):
         """Неполный или более дорогой кандидат сохраняет начальный путь; дешёвый полный его заменяет."""
         f = np.arange(1, 21).reshape(4, 5)
@@ -399,14 +424,17 @@ class EndSearchTests(unittest.TestCase):
              mock.patch.object(sv, '_solve', return_value=loop), mock.patch.object(sv, 'construct', return_value=direct), \
              mock.patch.object(endsearch, 'improve_full_tail', side_effect=lambda f,c,m,u:m) as tail, \
              mock.patch.object(endsearch, 'improve_inner_windows', wraps=endsearch.improve_inner_windows) as inner, \
+             mock.patch.object(endsearch, 'improve_closed_loops', side_effect=lambda f,c,m,u:m) as swap, \
              mock.patch.object(sv, '_rebuild_answer', wraps=sv._rebuild_answer) as rebuild:
             self.assertEqual(sv.solve(field, fees, rounds=False, force=True), loop + direct)
             tail.assert_not_called()
             inner.assert_not_called()
+            swap.assert_not_called()
             rebuild.assert_not_called()
             self.assertEqual(sv.solve(field, fees, force=True), direct)
             tail.assert_called_once_with(field, fees, loop + direct, None)
             inner.assert_called_once_with(field, fees, loop + direct, None)
+            swap.assert_called_once_with(field, fees, loop + direct, None)
             self.assertEqual(rebuild.call_args.args[2], loop + direct)
             self.assertEqual(sv.answer_method, 'Начальная сборка')
             self.assertEqual(sv.answer_improvements, (sv.STAGE_REBUILD,))
@@ -493,6 +521,7 @@ class EndSearchTests(unittest.TestCase):
              mock.patch.object(sv.columnorder, 'improve_tail', side_effect=lambda f,c,m,*args:m[2:]), \
              mock.patch.object(endsearch, 'improve_full_tail', side_effect=lambda f,c,m,*args:m), \
              mock.patch.object(endsearch, 'improve_inner_windows', side_effect=lambda f,c,m,*args:m), \
+             mock.patch.object(endsearch, 'improve_closed_loops', side_effect=lambda f,c,m,*args:m), \
              mock.patch.object(sv, '_rebuild_answer', side_effect=lambda f,c,m,u:m[2:]):
             self.assertEqual(sv.solve(field, fees, force=True), direct)
             self.assertEqual(sv.answer_method, 'Начальная сборка')

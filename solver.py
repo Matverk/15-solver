@@ -645,6 +645,7 @@ STAGE_FREE_TAIL = 'Поиск окончания с лучшей F'
 STAGE_COLUMN_ORDER = 'Поиск окончания по порядку фишек'
 STAGE_FULL_TAIL = 'Удешевление окончания полной сборки'
 STAGE_INNER_WINDOWS = 'Удешевление внутренних участков пути'
+STAGE_LOOP_SWAP = 'Перестановка замкнутых обходов'
 STAGE_REBUILD = 'Пересборка конца пути'
 ROUNDS_METHOD = 'Лучевой поиск со сборкой линий'
 ZONED_ROUNDS_METHOD = f'{ROUNDS_METHOD} (отбор по зонам)'
@@ -1737,7 +1738,8 @@ def _polish_full_answer(field, costs, moves, until, improvements, *, placed=None
     if placed != field.size - 1:
         return moves
     for stage, improve in ((STAGE_FULL_TAIL, endsearch.improve_full_tail),
-                           (STAGE_INNER_WINDOWS, endsearch.improve_inner_windows)):
+                           (STAGE_INNER_WINDOWS, endsearch.improve_inner_windows),
+                           (STAGE_LOOP_SWAP, endsearch.improve_closed_loops)):
         if until is not None and time.monotonic() >= until:
             break
         _report(stage, True)

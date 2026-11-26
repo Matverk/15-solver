@@ -1,5 +1,6 @@
 """Улучшение окончания и внутренних участков готового ORDER одиночными ходами."""
 
+from array import array
 from bisect import bisect_right
 import time
 
@@ -23,6 +24,101 @@ INNER_WINDOW_SECONDS = FINAL_REBUILD_SECONDS
 INNER_WINDOW_BAND = 512
 INNER_WINDOW_BLOCKS = 8
 INNER_WINDOW_SAMPLES = 64
+
+# Максимальная суммарная длина двух соседних обходов пустой клетки.
+LOOP_WINDOW = 128
+
+
+def _loop_permutation(vertices):
+    """Какая исходная метка оказалась на каждой затронутой клетке."""
+    labels = {}
+    for src, dst in zip(vertices, vertices[1:]):
+        labels[src], labels[dst] = labels.get(dst, dst), labels.get(src, src)
+    return labels
+
+
+def _push_vertex(path, vertex, return_cost):
+    if len(path) >= 2 and path[-2] == vertex:
+        return return_cost[abs(path.pop() - vertex)]
+    path.append(vertex)
+    return 0
+
+
+def improve_closed_loops(field, costs, moves, until=None):
+    """Меняет местами соседние замкнутые обходы с одинаковым действием AB и BA.
+
+    Удаление обратных пар на стыках сохраняет поле. Номера фишек для нового
+    порядка восстанавливаются по исходной расстановке.
+    """
+    now = time.monotonic()
+    stop = now + FINAL_REBUILD_SECONDS
+    if until is not None:
+        stop = min(until, stop)
+    if now >= stop or len(moves) < 2 or min(field.shape) < 2 or not any(costs):
+        return moves
+    cols = field.shape[1]
+    steps = {d: -dy * cols - dx for d, (dy, dx) in ud.intdir2blank_offset.items()}
+    dirs = {step: d for d, step in steps.items()}
+    price = {step: int(costs[ud.intdir2costidx[d]]) for step, d in dirs.items()}
+    return_cost = {k: price[k] + price[-k] for k in (1, cols)}
+    cells = field.ravel().tolist()
+    blank = cells.index(ud.EMPTY_CELL_VALUE)
+    path = array('i', [blank])
+    saved = 0
+    for i, (_, direction) in enumerate(moves):
+        if i % 1024 == 0 and time.monotonic() >= stop:
+            return moves
+        saved += _push_vertex(path, path[-1] + steps[direction], return_cost)
+
+    previous = {}
+    result = array('i')
+    cursor = 0
+    for end, vertex in enumerate(path):
+        if end % 256 == 0 and time.monotonic() >= stop:
+            return moves
+        start, mid = previous.get(vertex, (-1, -1))
+        previous[vertex] = mid, end
+        if start < 0 or end - start > LOOP_WINDOW:
+            continue
+        lo, hi = max(0, start - 1), min(len(path) - 1, end + 1)
+        if lo < cursor - 1:
+            continue
+        # До перестановки обратных пар нет. После неё они возможны только на трёх стыках.
+        if not ((start and path[start - 1] == path[mid + 1])
+                or path[end - 1] == path[start + 1]
+                or (hi > end and path[mid - 1] == path[hi])):
+            continue
+        swapped = path[mid:end + 1] + path[start + 1:mid + 1]
+        if _loop_permutation(path[start:end + 1]) != _loop_permutation(swapped):
+            continue
+        local = array('i')
+        saving = 0
+        for v in path[lo:start] + swapped + path[end + 1:hi + 1]:
+            saving += _push_vertex(local, v, return_cost)
+        if saving > 0:
+            result.extend(path[cursor:lo])
+            result.extend(local[1:] if lo < cursor else local)
+            cursor = hi + 1
+            saved += saving
+
+    if saved <= 0:
+        return moves
+    if cursor:
+        result.extend(path[cursor:])
+        path = array('i')
+        for i, v in enumerate(result):
+            if i % 1024 == 0 and time.monotonic() >= stop:
+                return moves
+            _push_vertex(path, v, return_cost)
+    order = []
+    for i in range(1, len(path)):
+        if i % 1024 == 0 and time.monotonic() >= stop:
+            return moves
+        dst = path[i]
+        order.append([cells[dst], dirs[dst - blank]])
+        cells[blank], cells[dst] = cells[dst], ud.EMPTY_CELL_VALUE
+        blank = dst
+    return order
 
 
 def improve_tail(field, costs, moves, until=None, depth=TAIL_DEPTH):

@@ -250,6 +250,7 @@ def main():
     # Печатаем вклад каждого завершающего этапа только на внешней доске в исходных ценах.
     sv.endsearch.improve_full_tail = partial(report_polish, sv.endsearch.improve_full_tail, sv.STAGE_FULL_TAIL)
     sv.endsearch.improve_inner_windows = partial(report_polish, sv.endsearch.improve_inner_windows, sv.STAGE_INNER_WINDOWS)
+    sv.endsearch.improve_closed_loops = partial(report_polish, sv.endsearch.improve_closed_loops, sv.STAGE_LOOP_SWAP)
     sv._rebuild_answer = partial(report_polish, sv._rebuild_answer, sv.STAGE_REBUILD)
     sv.columnorder.improve_tail = partial(report_column_order, sv.columnorder.improve_tail)
     sys.argv = [os.path.join(root, 'main.py')] + args
