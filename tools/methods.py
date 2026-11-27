@@ -108,10 +108,9 @@ def report_tasks(field, costs, tasks, pool=None, on_result=None, **options):
 
 def print_polish(title, before, after, old_length, new_length, elapsed, details=''):
     """Печатает исходную и итоговую F, прибавку, длины пути и время одного этапа в секундах."""
-    arrow = ud.console_symbol('→', '->')
     delta = f'{after - before:+d}' if after != before else '0'
     seconds = f'{elapsed:.3f}'.replace('.', ',')
-    print(f'\n[ДОВОДКА] {title} | F {before} {arrow} {after} ({delta}) | ходов {old_length} {arrow} {new_length} '
+    print(f'\n[ДОВОДКА] {title} | F {before} -> {after} ({delta}) | ходов {old_length} -> {new_length} '
           f'| {seconds} с{details}', flush=True)
 
 

@@ -276,7 +276,7 @@ class ExamFilesTests(unittest.TestCase):
         report = json.loads(queue.read_text(encoding='utf-8'))
         self.assertTrue(0 < report['remaining_s'] <= 900)
         row, = report['rows']
-        command, = (line.removeprefix('python ') for line in run.stdout.splitlines() if line.startswith('python main.py '))
+        command, = (line.removeprefix('\x1b[36mpython ').removesuffix('\x1b[39m') for line in run.stdout.splitlines() if line.startswith('\x1b[36mpython main.py '))
         # В окружении тестов интерпретатор может быть установлен только под именем python3.
         if os.name == 'nt':
             shell = ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',

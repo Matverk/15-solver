@@ -3,6 +3,7 @@ import argparse
 from datetime import datetime, timedelta
 import os
 from pathlib import Path
+from colorama import Fore
 import platform
 import re
 import shlex
@@ -80,7 +81,7 @@ def main():
             for row in report['rows']:
                 if row['position'] == 1:
                     print(f"Команда для {row['host']} из корня проекта")
-                    print(solver_command(row['argv']))
+                    print(f'{Fore.CYAN}{solver_command(row['argv'])}{Fore.RESET}')
     except (OSError, ValueError, ImportError, RuntimeError) as exc:
         parser.exit(2, f'Ошибка: {exc}\n')
 
