@@ -188,8 +188,17 @@ class CandidateStreaming(unittest.TestCase):
                     yield fut
 
             pool.submit.side_effect = submit
-            with self.subTest(cut=cut, primary=primary), mock.patch.object(sv, 'as_completed', side_effect=complete):
+            with self.subTest(cut=cut, primary=primary), mock.patch.object(sv, 'as_completed', side_effect=complete), \
+                    mock.patch.object(sv, '_report') as report:
                 sv._run(self.field, self.costs, tasks, pool, on_result=lambda k, _: seen.append(k), gpu_pair=(2, 3))
+            totals = []
+            for call in report.call_args_list:
+                text, *stage = call.args
+                if stage:
+                    totals.append(int(text.split('(')[1].split()[0]))
+                else:
+                    self.assertEqual(int(text.split(' из ')[1]), totals[-1])
+            self.assertEqual(totals, [3, 4] if expected else [3])
             self.assertEqual(submitted[:2], [2, 1])
             self.assertEqual(3 in submitted, expected)
             self.assertEqual(set(seen), set(submitted))

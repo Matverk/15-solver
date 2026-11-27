@@ -2896,6 +2896,13 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None):
         for i, k in enumerate(reversed(pending)):
             futures[submit(k, FIRST_START_SHARE if i < workers else TASK_START_SHARE)] = k
 
+    def report_total():
+        """Обновляет заголовок этапа при старте и при добавлении второй задачи GPU."""
+        noun = 'задач'
+        if not 11 <= total % 100 <= 14:
+            noun = {1: 'задача', 2: 'задачи', 3: 'задачи', 4: 'задачи'}.get(total % 10, noun)
+        _report(f'Параллельный поиск ({total} {noun})', True)
+
     def completed():
         """Выдаёт готовые Future. В паре GPU свободный процесс получает новый вариант сразу после первого."""
         nonlocal total
@@ -2916,14 +2923,12 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None):
                         left is None or left > TASK_START_SHARE * reserve):
                     pending.append(gpu_pair[1])
                     total += 1
+                    report_total()
                 fill(TASK_START_SHARE)
                 break   # новая задача появится в следующем as_completed
             else:
                 return
-    noun = 'задач'
-    if not 11 <= total % 100 <= 14:
-        noun = {1: 'задача', 2: 'задачи', 3: 'задачи', 4: 'задачи'}.get(total % 10, noun)
-    _report(f'Параллельный поиск ({total} {noun})', True)
+    report_total()
     done = 0
     try:
         for future in completed():
