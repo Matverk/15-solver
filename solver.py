@@ -105,6 +105,7 @@ import pathsplice
 import beamprefix
 import endsearch
 import columnorder
+import striproute
 try:
     import fastbeam     # шаги лучевого поиска в машинном коде, если установлена numba (pip install numba)
 except ImportError:
@@ -1916,6 +1917,10 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
             k, s = max(ROUNDS_SPREAD_RUNS)
             param = (k, min(field.size, ROUNDS_SPREAD_MAX_CELLS), ROUNDS_SWEEPS, True, s, ROUNDS_AUTO)
         plan.append((ZONED_ROUNDS_METHOD, 'rounds', param))
+    # План выдаётся с конца: отдельный CPU-кандидат получает общий бюджет после старта широкого GPU-поиска.
+    if (_force and rounds and field.size >= ROUNDS_MIN_CELLS and min(field.shape) > 1
+            and 2 * ch.count_placed(field) < field.size - 1 and not nearly_solved(field)):
+        plan.append(('Длинный полосовой проход со сборкой по линиям', 'strip', None))
     gpu_first = first or auto and (field.size >= ROUNDS_FIRST_MIN_CELLS or long_force and not try_unwind)
     if (all_methods or gpu_first) and gpu_ready():
         # самый широкий из первых поисков, на видеокарте ещё шире; начинается раньше всех. Там, где из них идёт только
@@ -2274,6 +2279,27 @@ def _reach_beam(field, costs, steps, gpu=False):
     return found
 
 
+def _strip_construct(field, costs, score_costs):
+    """Возвращает самый дешёвый полный ORDER из трёх префиксов или None при отсутствии прохода.
+    costs управляют подготовкой и достройкой, score_costs задают исходные цены всего пути."""
+    board = Board(field, costs)
+    path = striproute.best_strip(board)
+    best = best_price = None
+    previous = 0
+    for cut in dict.fromkeys((len(path) * thirds + 2) // 3 for thirds in (1, 2, 3)):
+        if not cut or _late(TASK_START_SHARE):
+            break
+        for cell in path[previous:cut]:
+            board.step_blank(cell)
+        previous = cut
+        rest = np.asarray(board.cells).reshape(field.shape)
+        moves = board.moves + construct(rest, costs)
+        result = ch.check_order(field, score_costs, moves)
+        if result.placed == field.size - 1 and (best_price is None or result.cost < best_price):
+            best, best_price = moves, result.cost
+    return best
+
+
 def _candidates(field, costs, kind, param, return_prices=None):
     """Решения поля одним способом (список; None - решения нет), каждое доведено глубокой переоптимизацией
     и обрезано до лучшего префикса: 'begin' - начало методом, остаток - обычным решением (param - метод
@@ -2285,6 +2311,8 @@ def _candidates(field, costs, kind, param, return_prices=None):
         found = [_begin(field, costs, *param)]
     elif kind == 'finish':
         found = [param]
+    elif kind == 'strip':
+        found = [_strip_construct(field, costs, costs if return_prices is None else return_prices)]
     elif kind == 'far':
         found = _far_beams(field, costs, param)
     elif kind == 'greedy':
@@ -2343,7 +2371,7 @@ def _best_candidates(field, costs, kind, param, score_costs=None):
 
 def _rank_candidates(field, costs, kind, param, score_costs=None):
     """Возвращает лучший путь и оценки; score_costs меняет только отбор готовых путей, включая склейку."""
-    if _force and kind == 'rounds':
+    if _force and kind in ('rounds', 'strip'):
         found = _candidates(field, costs, kind, param, return_prices=costs if score_costs is None else score_costs)
     else:
         found = _candidates(field, costs, kind, param)
