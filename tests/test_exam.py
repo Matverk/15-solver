@@ -438,7 +438,7 @@ class ExamFilesTests(unittest.TestCase):
         write_json(profiles[0], profile('CPU'))
         write_json(profiles[1], profile('RTX', 'cuda'))
         folder = self.root / 'control'
-        subprocess.run([sys.executable, 'benchmarks/exam/compare.py', '--prepare-control', '--profiles',
+        subprocess.run([sys.executable, 'docs/exam/compare.py', '--prepare-control', '--profiles',
                         *profiles, '--output', folder], cwd=ROOT, check=True, capture_output=True, timeout=30)
         report = json.loads((folder / 'control.json').read_text(encoding='utf-8'))
         self.assertEqual(report['CPU']['fields'], ['patch100_02.txt'])
