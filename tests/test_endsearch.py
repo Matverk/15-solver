@@ -289,6 +289,11 @@ class EndSearchTests(unittest.TestCase):
         np.testing.assert_array_equal(checked.final_field, target)
         self.assertEqual(checked.cost, 12)
         self.assertIsNone(endsearch._cheaper_window(field, target, fees, 12, 2, float('inf')))
+        # Бюджеты независимы, хотя окно и окончание используют одно поисковое ядро.
+        with mock.patch.object(endsearch, 'FULL_TAIL_NODE_LIMIT', 0):
+            self.assertEqual(endsearch._cheaper_window(field, target, fees, 13, 2, float('inf')), answer)
+        with mock.patch.object(endsearch, 'INNER_WINDOW_NODE_LIMIT', 0):
+            self.assertIsNone(endsearch._cheaper_window(field, target, fees, 13, 2, float('inf')))
 
     def test_inner_windows_cover_blocks_and_end_of_each_grid(self):
         """Отбор ограничен доступным префиксом, учитывает последнюю неполную ячейку сетки и встречные ходы."""

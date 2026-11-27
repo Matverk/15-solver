@@ -21,6 +21,7 @@ FULL_TAIL_NODE_LIMIT = 400_000
 
 INNER_WINDOW_LENGTHS = (32, 48)
 INNER_WINDOW_SECONDS = FINAL_REBUILD_SECONDS
+INNER_WINDOW_NODE_LIMIT = 1_600_000
 INNER_WINDOW_BAND = 512
 INNER_WINDOW_BLOCKS = 8
 INNER_WINDOW_SAMPLES = 64
@@ -194,11 +195,12 @@ def improve_tail(field, costs, moves, until=None, depth=TAIL_DEPTH):
     return list(moves[:cut]) + tail
 
 
-def _cheaper_full_tail(field, costs, ceiling, max_depth, until):
+def _cheaper_full_tail(field, costs, ceiling, max_depth, until, *, node_limit=None):
     """Ищет полную сборку дешевле ceiling не длиннее max_depth до срока until.
 
     Цель каждой плитки равна её номеру минус один. Свободной остаётся клетка пропущенного номера.
-    Возвращает лучший найденный список ходов или None. Лимит посещений общий для всех глубин этой точки.
+    Возвращает лучший найденный список ходов или None. Лимит посещений node_limit общий для всех глубин этой точки.
+    По умолчанию используется бюджет поиска окончания; внутреннее окно передаёт собственный предел.
     """
     rows, cols = field.shape
     cells = field.ravel().tolist()
@@ -220,12 +222,14 @@ def _cheaper_full_tail(field, costs, ceiling, max_depth, until):
     neighbours = {}
     path = []
     best = None
+    if node_limit is None:
+        node_limit = FULL_TAIL_NODE_LIMIT
     visits = 0
 
     def search(z, previous, steps, bound, remaining):
         """Перебирает ходы от пустой клетки z. bound включает уже уплаченную цену и оценку остатка."""
         nonlocal visits, ceiling, best
-        if visits >= FULL_TAIL_NODE_LIMIT or (visits % 256 == 0 and time.monotonic() >= until):
+        if visits >= node_limit or (visits % 256 == 0 and time.monotonic() >= until):
             raise TimeoutError
         visits += 1
         if steps == 0:
@@ -394,7 +398,7 @@ def _cheaper_window(start, target, costs, ceiling, depth, until):
     labels = np.empty(tiles.size + 1, dtype=np.intp)
     labels[tiles] = np.arange(1, tiles.size + 1)
     labels[ud.EMPTY_CELL_VALUE] = ud.EMPTY_CELL_VALUE
-    path = _cheaper_full_tail(labels[start], costs, ceiling, depth, until)
+    path = _cheaper_full_tail(labels[start], costs, ceiling, depth, until, node_limit=INNER_WINDOW_NODE_LIMIT)
     if path is None:
         return None
     return [[int(tiles[label - 1]), direction] for label, direction in path]
