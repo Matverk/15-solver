@@ -1,11 +1,13 @@
 """Проверки единственного плана, обратной доводки и поиска окончаний пути."""
 from concurrent.futures import Future
+from itertools import chain, repeat
 import time
 import unittest
 from unittest import mock
 
 import numpy as np
 
+import axispath
 import checker as ch
 import defines as ud
 import endsearch
@@ -307,6 +309,50 @@ class EndSearchTests(unittest.TestCase):
         self.assertEqual(endsearch._inner_windows(moves, (0, 0, 1, 0), float('inf')), sorted(expected))
         different_tiles = [[1, ud.UP_IVAL], [2, ud.DOWN_IVAL]] + loop
         self.assertEqual(endsearch._window_saving_bound(different_tiles, 10, 3), 3)
+
+    def test_axis_window_preserves_endpoints_and_directional_price(self):
+        """В обеих ориентациях собирает промежуточное поле с произвольной пустотой и точной ценой больше int64."""
+        field = np.array([[1, 2, 3], [4, -1, 5]])
+        target, _ = ch.apply_order(field, [[5, ud.LEFT_IVAL], [3, ud.DOWN_IVAL]])
+        price = 2**65
+        for start, end, costs in ((field, target, (0, 0, price, 3)), (field.T, target.T, (price, 3, 0, 0))):
+            with self.subTest(costs=costs):
+                path, saving = axispath.cheaper_path(start, end, costs, price + 1, float('inf'))
+                actual, counts = ch.apply_order(start, path)
+                np.testing.assert_array_equal(actual, end)
+                self.assertEqual((saving, ch.move_cost(costs, counts)), (1, price))
+                self.assertIsNone(axispath.cheaper_path(start, end, costs, price, float('inf')))
+                self.assertIsNone(axispath.cheaper_path(start, end, costs, price + 1, 0))
+
+    def test_axis_pass_after_ordinary_windows_keeps_suffix(self):
+        """После первой замены окна выбираются заново. Сдвинутый проход пересборки и близкие цены ось пропускают."""
+        field = np.array([[1, 2, 3], [4, 5, -1]])
+        loop = [[5, ud.RIGHT_IVAL], [5, ud.LEFT_IVAL]]
+        moves = np.array(loop * 100)
+        costs = (0, 0, 11, 3)
+        with mock.patch.object(endsearch, '_cheaper_window', return_value=None), \
+                mock.patch.object(axispath, 'cheaper_path', wraps=axispath.cheaper_path) as search:
+            for prices, offset in (((1, 1, 1, 1), None), ((1, 1, 1, 2), None), (costs, 0)):
+                self.assertIs(endsearch.improve_inner_windows(field, prices, moves, shifted_offset=offset), moves)
+            search.assert_not_called()
+        with mock.patch.object(endsearch, '_cheaper_window', side_effect=chain([[]], repeat(None))):
+            result = endsearch.improve_inner_windows(field, costs, moves)
+        self.assertGreater(len(moves) - len(result), max(endsearch.INNER_WINDOW_LENGTHS))
+        np.testing.assert_array_equal(result[-48:], moves[-48:])
+        checked = ch.check_order(field, costs, result)
+        self.assertEqual(checked.placed, field.size - 1)
+        self.assertLess(checked.cost, ch.check_order(field, costs, moves).cost)
+
+    def test_axis_root_can_finish_on_free_line_at_state_limit(self):
+        """Одна метка позволяет довести пустоту вдоль бесплатной линии, но не добавить поперечный ход."""
+        field = np.array([[1, 2, 3], [-1, 4, 5]])
+        costs = (7, 11, 0, 0)
+        direct = [[4, ud.LEFT_IVAL], [5, ud.LEFT_IVAL]]
+        along, _ = ch.apply_order(field, direct)
+        across, _ = ch.apply_order(along, [[3, ud.DOWN_IVAL]])
+        with mock.patch.object(axispath, 'STATE_LIMIT', 1):
+            self.assertEqual(axispath.cheaper_path(field, along, costs, 1, float('inf')), (direct, 1))
+            self.assertIsNone(axispath.cheaper_path(field, across, costs, 12, float('inf')))
 
     def test_inner_replacements_preserve_suffix_and_exact_large_saving(self):
         """Два соседних окна вместе дают больший выигрыш, финальные 48 ходов приводят к полной сборке."""

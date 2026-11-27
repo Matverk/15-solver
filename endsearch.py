@@ -6,6 +6,7 @@ import time
 
 import numpy as np
 
+import axispath
 import checker as ch
 import defines as ud
 
@@ -427,32 +428,83 @@ def _best_disjoint_windows(proposals):
     return chosen[::-1]
 
 
-def improve_inner_windows(field, costs, moves, until=None, *, shifted_offset=None):
-    """Удешевляет внутренние участки ORDER, сохраняя поле на стыках. При равенстве возвращает moves.
-
-    Отбор, восстановление полей и поиски делят до INNER_WINDOW_SECONDS времени, оставшегося до until.
-    Если указан shifted_offset, moves начинается с этого хода ORDER и проверяется поздняя сетка со сдвигом.
-    """
-    now = time.monotonic()
-    stop = now + INNER_WINDOW_SECONDS if until is None else min(until, now + INNER_WINDOW_SECONDS)
-    if now >= stop:
-        return moves
+def _window_boards(field, costs, moves, stop, shifted_offset=None):
+    """Восстанавливает начала, цели и цены выбранных окон moves. При истечении срока stop возвращает пустой список."""
     windows = []
     board, pos = field, 0
     for start, length in _inner_windows(moves, costs, stop, shifted_offset):
         if time.monotonic() >= stop:
-            return moves
+            return []
         # Все старты упорядочены. Даже на длинном пути нужный префикс воспроизводится только один раз.
         while pos < start:
             chunk_end = min(start, pos + 8192)
             board, _ = ch.apply_order(board, moves[pos:chunk_end])
             pos = chunk_end
             if time.monotonic() >= stop:
-                return moves
+                return []
         end = start + length
         target, counts = ch.apply_order(board, moves[start:end])
         windows.append((start, end, board, target, ch.move_cost(costs, counts)))
 
+    return windows
+
+
+def _apply_windows(moves, proposals):
+    """Собирает ORDER с самым выгодным набором совместимых замен. Без замен возвращает исходный объект."""
+    if not proposals:
+        return moves
+    result = []
+    pos = 0
+    for start, end, _, path in _best_disjoint_windows(proposals):
+        result.extend(moves[pos:start])
+        result.extend(path)
+        pos = end
+    result.extend(moves[pos:])
+    return result
+
+
+def _axis_replacements(windows, moves, costs, stop):
+    """Ищет замены до срока stop по убыванию запаса стоимости. Каждый поиск ограничен прямоугольником окна."""
+    up, down, left, right = map(int, costs)
+    def priority(window):
+        """Ставит вперёд окна с большим запасом экономии, при равенстве — более дорогие и ранние."""
+        start, end, _, _, cost = window
+        return -_window_saving_bound(moves[start:end], up + down, left + right), -cost, start
+
+    proposals = []
+    for start, end, board, target, cost in sorted(windows, key=priority):
+        now = time.monotonic()
+        if now >= stop:
+            break
+        y, x = divmod(int(board.argmin()), board.shape[1])
+        top = bottom = y
+        left_col = right_col = x
+        for _, direction in moves[start:end]:
+            dy, dx = ud.intdir2blank_offset[direction]
+            y, x = y - dy, x - dx
+            top, bottom = min(top, y), max(bottom, y)
+            left_col, right_col = min(left_col, x), max(right_col, x)
+        region = np.s_[top:bottom + 1, left_col:right_col + 1]
+        until = min(stop, now + axispath.WINDOW_SECONDS)
+        found = axispath.cheaper_path(board[region], target[region], costs, cost, until)
+        if found is not None:
+            path, saving = found
+            proposals.append((start, end, saving, path))
+    return proposals
+
+
+def improve_inner_windows(field, costs, moves, until=None, *, shifted_offset=None):
+    """Удешевляет внутренние участки ORDER, сохраняя поле на стыках. При равенстве возвращает moves.
+
+    Отбор, обычный и осевой поиски делят до INNER_WINDOW_SECONDS времени, оставшегося до until.
+    Осевой проход включается при положительной цене дорогой оси и отношении сумм цен осей от двух.
+    Если указан shifted_offset, moves начинается с этого хода ORDER и проверяется только поздняя сдвинутая сетка.
+    """
+    now = time.monotonic()
+    stop = now + INNER_WINDOW_SECONDS if until is None else min(until, now + INNER_WINDOW_SECONDS)
+    if now >= stop:
+        return moves
+    windows = _window_boards(field, costs, moves, stop, shifted_offset)
     proposals = []
     for i, (start, end, board, target, cost) in enumerate(windows):
         now = time.monotonic()
@@ -466,14 +518,15 @@ def improve_inner_windows(field, costs, moves, until=None, *, shifted_offset=Non
             if saving <= 0 or not np.array_equal(checked, target):
                 raise ValueError('Не подтверждено удешевление внутреннего участка с сохранением поля')
             proposals.append((start, end, saving, path))
-    if not proposals:
-        return moves
-
-    result = []
-    pos = 0
-    for start, end, _, path in _best_disjoint_windows(proposals):
-        result.extend(moves[pos:start])
-        result.extend(path)
-        pos = end
-    result.extend(moves[pos:])
-    return result
+    result = _apply_windows(moves, proposals)
+    up, down, left, right = map(int, costs)
+    cheap, expensive = sorted((up + down, left + right))
+    axis_stop = stop - axispath.JOIN_RESERVE
+    if (not windows or shifted_offset is not None or not expensive or expensive < 2 * cheap
+            or time.monotonic() >= axis_stop):
+        return result
+    # Замены меняют индексы окон. При прежнем пути можно повторно использовать уже восстановленные расстановки.
+    if result is not moves:
+        windows.clear()
+        windows = _window_boards(field, costs, result, axis_stop)
+    return _apply_windows(result, _axis_replacements(windows, result, costs, axis_stop))
