@@ -110,7 +110,7 @@ def _kill(proc):
 def run(test, out, seconds, extra, log, left=None, timeout=None):
     """Один запуск main.py с пределом seconds (left - сколько осталось общего предела).
     Возвращает (секунд по часам, упёрся ли в предел, что вывел main.py, код завершения)."""
-    cmd = [sys.executable, os.path.join(HERE, 'main.py'), test, out, '-t', f'{seconds:.0f}'] + extra
+    cmd = [sys.executable, os.path.join(HERE + '/..', 'main.py'), test, out, '-t', f'{seconds:.0f}'] + extra
     env = dict(os.environ, PYTHONIOENCODING='utf-8')
     kw = dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt' else dict(start_new_session=True)
     log.write(f'\n===== {os.path.basename(test)}: предел {seconds:.0f} с\n')

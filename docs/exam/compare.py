@@ -13,7 +13,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from defines import DEFAULT_OUT_FNAME_SUFFIX
-from solve_all import _kill, cells_of, tests_in
+from tools.solve_all import _kill, cells_of, tests_in
 from tools.exam.calibration import watched
 from tools.exam.common import CASES, INPUTS, describe, machine_id, write_json
 from tools.exam.planning import load_models, plan_exam

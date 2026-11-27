@@ -11,7 +11,7 @@ import numpy as np
 import checker as ch
 import defines as ud
 import main
-import solve_all as sa
+import tools.solve_all as sa
 
 
 class BatchForce(unittest.TestCase):

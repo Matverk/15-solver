@@ -1,4 +1,4 @@
-"""Регрессии сохранения ветвей луча и оценок на исходных ценах."""
+"""Регрессии сохранения ветвей луча, оценок на исходных ценах, оценки отсечённой ветви и её ограниченного повторного поиска."""
 import unittest
 from unittest import mock
 
@@ -145,6 +145,56 @@ class TestBeamPrefix(unittest.TestCase):
         self.assertEqual(values, [(bp.GOAL_INDEX, -1500)])
         self.assertEqual(ch.check_order(field, costs, order).target, -1500)
 
+class TestBeamReturn(unittest.TestCase):
+    """Проверяет решение о возврате на двух законных путях с разной нагрузкой по осям."""
+
+    def test_original_prices_and_tie(self):
+        """Одинаковые по длине достройки сравниваются в исходных ценах, при равенстве сохраняется основной путь."""
+        field = np.array([[1, 2, 3], [4, 5, 6], [7, -1, 8]])
+        work = np.ones(4, dtype=int)
+        board = sv.Board(field, work)
+        # Пять обходов прямоугольника возвращают на места пять фишек на его периметре.
+        horizontal = (3,) + (0, 2, 2, 1, 3, 3) * 5
+        vertical = (3,) + (0, 0, 2, 1, 1, 3) * 5
+        regular = bp.moves_from(field, horizontal)
+        backup = bp.moves_from(field, vertical)
+        depth = 7
+
+        def replay(trial, *, levels, divert):
+            """Выдаёт заданный путь и проверяет глубину возврата и размер отсечённой группы."""
+            self.assertEqual(divert, (depth, sv.RETURN_GROUP))
+            self.assertEqual(levels, depth + sv.BEAM_STALL)
+            trial.apply_moves(backup)
+            return levels
+
+        for prices, sign in (((1, 1, 9, 9), 1), ((9, 9, 1, 1), -1), ((1, 1, 1, 1), 0)):
+            with self.subTest(prices=prices):
+                original = np.array(prices)
+                first, second = (ch.check_order(field, original, p) for p in (regular, backup))
+                self.assertEqual((first.placed, second.placed), (8, 8))
+                self.assertEqual(np.sign(second.target - first.target), sign)
+                return_search = sv._BeamReturn(work, original)
+                with mock.patch.multiple(sv, _force=True, deadline=None, interrupted=False), \
+                        mock.patch.object(sv, 'beam', side_effect=replay), \
+                        mock.patch.object(sv, '_complete', wraps=sv._complete) as complete:
+                    found = return_search.alternative(board, horizontal, depth, {})
+                self.assertTrue(return_search.attempted)
+                self.assertEqual(found, backup if sign > 0 else None)
+                self.assertEqual(complete.call_count, 2)
+                self.assertTrue(all(call.args[1] is work for call in complete.call_args_list))
+                self.assertEqual(board.moves, [])
+
+    def test_replay_ends_before_return(self):
+        """Короткий повтор расходует одну попытку и останавливается до сравнения достроек."""
+        field = np.array([[1, 2, 3], [4, -1, 5]])
+        costs = np.ones(4, dtype=int)
+        board = sv.Board(field, costs)
+        return_search = sv._BeamReturn(costs, costs)
+        with mock.patch.object(sv, 'beam', return_value=2), mock.patch.object(sv, '_complete') as complete:
+            found = return_search.alternative(board, (3,), 3, {})
+        self.assertIsNone(found)
+        self.assertTrue(return_search.attempted)
+        complete.assert_not_called()
 
 if __name__ == '__main__':
     unittest.main()

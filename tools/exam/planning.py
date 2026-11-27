@@ -8,7 +8,7 @@ from statistics import median_low
 import time
 
 from defines import TILE_REWARD
-from solve_all import tests_in
+from tools.solve_all import tests_in
 from solver import MAX_WORKERS
 from .common import CASES, SHORT, VERSION, describe, exclusive, solver_args, solver_digest, write_json
 from .model import MachineModel, Prediction

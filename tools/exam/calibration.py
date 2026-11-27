@@ -10,7 +10,7 @@ import tempfile
 import time
 
 from main import pop_opencl
-from solve_all import _kill
+from tools.solve_all import _kill
 from solver import MAX_WORKERS, worker_count
 from tools.measure import command_info, validate_answer
 from .common import CASES, ROOT, SHORT, SOLVER_FILES, VERSION, describe, exclusive, machine_id, solver_args, solver_digest, write_json
