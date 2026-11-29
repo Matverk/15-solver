@@ -1,4 +1,5 @@
-"""Решение всех тестов папки за общий предел времени: python solve_all.py ПАПКА [-T СЕКУНДЫ] [-mp N] [--cpu | --opencl П:У] [-f]
+"""Решение всех тестов папки за общий предел времени:
+python tools/solve_all.py ПАПКА [-T СЕКУНДЫ] [-mp N] [--cpu | --opencl П:У] [-f]
 
 Каждый тест решается отдельным запуском main.py с ключом -t (свой предел времени), ответ - в файле
 <тест>_SOLVED.txt рядом с тестом, как у main.py. Время делится в два круга:
@@ -20,6 +21,8 @@ import subprocess
 import sys
 import tempfile
 import time
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # корень проекта: там main.py и его модули
+sys.path.insert(0, ROOT)
 import defines as ud
 
 TOTAL_SECONDS = 50 * 60     # общий предел по умолчанию: час на все тесты, с запасом на отправку ответов
@@ -42,7 +45,6 @@ GRACE_FLOOR = 300
 KILLED_MARK = '(остановлен: идёт намного дольше своего предела)'
 INTERRUPTED_MARK = 'Предел времени: часть способов'     # main.py пишет это, если упёрся в предел
 F_LINE = re.compile(r'Значение целевой функции:\s*(-?\d+)')
-HERE = os.path.dirname(os.path.abspath(__file__))
 # перед первым кругом - пробный запуск на случайном поле WARMUP_SIDE x WARMUP_SIDE без предела времени: numba
 # компилирует машинный код при первом запуске в новой папке (или после правки файлов), и иначе компиляция ушла бы
 # в предел первых тестов: она идёт внутри общего решения, запас на доделку растёт с его временем, и способы
@@ -110,13 +112,15 @@ def _kill(proc):
 def run(test, out, seconds, extra, log, left=None, timeout=None):
     """Один запуск main.py с пределом seconds (left - сколько осталось общего предела).
     Возвращает (секунд по часам, упёрся ли в предел, что вывел main.py, код завершения)."""
-    cmd = [sys.executable, os.path.join(HERE + '/..', 'main.py'), test, out, '-t', f'{seconds:.0f}'] + extra
+    # main.py работает из корня проекта, а пути к тестам заданы от каталога, откуда запущен пакет
+    cmd = [sys.executable, os.path.join(ROOT, 'main.py'), os.path.abspath(test), os.path.abspath(out),
+           '-t', f'{seconds:.0f}'] + extra
     env = dict(os.environ, PYTHONIOENCODING='utf-8')
     kw = dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt' else dict(start_new_session=True)
     log.write(f'\n===== {os.path.basename(test)}: предел {seconds:.0f} с\n')
     log.flush()
     start = time.monotonic()
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=HERE, **kw)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=ROOT, **kw)
     try:
         grace = GRACE * seconds + GRACE_SECONDS
         floor = GRACE_FLOOR * cells_of(test) / 10000
@@ -134,11 +138,12 @@ def run(test, out, seconds, extra, log, left=None, timeout=None):
 
 
 def compiled():
-    """Машинный код numba уже есть: в __pycache__ файлы *.nbi fastbeam и fastpolish новее самих модулей"""
-    cache = os.path.join(HERE, '__pycache__')
+    """Машинный код numba уже есть: в __pycache__ корня проекта файлы *.nbi fastbeam и fastpolish новее
+    самих модулей"""
+    cache = os.path.join(ROOT, '__pycache__')
     for module in ('fastbeam', 'fastpolish'):
         try:
-            source = os.path.getmtime(os.path.join(HERE, module + '.py'))
+            source = os.path.getmtime(os.path.join(ROOT, module + '.py'))
             if not any(n.startswith(module + '.') and n.endswith('.nbi')
                        and os.path.getmtime(os.path.join(cache, n)) >= source for n in os.listdir(cache)):
                 return False
@@ -148,7 +153,7 @@ def compiled():
 
 
 def warm_up(extra, log):
-    """Пробный запуск main.py этой папки без предела времени на случайном поле (компиляция numba в её __pycache__),
+    """Пробный запуск main.py без предела времени на случайном поле (компиляция numba в __pycache__ корня проекта),
     секунд по часам"""
     cells = [str(t) for t in range(1, WARMUP_SIDE ** 2)] + [ud.EMPTY_CELL_KW[-1]]
     random.Random(WARMUP_SIDE).shuffle(cells)

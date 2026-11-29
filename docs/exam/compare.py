@@ -36,7 +36,7 @@ def area_groups(sources, hosts):
 
 def baseline_args(inputs, settings):
     """Строит аргументы часового solve_all с теми же работниками и устройством, что в профиле."""
-    command = ['solve_all.py', str(inputs), '-T', '3600', '-f', '-mp', str(settings['workers'])]
+    command = ['tools/solve_all.py', str(inputs), '-T', '3600', '-f', '-mp', str(settings['workers'])]
     if settings['backend'] == 'cpu':
         command.append('--cpu')
     elif settings['backend'] == 'opencl':

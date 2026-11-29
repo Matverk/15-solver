@@ -357,11 +357,11 @@ python tools/methods.py input.txt result.txt -f -t 300 --trace trace.txt
 
 Для часового зачёта на нескольких ПК используйте `exam.py`: [Инструкция для зачёта и все аргументы](docs/exam/README.md) · [Алгоритм распределения и замеры](docs/exam/ALGORITHM.md)
 
-Далее описан `solve_all.py`.
+Далее описан `tools/solve_all.py`.
 
 ```console
-python solve_all.py TeacherTests -T 3000 -mp 4 --cpu
-python solve_all.py benchmarks/test2_boards -T 3000 -mp 4 -f
+python tools/solve_all.py TeacherTests -T 3000 -mp 4 --cpu
+python tools/solve_all.py benchmarks/test2_boards -T 3000 -mp 4 -f
 ```
 
 | Параметр | Назначение |
@@ -452,7 +452,7 @@ python tools/measure.py benchmarks/cases/20x20_seed17_1-1-1-1.txt --seconds 60 -
 | `beamprefix.py` | Дополнительные пути из истории луча. |
 | `pathsplice.py` | Локальная склейка и сокращение полных путей. |
 | `endsearch.py` | Поиск выгодного окончания в обычном режиме, удешевление окончания и внутренних участков полного ответа в обоих режимах. |
-| `solve_all.py` | Пакетное решение с общим бюджетом. |
+| `tools/solve_all.py` | Пакетное решение с общим бюджетом. |
 | `tools/` | Диагностика, измерения и профилирование. |
 | `tests/` | Автоматические проверки. |
 | `TeacherTests/` | Исходные контрольные входы, включая проверки ошибочных данных. |
