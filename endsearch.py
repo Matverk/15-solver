@@ -458,7 +458,7 @@ def _window_boards(field, costs, moves, stop, shifted_offset=None):
     return windows
 
 
-def _apply_windows(moves, proposals):
+def apply_windows(moves, proposals):
     """Собирает ORDER с самым выгодным набором совместимых замен. Без замен возвращает исходный объект."""
     if not proposals:
         return moves
@@ -527,7 +527,7 @@ def improve_inner_windows(field, costs, moves, until=None, *, shifted_offset=Non
             if saving <= 0 or not np.array_equal(checked, target):
                 raise ValueError('Не подтверждено удешевление внутреннего участка с сохранением поля')
             proposals.append((start, end, saving, path))
-    result = _apply_windows(moves, proposals)
+    result = apply_windows(moves, proposals)
     up, down, left, right = map(int, costs)
     cheap, expensive = sorted((up + down, left + right))
     axis_stop = stop - axispath.JOIN_RESERVE
@@ -538,4 +538,4 @@ def improve_inner_windows(field, costs, moves, until=None, *, shifted_offset=Non
     if result is not moves:
         windows.clear()
         windows = _window_boards(field, costs, result, axis_stop)
-    return _apply_windows(result, _axis_replacements(windows, result, costs, axis_stop))
+    return apply_windows(result, _axis_replacements(windows, result, costs, axis_stop))

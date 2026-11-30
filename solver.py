@@ -672,6 +672,15 @@ FIRST_START_SHARE = 1.25
 FINALISTS_GAP = 0.02
 FINALISTS_MAX_MOVES = 100_000
 FINALISTS_MIN_SECONDS = 180.0
+# Луч в длинных окнах последних LONG_WINDOW_SUFFIX ходов ответа -f на полях от LONG_WINDOW_MIN_CELLS клеток: в конце
+# пути остаются лишние обходы длиннее окон перебора (до 48 ходов). На записанных путях решений 7 полей 20 x 20 -
+# 40 x 40 он вместе с повтором последних этапов повысил F на пяти: +809 и +244 на 20 x 20, +74, +58 и +34 на
+# 30 x 30, 40 x 40 и 36 x 40, - и занял 3-23 с. На 16 x 16 луч по всему пути ничего не нашёл. Окна перекрываются
+# на две трети, проход с заменами повторяется
+LONG_WINDOW_MIN_CELLS = 20 * 20
+LONG_WINDOW_SUFFIX = 3000
+LONG_WINDOW_LENGTHS = (100, 150)
+LONG_WINDOW_WIDTH = 4000
 # True - предел времени оборвал хотя бы один поиск или способ решения
 interrupted = False
 # какой способ решения дал ответ solve (его выводит main.py): вариант сборки или жадной установки (_solve_general),
@@ -686,6 +695,7 @@ STAGE_COLUMN_ORDER = 'Поиск окончания по порядку фише
 STAGE_FULL_TAIL = 'Удешевление окончания полной сборки'
 STAGE_INNER_WINDOWS = 'Удешевление внутренних участков пути'
 STAGE_LOOP_SWAP = 'Перестановка замкнутых обходов'
+STAGE_LONG_WINDOWS = 'Луч в длинных окнах конца пути'
 STAGE_REBUILD = 'Пересборка конца пути'
 STAGE_PATH_WINDOWS = 'Удешевление окон по всему пути'
 ROUNDS_METHOD = 'Лучевой поиск со сборкой линий'
@@ -1644,7 +1654,8 @@ def solve(field, costs, rounds=True, force=False):
         if rounds and not finished:
             # Только после обязательной достройки известен конец всего ORDER, включая поле для обратного хода.
             moves = _finish_answer(field, costs, moves, until, improvements)
-        answer_improvements = tuple(improvements)
+        # После удачных длинных окон последние этапы выполняются второй раз
+        answer_improvements = tuple(dict.fromkeys(improvements))
         return moves
     finally:
         _force = previous
@@ -1750,6 +1761,14 @@ def _solve(field, costs, rounds=True, improvements=None, finished=None):
             best, method, stages = polished
             improvements += stages
             finished += (STAGE_REBUILD, STAGE_PATH_WINDOWS)
+        if (options and pool is not None and field.size >= LONG_WINDOW_MIN_CELLS
+                and (deadline is None or _time_left() > FINALISTS_MIN_SECONDS + reserve)):
+            improved = _improve_long_windows(field, costs, best, pool)
+            if improved is not best:
+                best = improved
+                improvements.append(STAGE_LONG_WINDOWS)
+                # Новый конец открывает замены и обычным окнам: на готовых 30 x 30 и 40 x 40 ещё +22 и +20 F
+                finished.clear()
     finally:
         reserve = outer
         if pool is not None:
@@ -1820,6 +1839,81 @@ def _polish_answer(field, costs, best, method, rounds, solvable, improvements):
         if solvable:
             best = _polish_full_answer(field, costs, best, until, improvements, placed=stats.placed)
     return best, method
+
+
+def _improve_long_windows(field, costs, moves, pool):
+    """Удешевляет лучом длинные окна последних LONG_WINDOW_SUFFIX ходов полного пути moves в процессах pool. Конечное
+    поле не меняется. Если замен нет, путь неполный или пул отказал, возвращает moves."""
+    cut = max(0, len(moves) - LONG_WINDOW_SUFFIX)
+    start, _ = ch.apply_order(field, moves[:cut])
+    original = tail = list(moves[cut:])
+    before = ch.check_order(start, costs, tail)
+    if before.placed != field.size - 1:
+        return moves
+    for length in LONG_WINDOW_LENGTHS:
+        while len(tail) >= length and (deadline is None or _time_left() > FINALISTS_MIN_SECONDS / 2 + reserve):
+            starts = list(range(0, len(tail) - length, length // 3)) + [len(tail) - length]
+            # Соседние окна попадают к разным процессам: у хвоста они примерно одинаковой трудности
+            tasks = [('Окна', _long_window_paths, (tail, starts[i::workers], length)) for i in range(workers)]
+            try:
+                results = _run(start, costs, tasks, pool, heading=STAGE_LONG_WINDOWS)
+            except Exception:   # отказ пула не должен стоить готового ответа
+                results = []
+            improved = endsearch.apply_windows(tail, [p for found in results if found for p in found])
+            if improved is tail:
+                break
+            tail = improved
+    if tail is original:
+        return moves
+    after = ch.check_order(start, costs, tail)
+    if after.cost >= before.cost or not np.array_equal(after.final_field, before.final_field):
+        raise ValueError('Не подтверждено удешевление длинных окон с сохранением поля')
+    return list(moves[:cut]) + tail
+
+
+def _long_window_paths(field, costs, moves, starts, length):
+    """Ищет лучом замены окон по length ходов пути moves от поля field, которые начинаются с ходов starts
+    (по возрастанию). Возвращает список (начало, конец, экономия, ходы) для endsearch.apply_windows."""
+    found = []
+    board, done = field, 0
+    for start in starts:
+        if _late():
+            break
+        board, _ = ch.apply_order(board, moves[done:start])
+        done, window = start, moves[start:start + length]
+        target, counts = ch.apply_order(board, window)
+        path = _beam_window(board, target, window)
+        if path:
+            end, new_counts = ch.apply_order(board, path)
+            saving = ch.move_cost(costs, counts) - ch.move_cost(costs, new_counts)
+            if saving > 0 and np.array_equal(end, target):
+                found.append((start, start + len(window), saving, path))
+    return found
+
+
+def _beam_window(board, target, moves):
+    """Ищет лучом путь короче moves от расположения board к target. Двигаются только фишки прямоугольника, который
+    прошла свободная клетка, и ещё одной линии с каждой стороны. Цены при поиске единичные: при разных ценах луч
+    застревает на дешёвой оси, а путь всё равно отбирается по исходным. Возвращает список ходов или None."""
+    rows, cols = board.shape
+    y, x = map(int, np.argwhere(board == EMPTY)[0])
+    ys, xs = [y], [x]
+    for _, direction in moves:
+        dy, dx = ud.intdir2blank_offset[direction]
+        y, x = y - dy, x - dx
+        ys.append(y)
+        xs.append(x)
+    region = np.s_[max(0, min(ys) - 1):min(rows, max(ys) + 2), max(0, min(xs) - 1):min(cols, max(xs) + 2)]
+    goal = target[region].ravel()
+    home = np.flatnonzero(goal != EMPTY)
+    numbers = {int(goal[q]): k for k, q in enumerate(home, 1)}
+    start = np.array([EMPTY if t == EMPTY else numbers[t] for t in board[region].ravel().tolist()])
+    trial = Board(start.reshape(target[region].shape), UNIT_COSTS)
+    beam(trial, states=BEAM_STATES_PER_CELL * 10**6, max_width=LONG_WINDOW_WIDTH, even=True, levels=len(moves) - 1,
+         stall=len(moves), goal_home=home)
+    if not trial.moves or any(trial.pos[k] != q for k, q in enumerate(home, 1)):
+        return None
+    return [[int(goal[home[t - 1]]), d] for t, d in trial.moves]
 
 
 def _path_windows_fit(field):
@@ -3694,7 +3788,8 @@ class _BeamReturn:
 
 
 def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pull=0.0, even=False, spread=0,
-         levels=None, until=None, gpu=False, reach=0, stall=BEAM_STALL, recovery=None, divert=(0, 0)):
+         levels=None, until=None, gpu=False, reach=0, stall=BEAM_STALL, recovery=None, divert=(0, 0),
+         goal_home=None):
     """Лучевой поиск по всему полю: ход за ходом остаются «ширина» лучших расположений по оценке - сумме
     взвешенных расстояний фишек до мест плюс конфликты в линиях (фишки своей строки в обратном порядке: все,
     кроме самой длинной упорядоченной цепочки, выйдут из строки и вернутся - ход вверх и ход вниз; то же
@@ -3734,6 +3829,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     не входят, луч двигает их свободно и ставит на места близкие (поле, где полная сборка не окупается, REACH_*);
     ширина луча и ходы по плану (until) - по сумме расстояний только таких фишек. stall - поиск кончается, если
     лучшая оценка столько ходов подряд не улучшалась
+    goal_home - клетки, куда должны приехать фишки 1, 2, ... вместо своих мест: поиск к любому расположению.
     При повторе divert=(уровень, число) заменяет штатный набор этого уровня следующей группой
     уникальных расположений с той же квотой. recovery сравнивает один такой повтор после остановки.
     Все расположения уровня обрабатываются сразу, массивами numpy: в 5-6 раз быстрее, чем по одному.
@@ -3774,7 +3870,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     if n * (distance + v_pen + h_pen) + pull_bound > INT64_MAX // 2:
         return 0
     row_of, col_of = board.row_of, board.col_of
-    home = list(range(n-1))     # home[k] - клетка, куда должна приехать фишка номер k
+    home = list(range(n-1) if goal_home is None else goal_home)    # home[k] - клетка, куда должна приехать фишка номер k
     if defect is not None:
         home[defect] = n-1
     home_r = np.array([row_of[q] for q in home] + [-1], np.int64)     # у свободной клетки -1
