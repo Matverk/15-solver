@@ -1292,6 +1292,35 @@ class TestBigVariants(unittest.TestCase):
         near = scrambled_field(rng, 48, 50, 30)
         self.assertEqual(self.large_plan(near), self.large_plan(near, gpu=False))
 
+    def test_force_gpu_below_48_plan(self):
+        """На плотном поле меньше 48 x 48 долгий параллельный -f добавляет один широкий поиск CUDA, остальной план прежний."""
+        rng = random.Random(291126)
+        k, spread = max(sv.ROUNDS_SPREAD_RUNS)
+        for rows, cols in ((12, 12), (20, 20), (12, 40), (47, 49)):
+            field = next(f for f in (random_field(rng, rows, cols) for _ in range(20)) if ch.is_solvable(f))
+            unit = sv._unit_width(field)
+            for prices in ((1, 1, 1, 1), (0, 6, 1, 3), (0, 0, 0, 0)):
+                with self.subTest(shape=field.shape, prices=prices):
+                    cpu, plan = (self.large_plan(field, gpu=gpu, prices=prices) for gpu in (False, True))
+                    self.assertEqual(plan[:-1], cpu)
+                    kind, param = plan[-1]
+                    self.assertEqual((kind, param[:5], param[6:]),
+                                     ('rounds', (k, field.size, sv.ROUNDS_SWEEPS, True, spread), (True,)))
+                    self.assertLessEqual(param[5] * unit, sv.GPU_MID_WIDTH)
+                    self.assertGreater((param[5] + 1) * unit, sv.GPU_MID_WIDTH)
+        for options in ({'force': False}, {'parallel': False}, {'seconds': 900}, {'seconds': None}):
+            with self.subTest(options=options):
+                gpu_plan = [t for t in self.large_plan(field, **options) if t[0] != 'reach_gpu']
+                self.assertEqual(gpu_plan, self.large_plan(field, gpu=False, **options))
+        with mock.patch.object(sv, 'opencl_device', '0:0'):
+            self.assertEqual(self.large_plan(field), self.large_plan(field, gpu=False))
+        near = scrambled_field(rng, 30, 30, 30)
+        half = scrambled_field(rng, 20, 20, 0)
+        half[:8] = half[:8, ::-1].copy()
+        self.assertFalse(sv.nearly_solved(half))
+        for local in (near, half):      # близкое к цели и наполовину собранное поле
+            self.assertEqual(self.large_plan(local), self.large_plan(local, gpu=False))
+
     def test_force_plain_rounds_by_field(self):
         """Обычные лучи сохраняются на узких и компактных локальных полях независимо от цен."""
         rng = random.Random(67)
