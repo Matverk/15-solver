@@ -474,7 +474,7 @@ python tools/measure.py benchmarks/cases/20x20_seed17_1-1-1-1.txt --seconds 60 -
 python -m unittest discover -s tests -p test_force.py
 python -m unittest discover -s tests -p test_candidate_streaming.py
 python -m unittest discover -s tests -p test_best_candidates.py
-python -m unittest discover -s tests -p test_beam_prefix.py
+python -m unittest discover -s tests -p test_beam.py
 python -m unittest discover -s tests -p test_endsearch.py
 python -m unittest discover -s tests -p test_fastwindow.py
 python -m unittest discover -s tests -p test_methods.py
