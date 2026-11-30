@@ -50,6 +50,46 @@ class TestBeamPrefix(unittest.TestCase):
                         result = ch.check_order(field, costs, bp.moves_from(field, tracker.path))
                         self.assertEqual(result.target - initial, tracker.record_value)
 
+    def test_pruned_history_keeps_live_paths(self):
+        """Чистка истории оставляет прежними пути всех расположений последнего уровня и лучшего, а записей меньше."""
+        rng = np.random.default_rng(1130)
+        pruned = committed = 0
+        for kind in (np.uint16, np.uint32):
+            for spread in (2, 12):      # пути сходятся к общему предку быстро и медленно
+                reference, parents, common = [], [], bytearray()
+                best, size = (0, 0, 0, 0), 1
+                for depth in range(1, 151):
+                    previous, size = size, int(rng.integers(40, 80))
+                    owners = np.sort(rng.integers(0, spread, size) * previous // spread + rng.integers(0, 2, size))
+                    owners = np.minimum(owners, previous - 1)
+                    links = (owners * 4 + rng.integers(0, 4, size)).astype(kind)
+                    reference.append(links)
+                    parents.append(links.copy())
+                    if rng.random() < 0.1:
+                        best = 0, 0, depth, int(rng.integers(size))
+                    if rng.random() < 0.2:
+                        known = sv._commit_parents(parents, common, best, size)
+                        self.assertEqual(known, len(common))
+                        nodes = [(depth, index) for index in range(size)] + [best[2:]] * bool(best[2])
+                        for node in nodes:
+                            self.assertEqual(bp.directions(parents, common, *node),
+                                             bp.directions(reference, bytearray(), *node))
+                        held = parents[len(common):]
+                        self.assertTrue(all(level is None for level in parents[:len(common)]))
+                        self.assertLessEqual(sum(map(len, held)), sum(map(len, reference[len(common):])))
+                        pruned += sum(isinstance(level, sv._Ancestors) for level in held)
+                        committed = max(committed, len(common))
+        self.assertGreater(pruned, 100)
+        self.assertGreater(committed, 50)
+
+    def test_history_pause_depends_on_what_is_left(self):
+        """Чистка повторяется не чаще заданного и не раньше, чем новых записей станет намного больше оставшихся."""
+        levels = [None, None, np.zeros(30), np.zeros(70)]
+        with mock.patch.object(sv, 'BEAM_COMMIT_PAYBACK', 32):
+            self.assertEqual(sv._commit_pause(levels, bytearray(2), 10, 5), 320)
+            self.assertEqual(sv._commit_pause(levels, bytearray(2), 10, 500), 500)
+            self.assertEqual(sv._commit_pause(levels[:2], bytearray(2), 10, 5), 5)
+
     def test_original_board_only(self):
         """Проба ширины и поиск с изменённой доски сохраняют возможность захватить исходный луч."""
         field = np.array([[1, 2, 3], [4, -1, 5]])

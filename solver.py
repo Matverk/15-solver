@@ -289,6 +289,11 @@ BEAM_COMMIT_LEVELS = 4096
 # у луча шире BEAM_MAX_WIDTH (второй раз варианта ROUNDS_AUTO) - через каждые BEAM_COMMIT_STATES / ширина ходов:
 # родителей между записями - не больше, чем у самого широкого обычного луча
 BEAM_COMMIT_STATES = BEAM_COMMIT_LEVELS * BEAM_MAX_WIDTH
+# У широкого луча с небольшим разнообразием пути сходятся лишь через тысячи ходов: на 30 x 30 луч в 500 тыс. занял
+# 23 ГиБ. Поэтому от старых уровней остаются только предки нынешних расположений (_Ancestors), и там же стало
+# 1,1 ГиБ. Следующая чистка - когда новых записей станет в BEAM_COMMIT_PAYBACK раз больше оставшихся: при 32 она
+# занимала 3-6% времени широкого поиска
+BEAM_COMMIT_PAYBACK = 64
 # лучевой поиск на numpy (без numba): на поле до BEAM_TABLE_CELLS клеток расстояния фишек до мест и вклады в хеш
 # берутся из таблиц n x n, на большем - считаются (таблицы заняли бы на 60 x 60 по 100 МБ); fastbeam считает всегда
 BEAM_TABLE_CELLS = 1024
@@ -3956,8 +3961,8 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         if (int(H[i]), int(G[i])) < best[:2]:
             best = (int(H[i]), int(G[i]), len(parents), i)
         if len(parents) >= commit_at:
-            lag = len(parents) - _commit_parents(parents, common, best, len(sel), prefix)
-            commit_at = len(parents) + max(every, lag)
+            _commit_parents(parents, common, best, len(sel), prefix)
+            commit_at = len(parents) + _commit_pause(parents, common, width, every)
     if seen:
         seen.release()
     if prefix is not None:
@@ -3979,10 +3984,34 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     return len(parents)
 
 
+class _Ancestors:
+    """Уровень parents (beam), где остались родители только тех расположений, у которых есть потомки в последнем
+    уровне. Расположения по-прежнему выбираются по своим номерам в уровне."""
+
+    def __init__(self, index, links):
+        """index - номера оставшихся расположений по возрастанию, links - их родители и ходы."""
+        self.index, self.links = index, links
+
+    def __len__(self):
+        return len(self.links)
+
+    def __getitem__(self, index):
+        """Родители и ходы расположений с номерами index (число или массив номеров, все они остались)."""
+        return self.links[np.searchsorted(self.index, index)]
+
+
+def _commit_pause(parents, common, width, every):
+    """Через сколько ходов луча шириной width снова вызвать _commit_parents: не чаще чем через every ходов
+    и не раньше, чем новых записей родителей станет в BEAM_COMMIT_PAYBACK раз больше, чем осталось после него"""
+    held = sum(map(len, parents[len(common):]))
+    return max(every, BEAM_COMMIT_PAYBACK * held // width)
+
+
 def _commit_parents(parents, common, best, size, prefix=None):
     """Общее начало путей beam: от size расположений последнего уровня и лучшего расположения best (оценка, стоимость,
     номер хода, номер в уровне) назад по родителям, пока не останется один предок; ходы до него дописываются в common
-    (там - ходы от начала поиска), а родители их уровней в parents забываются (None). Возвращает число ходов в common"""
+    (там - ходы от начала поиска), а родители их уровней в parents забываются (None). На остальных уровнях, где
+    предков не больше половины, остаются только они (_Ancestors). Возвращает число ходов в common"""
     if prefix is not None:
         prefix.preserve(parents, common)
     depth, live = len(parents), np.arange(size)
@@ -3991,7 +4020,13 @@ def _commit_parents(parents, common, best, size, prefix=None):
             live = np.union1d(live, [best[3]])
         if len(live) == 1 and depth <= best[2]:
             break
-        live = np.unique(parents[depth-1][live] >> 2)
+        links = parents[depth-1]
+        if isinstance(links, _Ancestors) and 1 < len(live) == len(links):
+            return len(common)      # предки те же, что при прошлом вызове, и раньше них ничего не изменилось
+        kept = links[live]
+        if 2 * len(live) <= len(links):
+            parents[depth-1] = _Ancestors(live.astype(np.uint32), kept)
+        live = _sorted_unique(kept >> 2)
         depth -= 1
     steps, i = bytearray(), int(live[0])
     for d in range(depth, len(common), -1):
@@ -4069,8 +4104,8 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
             limit = adapt.step(len(parents), int(plen[:steps].sum()))
         if len(parents) >= commit_at:
             best = tuple(int(v) for v in info[fastbeam.BEST_H:fastbeam.BEST_I + 1])
-            lag = len(parents) - _commit_parents(parents, common, best, int(info[fastbeam.SIZE]), prefix)
-            commit_at = len(parents) + max(every, lag)
+            _commit_parents(parents, common, best, int(info[fastbeam.SIZE]), prefix)
+            commit_at = len(parents) + _commit_pause(parents, common, width, every)
         if t < 0.005:
             batch = min(2 * batch, FAST_BEAM_BATCH, max(1, (1 << 22) // width))
         elif t > 0.02:
@@ -4117,8 +4152,8 @@ def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, C, sums, off
         if adapt:
             adapt.step(len(parents), int(plen[:steps].sum()))
         if len(parents) >= commit_at:
-            lag = len(parents) - _commit_parents(parents, common, run.best(), int(plen[-1]), prefix)
-            commit_at = len(parents) + max(every, lag)
+            _commit_parents(parents, common, run.best(), int(plen[-1]), prefix)
+            commit_at = len(parents) + _commit_pause(parents, common, width, every)
         if t < 0.02:
             batch = min(2 * batch, GPU_BEAM_BATCH)
         elif t > 0.1:
