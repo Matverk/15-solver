@@ -14,8 +14,8 @@ LEFT, RIGHT, UP, DOWN = ud.LEFT_IVAL, ud.RIGHT_IVAL, ud.UP_IVAL, ud.DOWN_IVAL
 LENGTHS = (32, 48)      # окна по 64 хода за тот же срок в сумме дали меньше
 SECONDS = 15.0
 STEP = 8                # на столько ходов сдвигается начало окна, если замены не нашлось
-# Первый проход быстро проверяет весь путь, следующие тратят остаток срока на более глубокий перебор тех же окон.
-# Верхний предел не даёт тратить весь срок на короткий путь, где глубокий перебор уже ничего не находит
+# Первые проходы быстро проверяют весь путь. Когда они ничего не дают, предел растёт, и остаток срока уходит
+# на более глубокий перебор. Верхний предел не даёт тратить весь срок на короткий путь, где он уже ничего не находит
 START_NODES = 400_000
 NODES_GROWTH = 4
 MAX_NODES = START_NODES * NODES_GROWTH**3
@@ -24,6 +24,7 @@ CALL_SECONDS = 0.5
 CALL_NODES = 1000
 FIRST_PACE = 10_000_000     # узлов в секунду, пока скорость не измерена: заведомо меньше обычной
 PACE_SECONDS = 0.01         # по более короткому счёту скорость не определить
+EXHAUSTED = float('inf')    # окно перебрано целиком: больший предел узлов ничего не даст
 # Цена окна и нижняя оценка остатка вместе не больше нескольких сотен самых дорогих ходов
 PRICE_LIMIT = int(np.iinfo(np.int64).max) // 1024
 
@@ -219,11 +220,25 @@ class _Pace:
         self.seconds += seconds
 
 
-def _sweep(cells, blank, dirs, cols, prices, nodes, stop, pace):
+def _price(dirs, prices):
+    """Цена ходов dirs в целых числах любой величины. prices - цены по номеру направления."""
+    return sum(price * int(n) for price, n in zip(prices, np.bincount(dirs, minlength=len(prices))))
+
+
+def _replay(cells, blank, dirs, cols):
+    """Выполняет dirs от расположения cells (не меняется). Возвращает (конечное расположение, список ходов)."""
+    final, tiles = cells.copy(), np.empty(len(dirs), np.int64)
+    advance(final, blank, dirs, cols, tiles)
+    return final, np.column_stack((tiles, dirs)).tolist()
+
+
+def _sweep(cells, blank, dirs, cols, prices, nodes, stop, pace, tried):
     """Один проход окон LENGTHS по dirs от расположения cells (меняется) до срока stop по time.monotonic().
 
     Найденная замена применяется сразу и поиск повторяется с того же места: оба конца окна остаются прежними.
-    Возвращает (направления, экономию, сработал ли в каком-то окне предел узлов)."""
+    В tried для окна без замены пишется пройденный предел узлов. Ключ - пустая клетка в начале и направления:
+    остальные фишки на перебор не влияют, поэтому повторять его стоит только с заметно большим пределом.
+    Возвращает (направления, экономию, осталось ли окно, перебранное не целиком)."""
     rows = len(cells) // cols
     up, down, left, right = (prices[d] for d in (UP, DOWN, LEFT, RIGHT))
     inverse, labels = np.empty(len(cells) + 1, np.int64), np.empty(len(cells), np.int64)
@@ -239,11 +254,16 @@ def _sweep(cells, blank, dirs, cols, prices, nodes, stop, pace):
             if now >= stop:
                 return dirs, saved, True
             window = dirs[start:start + length]
-            cost = sum(prices[d] * int(n) for d, n in enumerate(np.bincount(window, minlength=len(prices))))
+            limit = pace.limit(nodes, stop - now)
+            key = blank, window.tobytes()
+            before = tried.get(key, 0)
+            if 2 * before > limit:
+                limited = limited or before < EXHAUSTED
+                continue
+            cost = _price(window, prices)
             target = cells.copy()
             advance(target, blank, window, cols, no_tiles)
             relabel(cells, target, inverse, labels)
-            limit = pace.limit(nodes, stop - now)
             begun = time.perf_counter()
             size, price, visits, cut = search(labels, rows, cols, blank, up, down, left, right, cost, len(window),
                                               limit, out)
@@ -254,15 +274,19 @@ def _sweep(cells, blank, dirs, cols, prices, nodes, stop, pace):
                 saved += cost - int(price)
                 found = True
                 break
+            tried[key] = limit if cut else EXHAUSTED
         if not found:
             blank = advance(cells, blank, dirs[start:start + STEP], cols, no_tiles)
             start += STEP
     return dirs, saved, limited
 
 
-def improve_windows(field, costs, moves, until=None):
+def improve_windows(field, costs, moves, until=None, reorder=None):
     """Удешевляет окна по всему полному ORDER moves поля field в ценах costs (U, D, L, R), не меняя конечного поля.
 
+    reorder(field, costs, moves, срок) - другое удешевление всего пути допустимыми ходами, которое сохраняет
+    конечное поле (или None): advance не проверяет границы поля.
+    Оно чередуется с проходами окон: каждое открывает замены для другого, пока оба не перестанут их находить.
     Этап занимает до SECONDS секунд и кончается не позже until (time.monotonic(); None - без внешнего срока).
     Если замен нет, ответ неполный, срок вышел или цены не помещаются в int64, возвращает исходный moves."""
     begun = time.monotonic()
@@ -280,27 +304,33 @@ def improve_windows(field, costs, moves, until=None):
     advance(goal, blank, dirs, cols, np.empty(0, np.int64))
     if not np.array_equal(goal[:-1], np.arange(1, field.size)):
         return moves
-    counts = np.bincount(dirs, minlength=len(prices))
-    cost = sum(price * int(n) for price, n in zip(prices, counts))
+    cost = _price(dirs, prices)
     # Восстановление списка ходов занимает не больше времени, чем его разбор: у длинного ORDER это секунды
-    stop -= 2 * (time.monotonic() - begun)
+    rebuild = 2 * (time.monotonic() - begun)
+    stop -= rebuild
 
-    pace, total, nodes = _Pace(), 0, START_NODES
+    pace, tried, total, nodes = _Pace(), {}, 0, START_NODES
     while time.monotonic() < stop:
-        dirs, saved, limited = _sweep(first.copy(), blank, dirs, cols, prices, nodes, stop, pace)
+        dirs, saved, limited = _sweep(first.copy(), blank, dirs, cols, prices, nodes, stop, pace, tried)
+        if reorder is not None and time.monotonic() + rebuild < stop:
+            order = _replay(first, blank, dirs, cols)[1]
+            changed = reorder(field, costs, order, stop)
+            if changed is not order:
+                before = _price(dirs, prices)
+                dirs = np.asarray(changed).reshape(-1, 2)[:, 1].astype(np.int8)
+                saved += before - _price(dirs, prices)
         total += saved
-        if not saved and (not limited or nodes >= MAX_NODES):
-            break       # перебор этих же окон с тем же пределом повторил бы прежний результат
-        nodes = min(nodes * NODES_GROWTH, MAX_NODES)
+        if not saved:
+            # Окна с тем же пределом уже проверены. Глубже искать есть смысл, только если что-то осталось
+            if not limited or nodes >= MAX_NODES:
+                break
+            nodes = min(nodes * NODES_GROWTH, MAX_NODES)
     if not total:
         return moves
 
-    final, tiles = first.copy(), np.empty(len(dirs), np.int64)
-    advance(final, blank, dirs, cols, tiles)
-    counts = np.bincount(dirs, minlength=len(prices))
-    price = sum(p * int(n) for p, n in zip(prices, counts))
-    if not np.array_equal(final, goal) or price != cost - total:
+    final, result = _replay(first, blank, dirs, cols)
+    if not np.array_equal(final, goal) or _price(dirs, prices) != cost - total:
         # Этап последний: ошибка в замене не должна стоить уже готового проверенного ответа
         warnings.warn('Удешевление окон не подтвердилось, оставлен прежний ORDER', RuntimeWarning, stacklevel=2)
         return moves
-    return np.column_stack((tiles, dirs)).tolist()
+    return result

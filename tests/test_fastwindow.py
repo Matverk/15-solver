@@ -166,6 +166,64 @@ class PathWindows(unittest.TestCase):
         self.assertEqual(pace.limit(10**12, 0.0), fw.CALL_NODES)
         self.assertEqual(pace.limit(5000, 10), 5000)
 
+    def test_windows_are_not_searched_again_with_the_same_limit(self):
+        """Окно без замены проверяется снова только с заметно большим пределом, перебранное целиком - никогда."""
+        field, moves = walk(random.Random(9), 5, 6, 300)
+        cells = field.ravel().astype(np.int64)
+        blank = int(np.flatnonzero(cells < 0)[0])
+        prices = [0, 1, 1, 1, 1]
+        pace = mock.Mock()
+        pace.limit.side_effect = lambda nodes, left: nodes
+        tried = {}
+
+        def sweep(dirs, nodes):
+            """Возвращает результат прохода и пределы узлов всех его переборов."""
+            with mock.patch.object(fw, 'search', wraps=fw.search) as search:
+                result = fw._sweep(cells.copy(), blank, dirs, 6, prices, nodes, float('inf'), pace, tried)
+            return result, [call.args[-2] for call in search.call_args_list]
+
+        dirs, saved = np.array([d for _, d in moves], np.int8), 1
+        while saved:
+            (dirs, saved, limited), _ = sweep(dirs, 300)
+        self.assertTrue(limited)
+        cut = sum(limit == 300 for limit in tried.values())
+        self.assertGreater(cut, 0)
+        self.assertIn(fw.EXHAUSTED, tried.values())
+        for nodes in (300, 100, 599):
+            (same, saved, limited), calls = sweep(dirs, nodes)
+            self.assertIs(same, dirs)
+            self.assertEqual((saved, limited, calls), (0, True, []))
+        (_, _, _), calls = sweep(dirs, 600)
+        self.assertEqual(set(calls), {600})
+        self.assertLessEqual(len(calls), cut + 1)      # плюс окно, изменившееся после найденной замены
+
+    def test_reorder_alternates_with_windows(self):
+        """Перестановка обходов идёт после каждого прохода, и вместе способы дают не меньше, чем одни окна."""
+        field, moves = walk(random.Random(30), 6, 7, 900)
+        costs = np.array([3, 1, 2, 5])
+        before = ch.check_order(field, costs, moves)
+        orders = []
+
+        def reorder(f, c, order, until):
+            """Запоминает пути, переданные перестановке."""
+            orders.append(order)
+            return endsearch.improve_closed_loops(f, c, order, until)
+
+        with mock.patch.multiple(fw, MAX_NODES=5000, START_NODES=5000):
+            alone = ch.check_order(field, costs, fw.improve_windows(field, costs, moves))
+            result = fw.improve_windows(field, costs, moves, None, reorder)
+        after = ch.check_order(field, costs, result)
+        np.testing.assert_array_equal(after.final_field, before.final_field)
+        self.assertLess(after.cost, alone.cost)
+        self.assertGreater(len(orders), 1)
+        prices = [ch.check_order(field, costs, order).cost for order in orders]
+        self.assertEqual(prices, sorted(prices, reverse=True))
+        with mock.patch.object(fw, '_sweep', side_effect=lambda cells, blank, dirs, *args: (dirs, 0, False)), \
+                self.assertWarnsRegex(RuntimeWarning, 'не подтвердилось'):
+            # Ходы допустимы, но путь кончается другим полем
+            self.assertIs(fw.improve_windows(field, costs, moves, None, lambda f, c, order, until:
+                                             order[:-2] if len(order) == len(moves) else order), moves)
+
     def test_deadline_stops_sweep_and_keeps_found_savings(self):
         """Срок проверяется перед каждым окном. Замены до него остаются, проходы после него не начинаются."""
         field, moves = walk(random.Random(30), 5, 8, 600)
@@ -198,8 +256,9 @@ class PathWindows(unittest.TestCase):
             order.append('rebuild')
             return m
 
-        def windows(f, c, m, until):
+        def windows(f, c, m, until, reorder):
             order.append('windows')
+            self.assertIs(reorder, endsearch.improve_closed_loops)
             return m[:]
 
         with mock.patch.multiple(sv, deadline=None), mock.patch.object(sv, '_solve', return_value=moves), \
@@ -210,7 +269,7 @@ class PathWindows(unittest.TestCase):
             self.assertEqual(order, ['rebuild', 'windows'])
             self.assertEqual(sv.answer_improvements, (sv.STAGE_PATH_WINDOWS,))
             warm.assert_called_once_with()
-            improve.side_effect = lambda f, c, m, until: m
+            improve.side_effect = lambda f, c, m, until, reorder: m
             sv.solve(field, fees, force=True)
             self.assertEqual(sv.answer_improvements, ())
             for options in ({'rounds': False}, {'missing': True}):
