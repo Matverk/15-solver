@@ -19,6 +19,7 @@ run_plan = sv._run_candidate_plan
 run_tasks = sv._run
 outer_field = None
 outer_costs = None
+stage_running = False   # сейчас идёт этап, который печатает report_polish
 
 
 def numbered_plan(costs, plan):
@@ -115,12 +116,19 @@ def print_polish(title, before, after, old_length, new_length, elapsed, details=
 
 
 def report_polish(operation, title, field, costs, moves, *args, **kwargs):
-    """Применяет operation к moves, печатает F внешней доски до и после доводки в исходных ценах."""
-    if field is not outer_field or kwargs.get('shifted_offset') is not None:
+    """Применяет operation к moves, печатает F внешней доски до и после доводки в исходных ценах.
+
+    Этап, вызванный из другого, отдельно не печатается: окна по всему пути много раз переставляют обходы."""
+    global stage_running
+    if stage_running or field is not outer_field or kwargs.get('shifted_offset') is not None:
         return operation(field, costs, moves, *args, **kwargs)
     before = sv._score(field, costs, moves, allow_partial=True)
     begun = time.monotonic()
-    result = operation(field, costs, moves, *args, **kwargs)
+    stage_running = True
+    try:
+        result = operation(field, costs, moves, *args, **kwargs)
+    finally:
+        stage_running = False
     elapsed = time.monotonic() - begun
     after = before if result is moves else sv._score(field, costs, result, allow_partial=True)
     print_polish(title, before, after, len(moves), len(result), elapsed)

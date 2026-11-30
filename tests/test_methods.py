@@ -94,6 +94,23 @@ class MethodsReport(unittest.TestCase):
             methods.report_polish(rebuild, 'Вложенные окна', field, costs, detour, 15.0, shifted_offset=0)
         self.assertIn('Пересборка | F 297 -> 299 (+2)', output.getvalue())
         self.assertNotIn('Вложенные окна', output.getvalue())
+        output = io.StringIO()
+
+        def outer(f, c, m):
+            """Вызывает внутри себя другой этап, как окна по всему пути - перестановку обходов."""
+            return methods.report_polish(lambda f, c, m: direct, 'Внутренний этап', f, c, m)
+
+        def broken(f, c, m):
+            """Прерывает этап ошибкой."""
+            raise RuntimeError('сбой')
+
+        with patch.object(methods, 'outer_field', field), redirect_stdout(output):
+            self.assertIs(methods.report_polish(outer, 'Внешний этап', field, costs, detour), direct)
+            with self.assertRaisesRegex(RuntimeError, 'сбой'):
+                methods.report_polish(broken, 'Сбойный этап', field, costs, detour)
+            methods.report_polish(lambda f, c, m: m, 'Следующий этап', field, costs, detour)
+        self.assertEqual([line.split(' | ')[0] for line in output.getvalue().splitlines() if line],
+                         ['[ДОВОДКА] Внешний этап', '[ДОВОДКА] Следующий этап'])
         solved = np.array([[1, 2], [3, ud.EMPTY_CELL_VALUE]])
         with patch.object(sv, 'answer_method', None), redirect_stdout(output):
             self.assertEqual(methods.report_solve(solved, costs, force=True), [])
