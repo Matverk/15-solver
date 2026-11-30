@@ -1,0 +1,282 @@
+"""Удешевление окон по всему готовому полному ORDER в машинном коде (numba). Перебор окна повторяет
+endsearch._cheaper_full_tail: те же порядок ветвей, отсечения и путь, но примерно в 50 раз быстрее, поэтому за то же
+время проверяются окна всего пути, а не только его конца.
+Нет numba - import падает с ImportError, и solver пропускает этот этап"""
+import time
+import warnings
+
+import numpy as np
+from numba import njit
+
+import defines as ud
+import endsearch
+
+LEFT, RIGHT, UP, DOWN = ud.LEFT_IVAL, ud.RIGHT_IVAL, ud.UP_IVAL, ud.DOWN_IVAL
+LENGTHS = endsearch.INNER_WINDOW_LENGTHS    # окна по 64 хода за тот же срок в сумме дали меньше
+SECONDS = endsearch.FINAL_REBUILD_SECONDS
+STEP = 8                # на столько ходов сдвигается начало окна, если замены не нашлось
+# Первый проход быстро проверяет весь путь, следующие тратят остаток срока на более глубокий перебор тех же окон.
+# Верхний предел не даёт тратить весь срок на короткий путь, где глубокий перебор уже ничего не находит
+START_NODES = endsearch.FULL_TAIL_NODE_LIMIT
+NODES_GROWTH = 4
+MAX_NODES = START_NODES * NODES_GROWTH**3
+# Внутри окна часы не проверяются, поэтому предел узлов не больше, чем успевает пройти за это время
+CALL_SECONDS = 0.5
+CALL_NODES = 1000
+FIRST_PACE = 10_000_000     # узлов в секунду, пока скорость не измерена: заведомо меньше обычной
+PACE_SECONDS = 0.01         # по более короткому счёту скорость не определить
+# Цена окна и нижняя оценка остатка вместе не больше нескольких сотен самых дорогих ходов
+PRICE_LIMIT = int(np.iinfo(np.int64).max) // 1024
+
+
+@njit(cache=True)
+def search(cells, rows, cols, blank, up, down, left, right, ceiling, max_depth, node_limit, out):
+    """Ищет путь дешевле ceiling не длиннее max_depth, после которого фишка t стоит в клетке t - 1.
+
+    cells - номера клеток цели (пустая клетка меньше нуля), после поиска расположение не определено; blank - пустая
+    клетка; цены - хода фишки вверх, вниз, влево, вправо. Направления лучшего пути пишутся в out.
+    Возвращает (длину пути или -1, его цену, число посещений, сработал ли node_limit)."""
+    vertical, horizontal = up + down, left + right
+    cheapest = min(vertical, horizontal)
+    distance = 0
+    estimate = 0
+    for pos in range(rows * cols):
+        tile = cells[pos]
+        if tile < 0 or pos == tile - 1:
+            continue
+        dy = (tile - 1) // cols - pos // cols
+        dx = (tile - 1) % cols - pos % cols
+        distance += abs(dy) + abs(dx)
+        estimate += (dy * down if dy >= 0 else -dy * up) + (dx * right if dx >= 0 else -dx * left)
+    # Рекурсия заменена явным стеком: уровень хранит состояние и упорядоченные ветви
+    size = max_depth + 2
+    at, before = np.empty(size, np.int64), np.empty(size, np.int64)
+    steps, bounds = np.empty(size, np.int64), np.empty(size, np.int64)
+    count, index = np.zeros(size, np.int64), np.zeros(size, np.int64)
+    next_bound, next_steps = np.empty((size, 4), np.int64), np.empty((size, 4), np.int64)
+    next_dir, next_cell = np.empty((size, 4), np.int64), np.empty((size, 4), np.int64)
+    path = np.empty(size, np.int8)
+    visits = 0
+    best = -1
+    for depth in range(distance, max_depth + 1, 2):
+        if estimate + (depth - distance) // 2 * cheapest >= ceiling:
+            break
+        level = 0
+        at[0], before[0], steps[0], bounds[0] = blank, -1, distance, estimate
+        enter = True
+        while True:
+            if enter:
+                if visits >= node_limit:
+                    return best, ceiling, visits, True
+                visits += 1
+                count[level] = index[level] = 0
+                if steps[level] == 0:
+                    # В цели оценка равна нулю, поэтому граница точно равна цене пути
+                    ceiling, best = bounds[level], level
+                    for i in range(level):
+                        out[i] = path[i]
+                else:
+                    z, remaining = at[level], depth - level
+                    y, x = z // cols, z % cols
+                    for d in (LEFT, RIGHT, UP, DOWN):
+                        if d == LEFT:
+                            if x + 1 >= cols:
+                                continue
+                            source = z + 1
+                        elif d == RIGHT:
+                            if x == 0:
+                                continue
+                            source = z - 1
+                        elif d == UP:
+                            if y + 1 >= rows:
+                                continue
+                            source = z + cols
+                        else:
+                            if y == 0:
+                                continue
+                            source = z - cols
+                        if source == before[level]:
+                            continue
+                        goal = cells[source] - 1
+                        if d == UP:
+                            closer = goal // cols <= y
+                        elif d == DOWN:
+                            closer = goal // cols >= y
+                        elif d == LEFT:
+                            closer = goal % cols <= x
+                        else:
+                            closer = goal % cols >= x
+                        # Шаг к цели переносит цену из оценки в оплату, шаг от цели добавляет цену пары ходов
+                        s = steps[level] - 1 if closer else steps[level] + 1
+                        b = bounds[level] if closer else \
+                            bounds[level] + (vertical if d == UP or d == DOWN else horizontal)
+                        if s < remaining and b < ceiling:
+                            k = count[level]
+                            while k > 0 and (b, s, d) < (next_bound[level, k - 1], next_steps[level, k - 1],
+                                                         next_dir[level, k - 1]):
+                                next_bound[level, k] = next_bound[level, k - 1]
+                                next_steps[level, k] = next_steps[level, k - 1]
+                                next_dir[level, k] = next_dir[level, k - 1]
+                                next_cell[level, k] = next_cell[level, k - 1]
+                                k -= 1
+                            next_bound[level, k], next_steps[level, k] = b, s
+                            next_dir[level, k], next_cell[level, k] = d, source
+                            count[level] += 1
+            k = index[level]
+            if k < count[level] and next_bound[level, k] < ceiling:
+                index[level] += 1
+                z, source = at[level], next_cell[level, k]
+                cells[z], cells[source] = cells[source], cells[z]
+                path[level] = next_dir[level, k]
+                level += 1
+                at[level], before[level] = source, z
+                steps[level], bounds[level] = next_steps[level - 1, k], next_bound[level - 1, k]
+                enter = True
+                continue
+            if level == 0:
+                break
+            level -= 1
+            z, source = at[level], at[level + 1]
+            cells[z], cells[source] = cells[source], cells[z]
+            enter = False
+    return best, ceiling, visits, False
+
+
+@njit(cache=True)
+def advance(cells, blank, dirs, cols, tiles):
+    """Выполняет в cells ходы фишек dirs, в непустой массив tiles пишет номера фишек. Возвращает пустую клетку."""
+    for k in range(len(dirs)):
+        d = dirs[k]
+        source = blank + 1 if d == LEFT else blank - 1 if d == RIGHT else blank + cols if d == UP else blank - cols
+        if len(tiles):
+            tiles[k] = cells[source]
+        cells[blank], cells[source] = cells[source], cells[blank]
+        blank = source
+    return blank
+
+
+@njit(cache=True)
+def relabel(cells, target, inverse, labels):
+    """Пишет в labels расположение cells, где номер фишки - номер её клетки в target плюс один
+    (как endsearch._cheaper_window). inverse - рабочий массив по номерам фишек."""
+    for pos in range(len(target)):
+        if target[pos] >= 0:
+            inverse[target[pos]] = pos + 1
+    for pos in range(len(cells)):
+        labels[pos] = -1 if cells[pos] < 0 else inverse[cells[pos]]
+
+
+def warm():
+    """Компилирует функции модуля или загружает их из кэша до начала отсчёта срока этапа."""
+    cells = np.array([1, 2, ud.EMPTY_CELL_VALUE, 3], dtype=np.int64)
+    target, labels = cells.copy(), np.empty(4, np.int64)
+    dirs = np.array([LEFT], dtype=np.int8)
+    advance(target, 2, dirs, 2, np.empty(0, np.int64))
+    relabel(cells, target, np.empty(5, np.int64), labels)
+    search(labels, 2, 2, 2, 1, 1, 1, 1, 2, 1, CALL_NODES, np.empty(1, np.int8))
+
+
+class _Pace:
+    """Измеренная скорость перебора: по ней предел узлов одного окна укладывается в срок."""
+
+    def __init__(self):
+        self.visits = 0
+        self.seconds = 0.0
+
+    def limit(self, nodes, left):
+        """Предел узлов окна, если нужно nodes, а до срока осталось left секунд."""
+        pace = self.visits / self.seconds if self.seconds >= PACE_SECONDS else FIRST_PACE
+        return min(nodes, max(CALL_NODES, int(pace * min(CALL_SECONDS, left))))
+
+    def add(self, visits, seconds):
+        """Учитывает перебор visits узлов за seconds секунд."""
+        self.visits += visits
+        self.seconds += seconds
+
+
+def _sweep(cells, blank, dirs, cols, prices, nodes, stop, pace):
+    """Один проход окон LENGTHS по dirs от расположения cells (меняется) до срока stop по time.monotonic().
+
+    Найденная замена применяется сразу и поиск повторяется с того же места: оба конца окна остаются прежними.
+    Возвращает (направления, экономию, сработал ли в каком-то окне предел узлов)."""
+    rows = len(cells) // cols
+    up, down, left, right = (prices[d] for d in (UP, DOWN, LEFT, RIGHT))
+    inverse, labels = np.empty(len(cells) + 1, np.int64), np.empty(len(cells), np.int64)
+    out, no_tiles = np.empty(max(LENGTHS), np.int8), np.empty(0, np.int64)
+    start = saved = 0
+    limited = False
+    while start < len(dirs):
+        found = False
+        for length in LENGTHS:
+            if start % (length // 2) >= STEP:
+                continue
+            now = time.monotonic()
+            if now >= stop:
+                return dirs, saved, True
+            window = dirs[start:start + length]
+            cost = sum(prices[d] * int(n) for d, n in enumerate(np.bincount(window, minlength=len(prices))))
+            target = cells.copy()
+            advance(target, blank, window, cols, no_tiles)
+            relabel(cells, target, inverse, labels)
+            limit = pace.limit(nodes, stop - now)
+            begun = time.perf_counter()
+            size, price, visits, cut = search(labels, rows, cols, blank, up, down, left, right, cost, len(window),
+                                              limit, out)
+            pace.add(visits, time.perf_counter() - begun)
+            limited = limited or cut
+            if size >= 0:
+                dirs = np.concatenate((dirs[:start], out[:size], dirs[start + len(window):]))
+                saved += cost - int(price)
+                found = True
+                break
+        if not found:
+            blank = advance(cells, blank, dirs[start:start + STEP], cols, no_tiles)
+            start += STEP
+    return dirs, saved, limited
+
+
+def improve_windows(field, costs, moves, until=None):
+    """Удешевляет окна по всему полному ORDER moves поля field в ценах costs (U, D, L, R), не меняя конечного поля.
+
+    Этап занимает до SECONDS секунд и кончается не позже until (time.monotonic(); None - без внешнего срока).
+    Если замен нет, ответ неполный, срок вышел или цены не помещаются в int64, возвращает исходный moves."""
+    begun = time.monotonic()
+    stop = begun + SECONDS if until is None else min(until, begun + SECONDS)
+    prices = [0] * (max(ud.intdir2costidx) + 1)
+    for direction, index in ud.intdir2costidx.items():
+        prices[direction] = int(costs[index])
+    if (begun >= stop or len(moves) < 3 or min(field.shape) < 2 or max(prices) > PRICE_LIMIT
+            or not any(prices)):
+        return moves
+    cols = field.shape[1]
+    first = field.ravel().astype(np.int64)
+    blank = int(np.flatnonzero(first == ud.EMPTY_CELL_VALUE)[0])
+    dirs = np.asarray(moves).reshape(-1, 2)[:, 1].astype(np.int8)
+    goal = first.copy()
+    advance(goal, blank, dirs, cols, np.empty(0, np.int64))
+    if not np.array_equal(goal[:-1], np.arange(1, field.size)):
+        return moves
+    counts = np.bincount(dirs, minlength=len(prices))
+    cost = sum(price * int(n) for price, n in zip(prices, counts))
+    # Восстановление списка ходов занимает не больше времени, чем его разбор: у длинного ORDER это секунды
+    stop -= 2 * (time.monotonic() - begun)
+
+    pace, total, nodes = _Pace(), 0, START_NODES
+    while time.monotonic() < stop:
+        dirs, saved, limited = _sweep(first.copy(), blank, dirs, cols, prices, nodes, stop, pace)
+        total += saved
+        if not saved and (not limited or nodes >= MAX_NODES):
+            break       # перебор этих же окон с тем же пределом повторил бы прежний результат
+        nodes = min(nodes * NODES_GROWTH, MAX_NODES)
+    if not total:
+        return moves
+
+    final, tiles = first.copy(), np.empty(len(dirs), np.int64)
+    advance(final, blank, dirs, cols, tiles)
+    counts = np.bincount(dirs, minlength=len(prices))
+    price = sum(p * int(n) for p, n in zip(prices, counts))
+    if not np.array_equal(final, goal) or price != cost - total:
+        # Этап последний: ошибка в замене не должна стоить уже готового проверенного ответа
+        warnings.warn('Удешевление окон не подтвердилось, оставлен прежний ORDER', RuntimeWarning, stacklevel=2)
+        return moves
+    return np.column_stack((tiles, dirs)).tolist()

@@ -115,6 +115,10 @@ try:
 except ImportError:
     fastpolish = None
 try:
+    import fastwindow   # удешевление окон по всему пути (тоже нужна numba)
+except ImportError:
+    fastwindow = None
+try:
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', UserWarning)
         import gpubeam      # шаги лучевого поиска на видеокарте (pip install numba-cuda[cu12] cupy-cuda12x)
@@ -652,6 +656,7 @@ STAGE_FULL_TAIL = 'Удешевление окончания полной сбо
 STAGE_INNER_WINDOWS = 'Удешевление внутренних участков пути'
 STAGE_LOOP_SWAP = 'Перестановка замкнутых обходов'
 STAGE_REBUILD = 'Пересборка конца пути'
+STAGE_PATH_WINDOWS = 'Удешевление окон по всему пути'
 ROUNDS_METHOD = 'Лучевой поиск со сборкой линий'
 ZONED_ROUNDS_METHOD = f'{ROUNDS_METHOD} (отбор по зонам)'
 _force = False     # полная сборка независимо от окупаемости; задаётся solve и передаётся процессам
@@ -1589,6 +1594,12 @@ def solve(field, costs, rounds=True, force=False):
                 answer_method = 'Поле уже собрано'
                 answer_improvements = ()
                 return []
+        # На полях точного поиска окна не нужны: там ответ обычно уже доказан и готов за секунды.
+        windows = (rounds and fastwindow is not None and min(field.shape) > 1 and field.size > EXACT_MAX_CELLS
+                   and not exact_search_fits(*field.shape))
+        if windows:
+            # Первая компиляция идёт до поисков: в конце она могла бы выйти за срок.
+            fastwindow.warm()
         moves = _solve(field, costs, rounds, improvements)
         until = None if deadline is None else deadline - POLISH_STOP_SHARE * reserve
         if _force:
@@ -1609,6 +1620,13 @@ def solve(field, costs, rounds=True, force=False):
             if improved is not moves:
                 moves = improved
                 improvements.append(STAGE_REBUILD)
+        if windows and len(moves) >= 3 and (until is None or time.monotonic() < until):
+            # Последним: этап сохраняет конечное поле и проверяет уже окончательный путь целиком.
+            _report(STAGE_PATH_WINDOWS, True)
+            improved = _window_answer(field, costs, moves, until)
+            if improved is not moves:
+                moves = improved
+                improvements.append(STAGE_PATH_WINDOWS)
         answer_improvements = tuple(improvements)
         return moves
     finally:
@@ -4710,6 +4728,16 @@ def _rebuild_answer(field, costs, moves, until=None):
     result = list(moves[:cut])
     result.extend(best)
     return result
+
+
+def _window_answer(field, costs, moves, until=None):
+    """Удешевляет окна по всему полному пути moves до срока until (fastwindow.improve_windows). Если цена пути
+    доказанно наименьшая, искать нечего: возвращает moves, чтобы не увеличивать время быстрых решений."""
+    counts = np.bincount(np.asarray(moves).reshape(-1, 2)[:, 1], minlength=max(ud.intdir2costidx) + 1)
+    price = ch.move_cost(costs, counts[[ud.strdir2int[kw] for kw in ud.DIRS_ORDER_KWS]])
+    if _full_cost_proven(field, costs, price):
+        return moves
+    return fastwindow.improve_windows(field, costs, moves, until)
 
 
 def _reverse_polish(field, costs, moves):
