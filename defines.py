@@ -3,6 +3,8 @@ from enum import Enum
 import sys
 from colorama import Fore
 
+PROGRAM_VERSION = 'development'
+
 DEFAULT_OUT_FNAME_SUFFIX = '_SOLVED.txt'
 
 TIME_LIM_ARG = ('-t', '--time')         # имя аргумента для задания времени решения
