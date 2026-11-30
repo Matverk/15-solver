@@ -1,7 +1,6 @@
-"""Удешевление окон по всему готовому полному ORDER в машинном коде (numba). Перебор окна повторяет
-endsearch._cheaper_full_tail: те же порядок ветвей, отсечения и путь, но примерно в 50 раз быстрее, поэтому за то же
-время проверяются окна всего пути, а не только его конца.
-Нет numba - import падает с ImportError, и solver пропускает этот этап"""
+"""Перебор окон готового ORDER в машинном коде (numba) и удешевление ими всего полного пути. Перебор повторяет
+endsearch._cheaper_full_tail: те же порядок ветвей, отсечения и путь, но примерно в 50 раз быстрее.
+Нет numba - import падает с ImportError: solver пропускает этап окон по всему пути, а endsearch ищет на Python"""
 import time
 import warnings
 
@@ -9,15 +8,15 @@ import numpy as np
 from numba import njit
 
 import defines as ud
-import endsearch
 
 LEFT, RIGHT, UP, DOWN = ud.LEFT_IVAL, ud.RIGHT_IVAL, ud.UP_IVAL, ud.DOWN_IVAL
-LENGTHS = endsearch.INNER_WINDOW_LENGTHS    # окна по 64 хода за тот же срок в сумме дали меньше
-SECONDS = endsearch.FINAL_REBUILD_SECONDS
+# Своими константами модуль не зависит от endsearch: тот сам вызывает отсюда перебор, импорт был бы круговым
+LENGTHS = (32, 48)      # окна по 64 хода за тот же срок в сумме дали меньше
+SECONDS = 15.0
 STEP = 8                # на столько ходов сдвигается начало окна, если замены не нашлось
 # Первый проход быстро проверяет весь путь, следующие тратят остаток срока на более глубокий перебор тех же окон.
 # Верхний предел не даёт тратить весь срок на короткий путь, где глубокий перебор уже ничего не находит
-START_NODES = endsearch.FULL_TAIL_NODE_LIMIT
+START_NODES = 400_000
 NODES_GROWTH = 4
 MAX_NODES = START_NODES * NODES_GROWTH**3
 # Внутри окна часы не проверяются, поэтому предел узлов не больше, чем успевает пройти за это время
@@ -166,6 +165,32 @@ def relabel(cells, target, inverse, labels):
         labels[pos] = -1 if cells[pos] < 0 else inverse[cells[pos]]
 
 
+def fits(costs):
+    """Помещаются ли цены costs (U, D, L, R) и их суммы в переборе в int64."""
+    return max(map(int, costs)) <= PRICE_LIMIT
+
+
+def cheaper_path(field, costs, ceiling, max_depth, until, node_limit):
+    """Ищет полную сборку field дешевле ceiling не длиннее max_depth - как endsearch._cheaper_full_tail, с тем же
+    ответом при том же node_limit. Часы внутри перебора не проверяются, поэтому у срока until предел узлов меньше.
+
+    Цены costs должны подходить по fits. Возвращает список ходов [фишка, направление] или None."""
+    left = until - time.monotonic()
+    if left <= 0:
+        return None
+    rows, cols = field.shape
+    cells = field.ravel().astype(np.int64)
+    blank = int(np.flatnonzero(cells == ud.EMPTY_CELL_VALUE)[0])
+    out = np.empty(max_depth + 1, np.int8)
+    size = search(cells.copy(), rows, cols, blank, *map(int, costs), int(ceiling), max_depth,
+                  _Pace().limit(node_limit, left), out)[0]
+    if size < 0:
+        return None
+    dirs, tiles = out[:size], np.empty(size, np.int64)
+    advance(cells, blank, dirs, cols, tiles)
+    return np.column_stack((tiles, dirs)).tolist()
+
+
 def warm():
     """Компилирует функции модуля или загружает их из кэша до начала отсчёта срока этапа."""
     cells = np.array([1, 2, ud.EMPTY_CELL_VALUE, 3], dtype=np.int64)
@@ -245,8 +270,7 @@ def improve_windows(field, costs, moves, until=None):
     prices = [0] * (max(ud.intdir2costidx) + 1)
     for direction, index in ud.intdir2costidx.items():
         prices[direction] = int(costs[index])
-    if (begun >= stop or len(moves) < 3 or min(field.shape) < 2 or max(prices) > PRICE_LIMIT
-            or not any(prices)):
+    if begun >= stop or len(moves) < 3 or min(field.shape) < 2 or not fits(costs) or not any(prices):
         return moves
     cols = field.shape[1]
     first = field.ravel().astype(np.int64)

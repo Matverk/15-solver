@@ -61,8 +61,12 @@ class PathWindows(unittest.TestCase):
                     for ceiling, limit in ((cost, 60), (cost, 3000), (cost + slack, 20_000)):
                         with self.subTest(shape=(rows, cols), prices=prices, start=start, length=length,
                                           ceiling=ceiling, limit=limit):
-                            expected = endsearch._cheaper_full_tail(start_labels, costs, ceiling, len(part),
-                                                                    float('inf'), node_limit=limit)
+                            with mock.patch.object(endsearch, 'fastwindow', None):
+                                expected = endsearch._cheaper_full_tail(start_labels, costs, ceiling, len(part),
+                                                                        float('inf'), node_limit=limit)
+                            # Тот же вызов без подмены идёт через cheaper_path и возвращает те же номера фишек
+                            self.assertEqual(endsearch._cheaper_full_tail(start_labels, costs, ceiling, len(part),
+                                                                          float('inf'), node_limit=limit), expected)
                             cells = start_labels.ravel().astype(np.int64)
                             blank = int(np.flatnonzero(cells < 0)[0])
                             out = np.empty(len(part), np.int8)
@@ -77,6 +81,29 @@ class PathWindows(unittest.TestCase):
                             self.assertEqual(price, sum(cost_of[d] for _, d in expected))
                             self.assertLess(price, ceiling)
         self.assertGreater(found, 50)
+
+    def test_tail_search_uses_numba_only_when_it_can(self):
+        """Большие цены и отсутствие numba оставляют поиск на Python. Поле не меняется, истёкший срок ничего не ищет."""
+        field, moves = walk(random.Random(11), 3, 4, 14)
+        before = field.copy()
+        units = (1, 1, 1, 1)
+        with mock.patch.object(fw, 'search', wraps=fw.search) as search:
+            path = endsearch._cheaper_full_tail(field, units, len(moves) + 1, len(moves), float('inf'))
+            search.assert_called_once()
+            np.testing.assert_array_equal(field, before)
+            self.assertEqual(ch.check_order(field, units, path).placed, field.size - 1)
+            self.assertIsNone(fw.cheaper_path(field, units, 99, len(moves), time.monotonic() - 1, 1000))
+            self.assertIsNone(endsearch._cheaper_full_tail(field, units, 99, len(moves), float('inf'), node_limit=0))
+            search.reset_mock()
+            huge = (fw.PRICE_LIMIT + 1, 1, 1, 1)
+            self.assertIsNotNone(endsearch._cheaper_full_tail(field, huge, 2**70, len(moves), float('inf')))
+            with mock.patch.object(endsearch, 'fastwindow', None):
+                self.assertEqual(endsearch._cheaper_full_tail(field, units, len(moves) + 1, len(moves), float('inf')),
+                                 path)
+            search.assert_not_called()
+        # Уже собранное поле: путь без ходов дешевле любой положительной цены
+        goal = ch.apply_order(field, moves)[0]
+        self.assertEqual(fw.cheaper_path(goal, units, 1, 0, float('inf'), 10), [])
 
     def test_improvement_keeps_final_field_and_lowers_cost(self):
         """По всему пути, а не только у конца, находятся замены. Конечное поле и номера фишек проверяет checker."""
