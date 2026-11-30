@@ -1293,7 +1293,8 @@ class TestBigVariants(unittest.TestCase):
         self.assertEqual(self.large_plan(near), self.large_plan(near, gpu=False))
 
     def test_force_gpu_below_48_plan(self):
-        """На плотном поле меньше 48 x 48 долгий параллельный -f добавляет один широкий поиск CUDA, остальной план прежний."""
+        """На плотном поле меньше 48 x 48 долгий параллельный -f добавляет один широкий поиск на видеокарте, остальной
+        план прежний. Для CUDA и OpenCL план одинаков."""
         rng = random.Random(291126)
         k, spread = max(sv.ROUNDS_SPREAD_RUNS)
         for rows, cols in ((12, 12), (20, 20), (12, 40), (47, 49)):
@@ -1302,6 +1303,8 @@ class TestBigVariants(unittest.TestCase):
             for prices in ((1, 1, 1, 1), (0, 6, 1, 3), (0, 0, 0, 0)):
                 with self.subTest(shape=field.shape, prices=prices):
                     cpu, plan = (self.large_plan(field, gpu=gpu, prices=prices) for gpu in (False, True))
+                    with mock.patch.object(sv, 'opencl_device', '0:0'):
+                        self.assertEqual(self.large_plan(field, prices=prices), plan)
                     self.assertEqual(plan[:-1], cpu)
                     kind, param = plan[-1]
                     self.assertEqual((kind, param[:5], param[6:]),
@@ -1312,8 +1315,6 @@ class TestBigVariants(unittest.TestCase):
             with self.subTest(options=options):
                 gpu_plan = [t for t in self.large_plan(field, **options) if t[0] != 'reach_gpu']
                 self.assertEqual(gpu_plan, self.large_plan(field, gpu=False, **options))
-        with mock.patch.object(sv, 'opencl_device', '0:0'):
-            self.assertEqual(self.large_plan(field), self.large_plan(field, gpu=False))
         near = scrambled_field(rng, 30, 30, 30)
         half = scrambled_field(rng, 20, 20, 0)
         half[:8] = half[:8, ::-1].copy()
