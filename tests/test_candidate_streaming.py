@@ -3,6 +3,7 @@ from concurrent.futures import Future
 from contextlib import redirect_stdout
 import importlib
 import io
+import itertools
 import os
 import random
 import sys
@@ -367,6 +368,15 @@ class CandidateStreaming(unittest.TestCase):
         self.assertEqual(names(FINALISTS_GAP=0.04, workers=2), ['Лучший', 'Близкий'])
         self.assertEqual(names(FINALISTS_MAX_MOVES=len(best)), ['Лучший'])
         self.assertEqual(names(FINALISTS_MAX_MOVES=len(best) - 1), [])
+        # В обычном режиме отбираются и частичные пути: близость считается по недобору до наибольшей F.
+        # У второго пути та же расстановка и два лишних хода
+        pair = [(partial, 'Частичный'), (near[:-1], 'Близкий')]
+        with mock.patch.multiple(sv, _force=False, workers=8):
+            lost = ud.TILE_REWARD * (field.size - 1) - sv._score(field, units, partial)
+            self.assertGreater(lost, len(partial))
+            for gap, expected in ((2.5 / lost, ['Частичный', 'Близкий']), (1.5 / lost, ['Частичный'])):
+                with self.subTest(gap=gap), mock.patch.object(sv, 'FINALISTS_GAP', gap):
+                    self.assertEqual([name for _, name in sv._finalists(field, units, *pair[0], pair)], expected)
         for left, expected in ((sv.FINALISTS_MIN_SECONDS + 5, ['Лучший', 'Близкий']), (sv.FINALISTS_MIN_SECONDS, [])):
             with self.subTest(left=left):
                 self.assertEqual(names(deadline=time.monotonic() + left, reserve=2.0), expected)
@@ -395,8 +405,8 @@ class CandidateStreaming(unittest.TestCase):
         other = [moves[0], back] + moves
         units = np.ones(4, dtype=int)
         found = [(moves, 'Первый'), (other, 'Второй')]
-        for polished in ((moves, 'Второй', [sv.STAGE_REBUILD]), None):
-            with self.subTest(polished=polished is not None), \
+        for polished, force in itertools.product(((moves, 'Второй', [sv.STAGE_REBUILD]), None), (True, False)):
+            with self.subTest(polished=polished is not None, force=force), \
                     mock.patch.object(sv, '_pool'), mock.patch.object(sv, '_solve_general',
                                                                       return_value=(other, 'Сборка', 0.0)), \
                     mock.patch.object(sv, '_solve_candidates', side_effect=lambda *a, **k: found[:]) as search, \
@@ -404,14 +414,14 @@ class CandidateStreaming(unittest.TestCase):
                     mock.patch.object(sv, 'FINALISTS_GAP', 0.5), \
                     mock.patch.object(sv, '_polish_answer', side_effect=lambda f, c, m, name, *a: (m, name)) as polish, \
                     mock.patch.object(sv, '_finish_answer', side_effect=lambda f, c, m, *a: m) as finish:
-                self.assertEqual(sv.solve(field, units, force=True), moves)
+                self.assertEqual(sv.solve(field, units, force=force), moves)
                 self.assertEqual(search.call_args.kwargs['keep'], sv.workers)
                 finalists.assert_called_once()
                 self.assertEqual(polish.call_count, polished is None)
                 self.assertEqual(finish.call_count, polished is None)
                 self.assertEqual(sv.answer_method, 'Второй' if polished else 'Первый')
                 self.assertEqual(sv.answer_improvements, (sv.STAGE_REBUILD,) if polished else ())
-        for options in ({'workers': 1}, {'force': False}):
+        for options in ({'workers': 1}, {'workers': 1, 'force': False}, {'rounds': False}):
             with self.subTest(**options), mock.patch.object(sv, 'workers', options.pop('workers', 2)), \
                     mock.patch.object(sv, '_pool'), mock.patch.object(sv, '_solve_general',
                                                                       return_value=(other, 'Сборка', 0.0)), \
@@ -420,6 +430,27 @@ class CandidateStreaming(unittest.TestCase):
                 sv.solve(field, units, **{'force': True, **options})
                 self.assertNotIn('keep', search.call_args.kwargs)
                 finalists.assert_not_called()
+
+    def test_normal_mode_finishes_partial_and_unsolvable_fields(self):
+        """Обычный режим доводит в процессе частичный путь, в том числе на нерешаемом поле, как в основном процессе.
+        Этапы полной сборки там не запускаются."""
+        field, moves = loop_path((5, 6), 200, random.Random(8))
+        swapped = field.copy()
+        swapped[(field == 1) | (field == 2)] = field[(field == 1) | (field == 2)][::-1]
+        self.assertFalse(ch.is_solvable(swapped))
+        numbers = {1: 2, 2: 1}
+        costs = np.array([2, 3, 7, 5])
+        for start, path in ((field, moves[:-30]), (swapped, [[numbers.get(t, t), d] for t, d in moves])):
+            with self.subTest(solvable=ch.is_solvable(start)), mock.patch.multiple(sv, _force=False, deadline=None):
+                before = ch.check_order(start, costs, path)
+                self.assertLess(before.placed, start.size - 1)
+                with mock.patch.object(sv, '_polish_full_answer', wraps=sv._polish_full_answer) as full:
+                    expected = sv._finish_path(start, costs, path, 'Метод')
+                self.assertEqual(full.called, ch.is_solvable(start))
+                with sv._pool(2) as pool:
+                    result = sv._polish_finalists(start, costs, [(path, 'Метод'), (path[:], 'Второй')], pool)
+                self.assertEqual(result, expected)
+                self.assertGreater(ch.check_order(start, costs, result[0]).target, before.target)
 
     def test_spawned_worker_finishes_path_like_parent(self):
         """Рабочий процесс доводит путь теми же этапами -f, что и основной: ходы и повысившие F этапы совпадают."""

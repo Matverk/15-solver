@@ -662,11 +662,15 @@ RESERVE_FACTOR = 0.4    # всегда можно вручную прерват�
 POLISH_STOP_SHARE = 0.1
 TASK_START_SHARE = 2.0
 FIRST_START_SHARE = 1.25
-# С -f доводятся все близкие к лучшему пути задач, по одному на процесс: к концу поиска процессы простаивают,
+# Доводятся все близкие к лучшему пути задач, по одному на процесс: к концу поиска процессы простаивают,
 # а доводка даёт разным путям от +4 до +1 099 F, и лучший до неё не всегда лучший после. На записанных путях решений
 # 15 полей победитель сменился на одном (+697 F), а среди отдельных вариантов видеокарты - на трёх полях из 11
 # (+10, +72 и +3 606 F). До доводки новые победители были дороже прежних не больше чем на 1,6%. Путь дороже лучшего
-# больше чем на долю FINALISTS_GAP не доводится. Длинные проигравшие пути заняли бы сотни
+# больше чем на долю FINALISTS_GAP не доводится. У частичного пути вместо цены полной сборки - то, чего ему
+# не хватает до наибольшей F: цена и награда за неустановленные фишки. В обычном режиме в прогонах пяти полей
+# победитель так сменился на двух: 10 x 10 (+58 F, третий путь) и 12 x 13 (+96 F, полная сборка вместо
+# частичной). Доля одной только цены пути на 10 x 10 этот путь отсекла бы.
+# Длинные проигравшие пути заняли бы сотни
 # мегабайт, поэтому дальше FINALISTS_MAX_MOVES ходов остаётся только лучший. У самого предела времени процесс мог бы
 # не успеть передать готовый путь, и тогда лучший доводится в основном процессе, как раньше
 FINALISTS_GAP = 0.02
@@ -1731,7 +1735,7 @@ def _solve(field, costs, rounds=True, improvements=None, finished=None):
     if rounds:
         mean = (sum(map(int, costs)) + 2) // 4
         plan_costs = np.full(4, mean, dtype=np.int64)
-    options = {'keep': workers} if _force and rounds and pool is not None and finished is not None else {}
+    options = {'keep': workers} if rounds and pool is not None and finished is not None else {}
     try:
         try:
             found = _solve_candidates(field, costs, full, rounds, pool, edge, spread, first, auto,
@@ -1761,7 +1765,7 @@ def _solve(field, costs, rounds=True, improvements=None, finished=None):
             best, method, stages = polished
             improvements += stages
             finished += (STAGE_REBUILD, STAGE_PATH_WINDOWS)
-        if (options and pool is not None and field.size >= LONG_WINDOW_MIN_CELLS
+        if (_force and options and pool is not None and field.size >= LONG_WINDOW_MIN_CELLS
                 and (deadline is None or _time_left() > FINALISTS_MIN_SECONDS + reserve)):
             improved = _improve_long_windows(field, costs, best, pool)
             if improved is not best:
@@ -1778,9 +1782,10 @@ def _solve(field, costs, rounds=True, improvements=None, finished=None):
 
 
 def _finalists(field, costs, best, method, found):
-    """Выбирает полные пути, которые после доводки могут оказаться лучшими: best (его метод - method) и близкие
-    к нему по цене из found - пар (ходы, метод) от лучшей. Возвращает такие пары без повторов, не больше числа
-    процессов workers; первая - best. Если времени мало или полного пути нет - пустой список."""
+    """Выбирает пути, которые после доводки могут оказаться лучшими: best (его метод - method) и близкие к нему
+    по F (FINALISTS_GAP) из found - пар (ходы, метод) от лучшей. С -f это только полные пути. Возвращает такие пары
+    без повторов, не больше числа процессов workers; первая - best. Если времени мало, best слишком длинный
+    или с -f не полный - пустой список."""
     if deadline is not None and _time_left() < FINALISTS_MIN_SECONDS + reserve:
         return []
     top = _score(field, costs, best)
@@ -1809,12 +1814,13 @@ def _polish_finalists(field, costs, paths, pool):
 
 
 def _finish_path(field, costs, moves, method):
-    """Доводит полный путь moves поля field с -f теми же этапами и в том же порядке, что и единственный ответ:
-    _polish_answer и _finish_answer. Возвращает (ходы, метод, список повысивших F этапов)."""
+    """Доводит путь moves поля field теми же этапами и в том же порядке, что и единственный ответ: _polish_answer
+    и _finish_answer. В обычном режиме путь может быть частичным, а поле - нерешаемым.
+    Возвращает (ходы, метод, список повысивших F этапов)."""
     improvements = []
     if _path_windows_fit(field):
         fastwindow.warm()
-    moves, method = _polish_answer(field, costs, moves, method, True, True, improvements)
+    moves, method = _polish_answer(field, costs, moves, method, True, ch.is_solvable(field), improvements)
     until = None if deadline is None else deadline - POLISH_STOP_SHARE * reserve
     return _finish_answer(field, costs, moves, until, improvements), method, improvements
 
