@@ -1293,24 +1293,34 @@ class TestBigVariants(unittest.TestCase):
         self.assertEqual(self.large_plan(near), self.large_plan(near, gpu=False))
 
     def test_force_gpu_below_48_plan(self):
-        """На плотном поле меньше 48 x 48 долгий параллельный -f добавляет один широкий поиск на видеокарте, остальной
-        план прежний. Для CUDA и OpenCL план одинаков."""
+        """На плотном поле меньше 48 x 48 долгий параллельный -f добавляет широкие поиски на видеокарте: до 25 x 25
+        клеток два по очереди, дальше один шире. Остальной план прежний. Для CUDA и OpenCL план одинаков."""
         rng = random.Random(291126)
         k, spread = max(sv.ROUNDS_SPREAD_RUNS)
-        for rows, cols in ((12, 12), (20, 20), (12, 40), (47, 49)):
+        for rows, cols in ((12, 12), (20, 20), (12, 40), (25, 25), (25, 26), (30, 30), (40, 40), (47, 49)):
             field = next(f for f in (random_field(rng, rows, cols) for _ in range(20)) if ch.is_solvable(f))
             unit = sv._unit_width(field)
+            # Чем больше ходов в первом поиске, тем уже луч: обе реализации должны успеть без подстройки к сроку
+            wide = min(sv.GPU_MID_WIDE_WIDTH, int(sv.GPU_MID_WORK / (sv.ROUNDS_AUTO_MOVES * sv._manhattan(field))))
+            self.assertGreater(wide, sv.GPU_MID_WIDTH)
+            expected = [(spread, wide)]
+            if field.size <= 25 * 25:
+                expected = [(spread, sv.GPU_MID_WIDTH), (sv.GPU_MID_SPREAD, wide)]
             for prices in ((1, 1, 1, 1), (0, 6, 1, 3), (0, 0, 0, 0)):
                 with self.subTest(shape=field.shape, prices=prices):
-                    cpu, plan = (self.large_plan(field, gpu=gpu, prices=prices) for gpu in (False, True))
-                    with mock.patch.object(sv, 'opencl_device', '0:0'):
-                        self.assertEqual(self.large_plan(field, prices=prices), plan)
-                    self.assertEqual(plan[:-1], cpu)
-                    kind, param = plan[-1]
-                    self.assertEqual((kind, param[:5], param[6:]),
-                                     ('rounds', (k, field.size, sv.ROUNDS_SWEEPS, True, spread), (True,)))
-                    self.assertLessEqual(param[5] * unit, sv.GPU_MID_WIDTH)
-                    self.assertGreater((param[5] + 1) * unit, sv.GPU_MID_WIDTH)
+                    cpu = self.large_plan(field, gpu=False, prices=prices)
+                    with mock.patch.object(sv, '_run_candidate_plan', wraps=sv._run_candidate_plan) as execute:
+                        plan = self.large_plan(field, prices=prices)
+                        with mock.patch.object(sv, 'opencl_device', '0:0'):
+                            self.assertEqual(self.large_plan(field, prices=prices), plan)
+                    pair = (len(cpu), len(cpu) + 1) if len(expected) == 2 else None
+                    self.assertEqual([call.args[5] for call in execute.call_args_list], [pair] * 2)
+                    self.assertEqual(plan[:len(cpu)], cpu)
+                    for (kind, param), (zones, width) in zip(plan[len(cpu):], expected, strict=True):
+                        self.assertEqual((kind, param[:5], param[6:]),
+                                         ('rounds', (k, field.size, sv.ROUNDS_SWEEPS, True, zones), (True,)))
+                        self.assertLessEqual(param[5] * unit, width)
+                        self.assertGreater((param[5] + 1) * unit, width)
         for options in ({'force': False}, {'parallel': False}, {'seconds': 900}, {'seconds': None}):
             with self.subTest(options=options):
                 gpu_plan = [t for t in self.large_plan(field, **options) if t[0] != 'reach_gpu']
@@ -1321,6 +1331,13 @@ class TestBigVariants(unittest.TestCase):
         self.assertFalse(sv.nearly_solved(half))
         for local in (near, half):      # близкое к цели и наполовину собранное поле
             self.assertEqual(self.large_plan(local), self.large_plan(local, gpu=False))
+
+    def test_widest_mid_beam_fits_one_opencl_buffer(self):
+        """Таблица бывших расположений самого широкого луча занимает 2 ГиБ: 4 ГиБ не поместились бы в буфер."""
+        bits = 16
+        while (1 << bits) * sv._CodeSet.LOAD < (sv.BEAM_SEEN_GENERATION + 1) * sv.GPU_MID_WIDE_WIDTH:
+            bits += 1
+        self.assertEqual(2 * 8 << bits, 2 * 1024**3)
 
     def test_force_plain_rounds_by_field(self):
         """Обычные лучи сохраняются на узких и компактных локальных полях независимо от цен."""
