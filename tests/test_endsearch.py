@@ -91,8 +91,9 @@ class EndSearchTests(unittest.TestCase):
         direct = [[19, ud.LEFT_IVAL]]
         initial = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]] + direct
 
-        def search(board, prices, *args, search_costs, long_budget, short_winner):
+        def search(board, prices, *args, search_costs, long_budget, short_winner, keep):
             """Доставляет готовый ответ единственного плана после истечения общего срока."""
+            self.assertEqual(keep, sv.workers)
             np.testing.assert_array_equal(prices, fees)
             np.testing.assert_array_equal(search_costs, [3, 3, 3, 3])
             self.assertTrue(long_budget)
@@ -117,7 +118,7 @@ class EndSearchTests(unittest.TestCase):
         initial = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]] + direct
         plan = [('Первый', 'begin', ('beam', {}))]
 
-        def search(field, prices, full, rounds, pool, *args, search_costs, long_budget, short_winner):
+        def search(field, prices, full, rounds, pool, *args, search_costs, long_budget, short_winner, keep):
             """Выполняет одну задачу настоящим планировщиком с раздельными ценами поиска и оценки."""
             return sv._run_candidate_plan(field, search_costs, plan, pool, score_costs=prices)
 

@@ -662,6 +662,16 @@ RESERVE_FACTOR = 0.4    # всегда можно вручную прерват�
 POLISH_STOP_SHARE = 0.1
 TASK_START_SHARE = 2.0
 FIRST_START_SHARE = 1.25
+# С -f доводятся все близкие к лучшему пути задач, по одному на процесс: к концу поиска процессы простаивают,
+# а доводка даёт разным путям от +4 до +1 099 F, и лучший до неё не всегда лучший после. На записанных путях решений
+# 15 полей победитель сменился на одном (+697 F), а среди отдельных вариантов видеокарты - на трёх полях из 11
+# (+10, +72 и +3 606 F). До доводки новые победители были дороже прежних не больше чем на 1,6%. Путь дороже лучшего
+# больше чем на долю FINALISTS_GAP не доводится. Длинные проигравшие пути заняли бы сотни
+# мегабайт, поэтому дальше FINALISTS_MAX_MOVES ходов остаётся только лучший. У самого предела времени процесс мог бы
+# не успеть передать готовый путь, и тогда лучший доводится в основном процессе, как раньше
+FINALISTS_GAP = 0.02
+FINALISTS_MAX_MOVES = 100_000
+FINALISTS_MIN_SECONDS = 180.0
 # True - предел времени оборвал хотя бы один поиск или способ решения
 interrupted = False
 # какой способ решения дал ответ solve (его выводит main.py): вариант сборки или жадной установки (_solve_general),
@@ -1615,13 +1625,11 @@ def solve(field, costs, rounds=True, force=False):
                 answer_method = 'Поле уже собрано'
                 answer_improvements = ()
                 return []
-        # На полях точного поиска окна не нужны: там ответ обычно уже доказан и готов за секунды.
-        windows = (rounds and fastwindow is not None and min(field.shape) > 1 and field.size > EXACT_MAX_CELLS
-                   and not exact_search_fits(*field.shape))
-        if windows:
+        if rounds and _path_windows_fit(field):
             # Первая компиляция идёт до поисков: в конце она могла бы выйти за срок.
             fastwindow.warm()
-        moves = _solve(field, costs, rounds, improvements)
+        finished = []
+        moves = _solve(field, costs, rounds, improvements, finished)
         until = None if deadline is None else deadline - POLISH_STOP_SHARE * reserve
         if _force:
             original_length = len(moves)
@@ -1633,31 +1641,20 @@ def solve(field, costs, rounds=True, force=False):
             if rounds and was_completed:
                 # Только достройка дала полный путь, поэтому в основном поиске эти два этапа ещё не работали.
                 moves = _polish_full_answer(field, costs, moves, until, improvements)
-        if (rounds and len(moves) >= 3 and min(field.shape) > 1 and field.size > EXACT_MAX_CELLS
-                and (until is None or time.monotonic() < until)):
+        if rounds and not finished:
             # Только после обязательной достройки известен конец всего ORDER, включая поле для обратного хода.
-            _report(STAGE_REBUILD, True)
-            improved = _rebuild_answer(field, costs, moves, until)
-            if improved is not moves:
-                moves = improved
-                improvements.append(STAGE_REBUILD)
-        if windows and len(moves) >= 3 and (until is None or time.monotonic() < until):
-            # Последним: этап сохраняет конечное поле и проверяет уже окончательный путь целиком.
-            _report(STAGE_PATH_WINDOWS, True)
-            improved = _window_answer(field, costs, moves, until)
-            if improved is not moves:
-                moves = improved
-                improvements.append(STAGE_PATH_WINDOWS)
+            moves = _finish_answer(field, costs, moves, until, improvements)
         answer_improvements = tuple(improvements)
         return moves
     finally:
         _force = previous
 
 
-def _solve(field, costs, rounds=True, improvements=None):
+def _solve(field, costs, rounds=True, improvements=None, finished=None):
     """Возвращает ORDER - список [фишка, направление] с как можно большей целевой функцией.
     rounds=False - без поисков по очереди со сборкой линий (solve_rounds). Какой способ дал ответ - в answer_method;
-    в список improvements записываются этапы, повысившие F после выбора метода."""
+    в список improvements записываются этапы, повысившие F после выбора метода. Если ответ уже прошёл в рабочем
+    процессе и этапы _finish_answer, их названия добавляются в список finished."""
     global reserve, answer_method
     if improvements is None:
         improvements = []
@@ -1723,10 +1720,11 @@ def _solve(field, costs, rounds=True, improvements=None):
     if rounds:
         mean = (sum(map(int, costs)) + 2) // 4
         plan_costs = np.full(4, mean, dtype=np.int64)
+    options = {'keep': workers} if _force and rounds and pool is not None and finished is not None else {}
     try:
         try:
             found = _solve_candidates(field, costs, full, rounds, pool, edge, spread, first, auto,
-                                      search_costs=plan_costs, long_budget=long_budget, short_winner=True)
+                                      search_costs=plan_costs, long_budget=long_budget, short_winner=True, **options)
         except (Exception, KeyboardInterrupt) as error:
             if pool is None or isinstance(error, KeyboardInterrupt):
                 raise
@@ -1741,30 +1739,113 @@ def _solve(field, costs, rounds=True, improvements=None):
                 value = _score(field, costs, moves)
                 if value > top:
                     best, top, method = moves, value, name
+        paths = _finalists(field, costs, best, method, found) if options and pool is not None else []
         found.clear()
         moves = None  # освобождаем проигравший длинный путь до доводки
-        best = _final_polish(field, costs, best, improvements)
-        if rounds and (deadline is None or _time_left() > TASK_START_SHARE * reserve):
-            best, method = _refine_answer(field, costs, best, method, improvements)
-        if rounds:
-            # Общий конец обеих доводок позволяет сравнить новый хвост с окончательным ORDER в исходных ценах.
-            _report(STAGE_COLUMN_ORDER, True)
-            until = None if deadline is None else deadline - POLISH_STOP_SHARE * reserve
-            stats = columnorder.TailStats()
-            improved = columnorder.improve_tail(field, costs, best, _force, until, stats)
-            if improved is not best:
-                if not len(best):
-                    method = STAGE_COLUMN_ORDER
-                best = improved
-                improvements.append(STAGE_COLUMN_ORDER)
-            if solvable:
-                best = _polish_full_answer(field, costs, best, until, improvements, placed=stats.placed)
+        polished = _polish_finalists(field, costs, paths, pool) if len(paths) > 1 else None
+        paths.clear()
+        if polished is None:
+            best, method = _polish_answer(field, costs, best, method, rounds, solvable, improvements)
+        else:
+            best, method, stages = polished
+            improvements += stages
+            finished += (STAGE_REBUILD, STAGE_PATH_WINDOWS)
     finally:
         reserve = outer
         if pool is not None:
             pool.shutdown(cancel_futures=True)
     answer_method = method if best else NO_MOVES_METHOD
     return best
+
+
+def _finalists(field, costs, best, method, found):
+    """Выбирает полные пути, которые после доводки могут оказаться лучшими: best (его метод - method) и близкие
+    к нему по цене из found - пар (ходы, метод) от лучшей. Возвращает такие пары без повторов, не больше числа
+    процессов workers; первая - best. Если времени мало или полного пути нет - пустой список."""
+    if deadline is not None and _time_left() < FINALISTS_MIN_SECONDS + reserve:
+        return []
+    top = _score(field, costs, best)
+    if top == -float('inf') or len(best) > FINALISTS_MAX_MOVES:
+        return []
+    lowest = top - FINALISTS_GAP * (ud.TILE_REWARD * (field.size - 1) - top)
+    paths = [(best, method)]
+    for moves, name in found:
+        if (len(paths) < workers and len(moves) <= FINALISTS_MAX_MOVES and _score(field, costs, moves) >= lowest
+                and all(moves != other for other, _ in paths)):
+            paths.append((moves, name))
+    return paths
+
+
+def _polish_finalists(field, costs, paths, pool):
+    """Доводит пути paths - пары (ходы, метод) - всеми этапами _finish_path в процессах pool. Возвращает лучший
+    (ходы, метод, повысившие F этапы), при равной F - более ранний. None - первый путь довести не удалось."""
+    tasks = [('Доводка пути', _finish_path, path) for path in paths]
+    try:
+        results = _run(field, costs, tasks, pool, heading='Доводка лучших путей')
+    except Exception:   # отказ пула не должен стоить готового ответа: лучший путь доводится в основном процессе
+        return None
+    if results[0] is None:
+        return None
+    return max((r for r in results if r is not None), key=lambda r: _score(field, costs, r[0]))
+
+
+def _finish_path(field, costs, moves, method):
+    """Доводит полный путь moves поля field с -f теми же этапами и в том же порядке, что и единственный ответ:
+    _polish_answer и _finish_answer. Возвращает (ходы, метод, список повысивших F этапов)."""
+    improvements = []
+    if _path_windows_fit(field):
+        fastwindow.warm()
+    moves, method = _polish_answer(field, costs, moves, method, True, True, improvements)
+    until = None if deadline is None else deadline - POLISH_STOP_SHARE * reserve
+    return _finish_answer(field, costs, moves, until, improvements), method, improvements
+
+
+def _polish_answer(field, costs, best, method, rounds, solvable, improvements):
+    """Доводит путь best, построенный методом method, этапами от прямой доводки до перестановки обходов. Возвращает
+    путь и метод; этапы, повысившие F, записывает в improvements. rounds и solvable - как в _solve."""
+    best = _final_polish(field, costs, best, improvements)
+    if rounds and (deadline is None or _time_left() > TASK_START_SHARE * reserve):
+        best, method = _refine_answer(field, costs, best, method, improvements)
+    if rounds:
+        # Общий конец обеих доводок позволяет сравнить новый хвост с окончательным ORDER в исходных ценах.
+        _report(STAGE_COLUMN_ORDER, True)
+        until = None if deadline is None else deadline - POLISH_STOP_SHARE * reserve
+        stats = columnorder.TailStats()
+        improved = columnorder.improve_tail(field, costs, best, _force, until, stats)
+        if improved is not best:
+            if not len(best):
+                method = STAGE_COLUMN_ORDER
+            best = improved
+            improvements.append(STAGE_COLUMN_ORDER)
+        if solvable:
+            best = _polish_full_answer(field, costs, best, until, improvements, placed=stats.placed)
+    return best, method
+
+
+def _path_windows_fit(field):
+    """Нужны ли полю field окна по всему пути. На полях точного поиска ответ обычно доказан и готов за секунды."""
+    return (fastwindow is not None and min(field.shape) > 1 and field.size > EXACT_MAX_CELLS
+            and not exact_search_fits(*field.shape))
+
+
+def _finish_answer(field, costs, moves, until, improvements):
+    """Пересобирает конец пути moves, который больше не будет достраиваться, и удешевляет окна по всему пути до срока
+    until (time.monotonic(); None - без срока). Этапы, повысившие F, записывает в improvements. Возвращает путь."""
+    if (len(moves) >= 3 and min(field.shape) > 1 and field.size > EXACT_MAX_CELLS
+            and (until is None or time.monotonic() < until)):
+        _report(STAGE_REBUILD, True)
+        improved = _rebuild_answer(field, costs, moves, until)
+        if improved is not moves:
+            moves = improved
+            improvements.append(STAGE_REBUILD)
+    if _path_windows_fit(field) and len(moves) >= 3 and (until is None or time.monotonic() < until):
+        # Последним: этап сохраняет конечное поле и проверяет уже окончательный путь целиком.
+        _report(STAGE_PATH_WINDOWS, True)
+        improved = _window_answer(field, costs, moves, until)
+        if improved is not moves:
+            moves = improved
+            improvements.append(STAGE_PATH_WINDOWS)
+    return moves
 
 
 def _polish_full_answer(field, costs, moves, until, improvements, *, placed=None):
@@ -1856,7 +1937,7 @@ def _skip_plain_rounds(field):
 
 
 def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False, scores=None,
-                      search_costs=None, long_budget=None, short_winner=False):
+                      search_costs=None, long_budget=None, short_winner=False, keep=1):
     """Лучшее решение поля способами, кроме сборки и жадной установки (их даёт _solve_general), каждое доведено
     глубокой переоптимизацией (_candidates), по порядку: распутывание, лучевые поиски (у нерешаемого поля - ещё
     и к фишке в углу), поиски «сначала дальние фишки», варианты большого поля (full - полная сборка окупается,
@@ -1867,7 +1948,8 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     в других порядках фишек при допустимом частичном ответе. Способы начинаются с конца (_run): сначала
     быстрые жадные установки, потом самые выгодные долгие поиски.
     pool - процессы, где способы решаются одновременно (ответы те же: каждый решается сам по себе);
-    None - по очереди в этом процессе. Возвращает список из одного (ходы, название) либо пустой список.
+    None - по очереди в этом процессе. Возвращает список из одного (ходы, название) либо пустой список,
+    а при keep больше 1 - до keep лучших таких пар, первой - лучшая (_run_candidate_plan).
     scores - необязательный список, в который добавляются (F, название) всех готовых вариантов без их ходов.
     search_costs задаёт цены исполнения, costs — оценку готовых путей. long_budget фиксирует класс
     лимита времени до начальной сборки. При прямом вызове он определяется здесь.
@@ -2015,20 +2097,22 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         options['score_costs'] = costs
     if short_winner:
         options['short_winner'] = True
+    if keep > 1:
+        options['keep'] = keep
     return _run_candidate_plan(field, prices, plan, pool, scores, gpu_pair, **options)
 
 
-def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None, *, score_costs=None, short_winner=False):
+def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None, *, score_costs=None, short_winner=False,
+                        keep=1):
     """Возвращает победителя плана и при диагностике добавляет оценки готовых вариантов в scores.
     score_costs задаёт цены отбора готовых вариантов. При short_winner результат содержит заголовок задачи,
-    а scores по-прежнему получает подробные названия вариантов."""
-    winners = []
-    best_key = None
+    а scores по-прежнему получает подробные названия вариантов. Если keep больше 1, за победителем идут следующие
+    по F лучшие пути задач, всего до keep. Из них остаются только пути не длиннее FINALISTS_MAX_MOVES ходов."""
+    ranked = []     # (ключ, (ходы, название)), первым - победитель
     options = {'gpu_pair': gpu_pair} if gpu_pair else {}
 
     def accept(k, variant):
-        """Принимает результаты задачи k; сохраняет победителя и, если нужны, оценки остальных вариантов."""
-        nonlocal best_key
+        """Принимает результаты задачи k; сохраняет лучшие пути и, если нужны, оценки остальных вариантов."""
         if variant is None:
             return
         moves, winner, values = variant
@@ -2038,17 +2122,17 @@ def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None, *,
                 scores.append((value, name))
             if index != winner:
                 continue
-            # Порядок завершения процессов не должен менять победителя при равной F.
-            key = (value, -k, -index)
-            if value > -float('inf') and (best_key is None or key > best_key):
-                best_key = key
-                winners[:] = [(moves, plan[k][0] if short_winner else name)]
+            if value > -float('inf'):
+                # Порядок завершения процессов не должен менять победителя при равной F.
+                ranked.append(((value, -k, -index), (moves, plan[k][0] if short_winner else name)))
+                ranked.sort(key=lambda entry: entry[0], reverse=True)
+                ranked[1:] = [entry for entry in ranked[1:keep] if len(entry[1][0]) <= FINALISTS_MAX_MOVES]
 
     # Миллионные пути проигравших вариантов освобождаются до завершения остальных задач.
     scoring = () if score_costs is None else (score_costs,)
     _run(field, costs, [(title, _best_candidates, (kind, param, *scoring)) for title, kind, param in plan], pool,
          on_result=accept, **options)
-    return winners
+    return [entry for _, entry in ranked]
 
 
 def _method_name(title, kind, param, index=0):
@@ -2901,7 +2985,7 @@ def _available_memory():
         return None
 
 
-def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None):
+def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, heading='Параллельный поиск'):
     """Результаты задач tasks (заголовок, функция, параметры: функция(field, costs, *параметры)) в том же порядке:
     одновременно в процессах pool или, если pool нет, по очереди в этом процессе. Задачи в конце списка начинаются
     первыми: там самые долгие и выгодные (без предела времени в процессах в конце не ждать одной долгой,
@@ -2912,7 +2996,8 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None):
     on_result - необязательный обработчик (индекс задачи, результат) в вызывающем процессе:
     с ним результаты сразу передаются обработчику, а возвращаемый список остаётся заполненным None.
     gpu_pair — индексы двух GPU-вариантов _best_candidates одной доски. Второй получает свободный процесс
-    после доставки первого ответа, пока есть работа на CPU и время на следующую задачу."""
+    после доставки первого ответа, пока есть работа на CPU и время на следующую задачу.
+    heading - заголовок работы в процессах для вывода о ходе решения."""
     global interrupted
     results = [None] * len(tasks)
     if pool is None:
@@ -2958,7 +3043,7 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None):
         noun = 'задач'
         if not 11 <= total % 100 <= 14:
             noun = {1: 'задача', 2: 'задачи', 3: 'задачи', 4: 'задачи'}.get(total % 10, noun)
-        _report(f'Параллельный поиск ({total} {noun})', True)
+        _report(f'{heading} ({total} {noun})', True)
 
     def completed():
         """Выдаёт готовые Future. В паре GPU свободный процесс получает новый вариант сразу после первого."""

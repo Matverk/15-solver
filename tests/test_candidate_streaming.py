@@ -4,7 +4,9 @@ from contextlib import redirect_stdout
 import importlib
 import io
 import os
+import random
 import sys
+import time
 import unittest
 from unittest import mock
 import weakref
@@ -18,6 +20,22 @@ import solver as sv
 
 class TrackedMoves(list):
     """Список ходов со слабой ссылкой для проверки освобождения результата без замеров RSS."""
+
+
+def loop_path(shape, steps, rng):
+    """Возвращает поле размером shape после steps случайных ходов от цели и обратный путь к ней."""
+    rows, cols = shape
+    cells = list(range(1, rows * cols)) + [ud.EMPTY_CELL_VALUE]
+    blank, last, moves = rows * cols - 1, -1, []
+    for _ in range(steps):
+        y, x = divmod(blank, cols)
+        options = [(blank - dy*cols - dx, d) for d, (dy, dx) in ud.intdir2blank_offset.items()
+                   if 0 <= y - dy < rows and 0 <= x - dx < cols and blank - dy*cols - dx != last]
+        source, direction = rng.choice(options)
+        moves.append([cells[source], sv.OPPOSITE_DIR[direction]])
+        cells[blank], cells[source] = cells[source], ud.EMPTY_CELL_VALUE
+        blank, last = source, blank
+    return np.array(cells).reshape(rows, cols), moves[::-1]
 
 
 def worker_state(field, costs, value):
@@ -298,6 +316,124 @@ class CandidateStreaming(unittest.TestCase):
             moves = sv.solve(self.field, np.zeros(4, dtype=int), rounds=False)
         self.assertIs(moves, self.direct)
         self.assertEqual(sv.answer_method, 'Начальный ответ')
+
+    def test_keep_returns_best_paths_and_releases_the_rest(self):
+        """При keep=2 возвращаются два лучших пути по F и порядку плана, остальные освобождаются сразу."""
+        longer = self.detour + [[11, ud.RIGHT_IVAL], [11, ud.LEFT_IVAL]]
+        plan = [(name, 'finish', None) for name in ('Длинный', 'Короткий', 'Средний', 'Такой же')]
+        references = {}
+
+        def deliver(order):
+            """Подаёт пути задач order в этом порядке и проверяет, какие из них остались живы."""
+            def run(field, costs, tasks, pool=None, on_result=None):
+                for k in order:
+                    path = TrackedMoves([longer, self.direct, self.detour, self.direct][k])
+                    references[k] = weakref.ref(path)
+                    on_result(k, (path, 0, [(0, sv._score(field, costs, path))]))
+                    del path
+            return run
+
+        for order in ((0, 1, 2, 3), (3, 2, 1, 0), (2, 0, 3, 1)):
+            with self.subTest(order=order), mock.patch.object(sv, '_run', side_effect=deliver(order)):
+                found = sv._run_candidate_plan(self.field, self.costs, plan, None, short_winner=True, keep=2)
+                self.assertEqual(found, [(self.direct, 'Короткий'), (self.direct, 'Такой же')])
+                self.assertEqual([k for k in range(4) if references[k]() is None], [0, 2])
+        # Слишком длинным может остаться только победитель
+        with mock.patch.object(sv, 'FINALISTS_MAX_MOVES', 2), \
+                mock.patch.object(sv, '_run', side_effect=deliver((0, 2))):
+            found = sv._run_candidate_plan(self.field, self.costs, plan, None, short_winner=True, keep=4)
+            self.assertEqual(found, [(self.detour, 'Средний')])
+
+    def test_finalists_are_full_close_different_and_limited(self):
+        """На общую доводку попадают разные полные пути с близкой ценой, не больше числа процессов."""
+        field, best = loop_path((4, 5), 100, random.Random(3))
+        back = [best[0][0], sv.OPPOSITE_DIR[best[0][1]]]
+
+        def with_loops(n):
+            """Возвращает тот же путь с n лишними парами ходов в начале."""
+            return [best[0], back] * n + best
+
+        near, far, partial = with_loops(1), with_loops(2), best[:-1]
+        units = np.ones(4, dtype=int)
+        found = [(best, 'Лучший'), (best[:], 'Повтор'), (near, 'Близкий'), (far, 'Далёкий'), (partial, 'Неполный')]
+
+        def names(**state):
+            """Возвращает названия отобранных путей при настройках решателя state."""
+            with mock.patch.multiple(sv, _force=True, **{'workers': 8, 'FINALISTS_GAP': 0.02, **state}):
+                return [name for _, name in sv._finalists(field, units, best, 'Лучший', found)]
+
+        self.assertEqual(names(), ['Лучший', 'Близкий'])
+        self.assertEqual(names(FINALISTS_GAP=0.04), ['Лучший', 'Близкий', 'Далёкий'])
+        self.assertEqual(names(FINALISTS_GAP=0.04, workers=2), ['Лучший', 'Близкий'])
+        self.assertEqual(names(FINALISTS_MAX_MOVES=len(best)), ['Лучший'])
+        self.assertEqual(names(FINALISTS_MAX_MOVES=len(best) - 1), [])
+        for left, expected in ((sv.FINALISTS_MIN_SECONDS + 5, ['Лучший', 'Близкий']), (sv.FINALISTS_MIN_SECONDS, [])):
+            with self.subTest(left=left):
+                self.assertEqual(names(deadline=time.monotonic() + left, reserve=2.0), expected)
+        with mock.patch.object(sv, '_force', True):
+            self.assertEqual(sv._finalists(field, units, partial, 'Неполный', found), [])
+
+    def test_polished_finalist_is_chosen_by_final_score(self):
+        """Побеждает лучший после доводки, при равной F - более ранний. Отказ пула или первого пути отменяет выбор."""
+        paths = [(self.detour, 'Первый'), (self.direct, 'Второй'), (self.direct, 'Третий')]
+        first, second, third = ((moves, name, [name]) for moves, name in paths)
+        for results, expected in (([first, second, third], second), ([first, None, third], third),
+                                  ([first, None, None], first), ([None, second, third], None),
+                                  (RuntimeError('Пул закрыт'), None)):
+            effect = {'side_effect': results} if isinstance(results, Exception) else {'return_value': results}
+            with self.subTest(results=results), mock.patch.object(sv, '_run', **effect) as run:
+                self.assertIs(sv._polish_finalists(self.field, self.costs, paths, 'пул'), expected)
+                tasks = run.call_args.args[2]
+                self.assertEqual([(func, args) for _, func, args in tasks],
+                                 [(sv._finish_path, path) for path in paths])
+                self.assertEqual(run.call_args.args[3], 'пул')
+
+    def test_solve_takes_finalist_without_repeating_its_stages(self):
+        """Доведённый в процессе путь не доводится второй раз. Если общей доводки нет, этапы идут в основном процессе."""
+        field, moves = loop_path((5, 6), 60, random.Random(5))
+        back = [moves[0][0], sv.OPPOSITE_DIR[moves[0][1]]]
+        other = [moves[0], back] + moves
+        units = np.ones(4, dtype=int)
+        found = [(moves, 'Первый'), (other, 'Второй')]
+        for polished in ((moves, 'Второй', [sv.STAGE_REBUILD]), None):
+            with self.subTest(polished=polished is not None), \
+                    mock.patch.object(sv, '_pool'), mock.patch.object(sv, '_solve_general',
+                                                                      return_value=(other, 'Сборка', 0.0)), \
+                    mock.patch.object(sv, '_solve_candidates', side_effect=lambda *a, **k: found[:]) as search, \
+                    mock.patch.object(sv, '_polish_finalists', return_value=polished) as finalists, \
+                    mock.patch.object(sv, 'FINALISTS_GAP', 0.5), \
+                    mock.patch.object(sv, '_polish_answer', side_effect=lambda f, c, m, name, *a: (m, name)) as polish, \
+                    mock.patch.object(sv, '_finish_answer', side_effect=lambda f, c, m, *a: m) as finish:
+                self.assertEqual(sv.solve(field, units, force=True), moves)
+                self.assertEqual(search.call_args.kwargs['keep'], sv.workers)
+                finalists.assert_called_once()
+                self.assertEqual(polish.call_count, polished is None)
+                self.assertEqual(finish.call_count, polished is None)
+                self.assertEqual(sv.answer_method, 'Второй' if polished else 'Первый')
+                self.assertEqual(sv.answer_improvements, (sv.STAGE_REBUILD,) if polished else ())
+        for options in ({'workers': 1}, {'force': False}):
+            with self.subTest(**options), mock.patch.object(sv, 'workers', options.pop('workers', 2)), \
+                    mock.patch.object(sv, '_pool'), mock.patch.object(sv, '_solve_general',
+                                                                      return_value=(other, 'Сборка', 0.0)), \
+                    mock.patch.object(sv, '_solve_candidates', side_effect=lambda *a, **k: found[:1]) as search, \
+                    mock.patch.object(sv, '_polish_finalists') as finalists:
+                sv.solve(field, units, **{'force': True, **options})
+                self.assertNotIn('keep', search.call_args.kwargs)
+                finalists.assert_not_called()
+
+    def test_spawned_worker_finishes_path_like_parent(self):
+        """Рабочий процесс доводит путь теми же этапами -f, что и основной: ходы и повысившие F этапы совпадают."""
+        field, moves = loop_path((5, 6), 200, random.Random(8))
+        costs = np.array([2, 3, 7, 5])
+        with mock.patch.object(sv, '_force', True):
+            expected = sv._finish_path(field, costs, moves, 'Метод')
+            with sv._pool(2) as pool:
+                result = sv._polish_finalists(field, costs, [(moves, 'Метод'), (moves[:], 'Второй')], pool)
+        self.assertEqual(result, expected)
+        before, after = (ch.check_order(field, costs, path) for path in (moves, result[0]))
+        self.assertEqual(after.placed, field.size - 1)
+        self.assertLess(after.cost, before.cost)
+        self.assertTrue(result[2])
 
     def test_spawn_callback_runs_in_parent_and_preserves_force(self):
         """Настоящий spawn передаёт режим -f работникам, а обработчик результатов остаётся у родителя."""

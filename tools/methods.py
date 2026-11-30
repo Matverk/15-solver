@@ -49,8 +49,8 @@ def report_winner(label, scored, found, scores, short_plan=None):
     moves, name = found[0]
     print(f'[ПОИСК] Победитель плана до общей доводки: {name}, ходов {len(moves)}', flush=True)
     if short_plan is not None:
-        number = int(name.split(' ', 1)[0][1:])
-        return [(moves, short_plan[number - 1][0])]
+        # С -f решатель доводит и следующие пути, поэтому названия задач нужны всем.
+        return [(moves, short_plan[int(name.split(' ', 1)[0][1:]) - 1][0]) for moves, name in found]
     return unnumbered(found)
 
 
@@ -124,6 +124,25 @@ def report_polish(operation, title, field, costs, moves, *args, **kwargs):
     elapsed = time.monotonic() - begun
     after = before if result is moves else sv._score(field, costs, result, allow_partial=True)
     print_polish(title, before, after, len(moves), len(result), elapsed)
+    return result
+
+
+def report_finalists(operation, field, costs, paths, pool):
+    """Печатает F путей до общей доводки в процессах и итог лучшего. Этапы там не разделяются: известны только
+    повысившие F."""
+    if field is not outer_field:
+        return operation(field, costs, paths, pool)
+    before = [sv._score(field, costs, moves) for moves, _ in paths]
+    begun = time.monotonic()
+    result = operation(field, costs, paths, pool)
+    elapsed = f'{time.monotonic() - begun:.3f}'.replace('.', ',')
+    print(f'\n[ДОВОДКА] Доводка лучших путей | F до доводки {", ".join(map(str, before))} | {elapsed} с', flush=True)
+    if result is None:
+        print('[ДОВОДКА] Общая доводка не удалась, лучший путь доводится в основном процессе', flush=True)
+    else:
+        moves, method, stages = result
+        print(f'[ДОВОДКА] Лучший после доводки: {method} | F {sv._score(field, costs, moves)} | ходов {len(moves)} '
+              f'| этапы: {", ".join(stages) or "нет"}', flush=True)
     return result
 
 
@@ -243,6 +262,7 @@ def main():
         del args[k:k + 2]
         sv._pool = pool
     sv.solve, sv._run_candidate_plan, sv._run = report_solve, report, report_tasks
+    sv._polish_finalists = partial(report_finalists, sv._polish_finalists)
     sv._final_polish = partial(report_polish, sv._final_polish, sv.STAGE_DIRECT)
     sv._reverse_polish = partial(report_polish, sv._reverse_polish, sv.STAGE_REVERSE)
     sv._free_tail = partial(report_polish, sv._free_tail, sv.STAGE_FREE_TAIL)
