@@ -4970,12 +4970,13 @@ def _rebuild_answer(field, costs, moves, until=None):
 
 
 def _window_answer(field, costs, moves, until=None):
-    """Удешевляет окна по всему полному пути moves до срока until, чередуя их с перестановкой обходов
-    (fastwindow.improve_windows). Если цена пути доказанно наименьшая, искать нечего: возвращает moves, чтобы
-    не увеличивать время быстрых решений."""
+    """Удешевляет окна по всему пути moves до срока until, чередуя их с перестановкой обходов
+    (fastwindow.improve_windows). Если цена полного пути доказанно наименьшая, искать нечего: возвращает moves,
+    чтобы не увеличивать время быстрых решений. Частичный путь этой границей не ограничен."""
     counts = np.bincount(np.asarray(moves).reshape(-1, 2)[:, 1], minlength=max(ud.intdir2costidx) + 1)
     price = ch.move_cost(costs, counts[[ud.strdir2int[kw] for kw in ud.DIRS_ORDER_KWS]])
-    if _full_cost_proven(field, costs, price):
+    if (_full_cost_proven(field, costs, price)
+            and _score(field, costs, moves) == ud.TILE_REWARD * (field.size - 1) - price):
         return moves
     return fastwindow.improve_windows(field, costs, moves, until, endsearch.improve_closed_loops)
 

@@ -167,15 +167,33 @@ class PathWindows(unittest.TestCase):
                         self.assertLess(after.cost, before.cost)
                         self.assertTrue(all(type(t) is int and type(d) is int for t, d in result))
 
+    def test_partial_path_keeps_final_field_and_raises_score(self):
+        """Частичный путь удешевляется так же: фишки и пустая клетка в конце на тех же местах, F растёт на экономию."""
+        rng = random.Random(47)
+        with mock.patch.multiple(fw, MAX_NODES=20_000, START_NODES=20_000):
+            for prices in PRICES:
+                # Обрезанный путь к цели и путь от цели: у второго пустая клетка не в углу
+                field, moves = walk(rng, 5, 8, 600)
+                goal = ch.apply_order(field, moves)[0]
+                back = [[tile, sv.OPPOSITE_DIR[d]] for tile, d in reversed(moves)]
+                for name, start, path in (('обрезанный', field, moves[:-37]), ('от цели', goal, back)):
+                    with self.subTest(name, prices=prices):
+                        before = ch.check_order(start, prices, path)
+                        self.assertLess(before.placed, field.size - 1)
+                        result = fw.improve_windows(start, np.array(prices), path, None, endsearch.improve_closed_loops)
+                        after = ch.check_order(start, prices, result)
+                        np.testing.assert_array_equal(after.final_field, before.final_field)
+                        self.assertEqual(after.target - before.target, before.cost - after.cost)
+                        self.assertGreater(after.target, before.target)
+
     def test_returns_same_path_when_there_is_nothing_to_do(self):
-        """Пустой, короткий или неполный путь, истёкший срок, линейка и неподходящие цены не меняют ответ."""
+        """Пустой или короткий путь, истёкший срок, линейка и неподходящие цены не меняют ответ."""
         field, moves = walk(random.Random(5), 4, 5, 200)
         units = np.ones(4, dtype=int)
         line = np.array([[1, 2, ud.EMPTY_CELL_VALUE, 3]])
         for name, args in (
                 ('нет ходов', (field, units, [])),
                 ('два хода', (field, units, moves[:2])),
-                ('неполный ответ', (field, units, moves[:-1])),
                 ('срок вышел', (field, units, moves, time.monotonic() - 1)),
                 ('нулевые цены', (field, np.zeros(4, dtype=int), moves)),
                 ('цены вне int64', (field, np.array([2**62, 1, 1, 1], dtype=object), moves)),
@@ -336,6 +354,13 @@ class PathWindows(unittest.TestCase):
         with mock.patch.object(fw, 'improve_windows') as improve:
             self.assertIs(sv._window_answer(field, fees, direct), direct)
             improve.assert_not_called()
+            # Граница относится к полной сборке: частичный путь той же цены проверяется
+            partial = direct[:1]
+            price = ch.check_order(field, fees, partial).cost
+            with mock.patch.object(sv, '_full_cost_proven', return_value=True) as proven:
+                self.assertIs(sv._window_answer(field, fees, partial), improve.return_value)
+            proven.assert_called_once_with(field, fees, price)
+            improve.assert_called_once()
         small, path = walk(random.Random(4), 4, 4, 20)
         with mock.patch.multiple(sv, deadline=None), mock.patch.object(sv, '_solve', return_value=path), \
                 mock.patch.object(sv, '_window_answer') as stage, mock.patch.object(fw, 'warm') as warm:

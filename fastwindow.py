@@ -1,4 +1,4 @@
-"""Перебор окон готового ORDER в машинном коде (numba) и удешевление ими всего полного пути. Перебор повторяет
+"""Перебор окон готового ORDER в машинном коде (numba) и удешевление ими всего пути. Перебор повторяет
 endsearch._cheaper_full_tail: те же порядок ветвей, отсечения и путь, но примерно в 50 раз быстрее.
 Так же ускорен поиск свободного окончания (endsearch.improve_tail).
 Нет numba - import падает с ImportError: solver пропускает этап окон по всему пути, а endsearch ищет на Python"""
@@ -367,13 +367,14 @@ def _sweep(cells, blank, dirs, cols, prices, nodes, stop, pace, tried):
 
 
 def improve_windows(field, costs, moves, until=None, reorder=None):
-    """Удешевляет окна по всему полному ORDER moves поля field в ценах costs (U, D, L, R), не меняя конечного поля.
+    """Удешевляет окна по всему ORDER moves поля field в ценах costs (U, D, L, R), не меняя конечного поля. Поэтому
+    путь может быть и частичным: число фишек на местах то же, а F растёт на всю экономию.
 
     reorder(field, costs, moves, срок) - другое удешевление всего пути допустимыми ходами, которое сохраняет
     конечное поле (или None): advance не проверяет границы поля.
     Оно чередуется с проходами окон: каждое открывает замены для другого, пока оба не перестанут их находить.
     Этап занимает до SECONDS секунд и кончается не позже until (time.monotonic(); None - без внешнего срока).
-    Если замен нет, ответ неполный, срок вышел или цены не помещаются в int64, возвращает исходный moves."""
+    Если замен нет, срок вышел или цены не помещаются в int64, возвращает исходный moves."""
     begun = time.monotonic()
     stop = begun + SECONDS if until is None else min(until, begun + SECONDS)
     prices = [0] * (max(ud.intdir2costidx) + 1)
@@ -387,8 +388,6 @@ def improve_windows(field, costs, moves, until=None, reorder=None):
     dirs = np.asarray(moves).reshape(-1, 2)[:, 1].astype(np.int8)
     goal = first.copy()
     advance(goal, blank, dirs, cols, np.empty(0, np.int64))
-    if not np.array_equal(goal[:-1], np.arange(1, field.size)):
-        return moves
     cost = _price(dirs, prices)
     # Восстановление списка ходов занимает не больше времени, чем его разбор: у длинного ORDER это секунды
     rebuild = 2 * (time.monotonic() - begun)
