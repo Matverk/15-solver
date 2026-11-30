@@ -115,6 +115,10 @@ try:
 except ImportError:
     fastpolish = None
 try:
+    import fastwindow   # удешевление окон по всему пути (тоже нужна numba)
+except ImportError:
+    fastwindow = None
+try:
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', UserWarning)
         import gpubeam      # шаги лучевого поиска на видеокарте (pip install numba-cuda[cu12] cupy-cuda12x)
@@ -285,6 +289,11 @@ BEAM_COMMIT_LEVELS = 4096
 # у луча шире BEAM_MAX_WIDTH (второй раз варианта ROUNDS_AUTO) - через каждые BEAM_COMMIT_STATES / ширина ходов:
 # родителей между записями - не больше, чем у самого широкого обычного луча
 BEAM_COMMIT_STATES = BEAM_COMMIT_LEVELS * BEAM_MAX_WIDTH
+# У широкого луча с небольшим разнообразием пути сходятся лишь через тысячи ходов: на 30 x 30 луч в 500 тыс. занял
+# 23 ГиБ. Поэтому от старых уровней остаются только предки нынешних расположений (_Ancestors), и там же стало
+# 1,1 ГиБ. Следующая чистка - когда новых записей станет в BEAM_COMMIT_PAYBACK раз больше оставшихся: при 32 она
+# занимала 3-6% времени широкого поиска
+BEAM_COMMIT_PAYBACK = 64
 # лучевой поиск на numpy (без numba): на поле до BEAM_TABLE_CELLS клеток расстояния фишек до мест и вклады в хеш
 # берутся из таблиц n x n, на большем - считаются (таблицы заняли бы на 60 x 60 по 100 МБ); fastbeam считает всегда
 BEAM_TABLE_CELLS = 1024
@@ -319,6 +328,11 @@ GPU_BEAM = False
 gpu_started = None      # общее событие CLI для одного поля, включая поиск в рабочих процессах
 opencl_device = None    # номер платформы и устройства явного выбора OpenCL; без него действует выбор CUDA
 GPU_FIRST_SCALE = 16
+# Ширина первого поиска на видеокарте на плотных полях меньше 48 x 48 клеток (долгий параллельный -f). План один
+# для CUDA и OpenCL: ответ не должен зависеть от того, через что работает та же видеокарта. В парных прогонах
+# с ней F выросла на 7 полях из 9 (12 x 13 - 40 x 40, разные цены) и не изменилась на двух. При отборе такой вариант
+# был лучше ширины 64 тыс. на 6 полях из 7. Квота зон ещё сужает луч: на 16 x 16 в уровне до 140 тыс. расположений
+GPU_MID_WIDTH = 256_000
 GPU_BEAM_MIN_WIDTH = 4096
 GPU_BEAM_BATCH = 64     # ходов за один вызов gpubeam.Beam.run (не больше): между вызовами проверяется предел времени
 # общее начало путей луча на видеокарте записывается ходами чаще (_commit_parents): не реже чем через столько ходов
@@ -648,6 +662,7 @@ STAGE_FULL_TAIL = 'Удешевление окончания полной сбо
 STAGE_INNER_WINDOWS = 'Удешевление внутренних участков пути'
 STAGE_LOOP_SWAP = 'Перестановка замкнутых обходов'
 STAGE_REBUILD = 'Пересборка конца пути'
+STAGE_PATH_WINDOWS = 'Удешевление окон по всему пути'
 ROUNDS_METHOD = 'Лучевой поиск со сборкой линий'
 ZONED_ROUNDS_METHOD = f'{ROUNDS_METHOD} (отбор по зонам)'
 _force = False     # полная сборка независимо от окупаемости; задаётся solve и передаётся процессам
@@ -1585,6 +1600,12 @@ def solve(field, costs, rounds=True, force=False):
                 answer_method = 'Поле уже собрано'
                 answer_improvements = ()
                 return []
+        # На полях точного поиска окна не нужны: там ответ обычно уже доказан и готов за секунды.
+        windows = (rounds and fastwindow is not None and min(field.shape) > 1 and field.size > EXACT_MAX_CELLS
+                   and not exact_search_fits(*field.shape))
+        if windows:
+            # Первая компиляция идёт до поисков: в конце она могла бы выйти за срок.
+            fastwindow.warm()
         moves = _solve(field, costs, rounds, improvements)
         until = None if deadline is None else deadline - POLISH_STOP_SHARE * reserve
         if _force:
@@ -1605,6 +1626,13 @@ def solve(field, costs, rounds=True, force=False):
             if improved is not moves:
                 moves = improved
                 improvements.append(STAGE_REBUILD)
+        if windows and len(moves) >= 3 and (until is None or time.monotonic() < until):
+            # Последним: этап сохраняет конечное поле и проверяет уже окончательный путь целиком.
+            _report(STAGE_PATH_WINDOWS, True)
+            improved = _window_answer(field, costs, moves, until)
+            if improved is not moves:
+                moves = improved
+                improvements.append(STAGE_PATH_WINDOWS)
         answer_improvements = tuple(improvements)
         return moves
     finally:
@@ -1942,6 +1970,13 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
                 title, kind, args = plan[-1]
                 gpu_pair = len(plan) - 1, len(plan)
                 plan.append((title, kind, (*args[:4], other, *args[5:])))
+    elif (long_parallel and auto and field.size < ROUNDS_FORCE_MIN_SIDE**2
+          and 2 * ch.count_placed(field) < field.size - 1 and not nearly_solved(field) and gpu_ready()):
+        # Как вариант по скорости, но первый поиск намного шире предела CPU. На медленном устройстве он может
+        # закончиться намного позже остальных задач, но не позже своего срока (_gpu_until).
+        k, s = max(ROUNDS_SPREAD_RUNS)
+        wide = max(1, GPU_MID_WIDTH // _unit_width(field))
+        plan.append((ZONED_ROUNDS_METHOD, 'rounds', (k, field.size, ROUNDS_SWEEPS, True, s, wide, True)))
     # В свободном режиме даже при выгодной по геометрии полной сборке исходные цены могут
     # сделать частичный ORDER лучшим. Оставляем способы для такой цели в их штатном диапазоне размеров.
     partial = not full or (rounds and not _force)
@@ -3927,8 +3962,8 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         if (int(H[i]), int(G[i])) < best[:2]:
             best = (int(H[i]), int(G[i]), len(parents), i)
         if len(parents) >= commit_at:
-            lag = len(parents) - _commit_parents(parents, common, best, len(sel), prefix)
-            commit_at = len(parents) + max(every, lag)
+            _commit_parents(parents, common, best, len(sel), prefix)
+            commit_at = len(parents) + _commit_pause(parents, common, width, every)
     if seen:
         seen.release()
     if prefix is not None:
@@ -3950,10 +3985,34 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     return len(parents)
 
 
+class _Ancestors:
+    """Уровень parents (beam), где остались родители только тех расположений, у которых есть потомки в последнем
+    уровне. Расположения по-прежнему выбираются по своим номерам в уровне."""
+
+    def __init__(self, index, links):
+        """index - номера оставшихся расположений по возрастанию, links - их родители и ходы."""
+        self.index, self.links = index, links
+
+    def __len__(self):
+        return len(self.links)
+
+    def __getitem__(self, index):
+        """Родители и ходы расположений с номерами index (число или массив номеров, все они остались)."""
+        return self.links[np.searchsorted(self.index, index)]
+
+
+def _commit_pause(parents, common, width, every):
+    """Через сколько ходов луча шириной width снова вызвать _commit_parents: не чаще чем через every ходов
+    и не раньше, чем новых записей родителей станет в BEAM_COMMIT_PAYBACK раз больше, чем осталось после него"""
+    held = sum(map(len, parents[len(common):]))
+    return max(every, BEAM_COMMIT_PAYBACK * held // width)
+
+
 def _commit_parents(parents, common, best, size, prefix=None):
     """Общее начало путей beam: от size расположений последнего уровня и лучшего расположения best (оценка, стоимость,
     номер хода, номер в уровне) назад по родителям, пока не останется один предок; ходы до него дописываются в common
-    (там - ходы от начала поиска), а родители их уровней в parents забываются (None). Возвращает число ходов в common"""
+    (там - ходы от начала поиска), а родители их уровней в parents забываются (None). На остальных уровнях, где
+    предков не больше половины, остаются только они (_Ancestors). Возвращает число ходов в common"""
     if prefix is not None:
         prefix.preserve(parents, common)
     depth, live = len(parents), np.arange(size)
@@ -3962,7 +4021,13 @@ def _commit_parents(parents, common, best, size, prefix=None):
             live = np.union1d(live, [best[3]])
         if len(live) == 1 and depth <= best[2]:
             break
-        live = np.unique(parents[depth-1][live] >> 2)
+        links = parents[depth-1]
+        if isinstance(links, _Ancestors) and 1 < len(live) == len(links):
+            return len(common)      # предки те же, что при прошлом вызове, и раньше них ничего не изменилось
+        kept = links[live]
+        if 2 * len(live) <= len(links):
+            parents[depth-1] = _Ancestors(live.astype(np.uint32), kept)
+        live = _sorted_unique(kept >> 2)
         depth -= 1
     steps, i = bytearray(), int(live[0])
     for d in range(depth, len(common), -1):
@@ -4040,8 +4105,8 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
             limit = adapt.step(len(parents), int(plen[:steps].sum()))
         if len(parents) >= commit_at:
             best = tuple(int(v) for v in info[fastbeam.BEST_H:fastbeam.BEST_I + 1])
-            lag = len(parents) - _commit_parents(parents, common, best, int(info[fastbeam.SIZE]), prefix)
-            commit_at = len(parents) + max(every, lag)
+            _commit_parents(parents, common, best, int(info[fastbeam.SIZE]), prefix)
+            commit_at = len(parents) + _commit_pause(parents, common, width, every)
         if t < 0.005:
             batch = min(2 * batch, FAST_BEAM_BATCH, max(1, (1 << 22) // width))
         elif t > 0.02:
@@ -4088,8 +4153,8 @@ def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, C, sums, off
         if adapt:
             adapt.step(len(parents), int(plen[:steps].sum()))
         if len(parents) >= commit_at:
-            lag = len(parents) - _commit_parents(parents, common, run.best(), int(plen[-1]), prefix)
-            commit_at = len(parents) + max(every, lag)
+            _commit_parents(parents, common, run.best(), int(plen[-1]), prefix)
+            commit_at = len(parents) + _commit_pause(parents, common, width, every)
         if t < 0.02:
             batch = min(2 * batch, GPU_BEAM_BATCH)
         elif t > 0.1:
@@ -4699,6 +4764,17 @@ def _rebuild_answer(field, costs, moves, until=None):
     result = list(moves[:cut])
     result.extend(best)
     return result
+
+
+def _window_answer(field, costs, moves, until=None):
+    """Удешевляет окна по всему полному пути moves до срока until, чередуя их с перестановкой обходов
+    (fastwindow.improve_windows). Если цена пути доказанно наименьшая, искать нечего: возвращает moves, чтобы
+    не увеличивать время быстрых решений."""
+    counts = np.bincount(np.asarray(moves).reshape(-1, 2)[:, 1], minlength=max(ud.intdir2costidx) + 1)
+    price = ch.move_cost(costs, counts[[ud.strdir2int[kw] for kw in ud.DIRS_ORDER_KWS]])
+    if _full_cost_proven(field, costs, price):
+        return moves
+    return fastwindow.improve_windows(field, costs, moves, until, endsearch.improve_closed_loops)
 
 
 def _reverse_polish(field, costs, moves):

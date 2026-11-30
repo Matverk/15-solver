@@ -444,6 +444,7 @@ class ExamFilesTests(unittest.TestCase):
         self.assertEqual(report['CPU']['fields'], ['patch100_02.txt'])
         self.assertEqual(report['RTX']['fields'], ['dense64.txt', 'split22.txt'])
         for host, row in report.items():
+            self.assertTrue((ROOT / row['argv'][1]).is_file(), row['argv'][1])
             self.assertEqual(row['argv'][3:6], ['-T', '3600', '-f'])
             self.assertEqual({p.name for p in Path(row['argv'][2]).glob('*.txt')}, set(row['fields']))
             self.assertEqual('--cpu' in row['argv'], host == 'CPU')

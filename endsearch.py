@@ -10,6 +10,11 @@ import axispath
 import checker as ch
 import defines as ud
 
+try:
+    import fastwindow
+except ImportError:     # нет numba - перебор идёт на Python
+    fastwindow = None
+
 
 TAIL_DEPTH = 12
 TAIL_DEPTHS = (TAIL_DEPTH, 16, 22)
@@ -202,7 +207,13 @@ def _cheaper_full_tail(field, costs, ceiling, max_depth, until, *, node_limit=No
     Цель каждой плитки равна её номеру минус один. Свободной остаётся клетка пропущенного номера.
     Возвращает лучший найденный список ходов или None. Лимит посещений node_limit общий для всех глубин этой точки.
     По умолчанию используется бюджет поиска окончания; внутреннее окно передаёт собственный предел.
+    С numba перебор идёт в машинном коде (fastwindow.cheaper_path): на нём обе доводки тратили почти всё время,
+    а путь получается тот же. Python остаётся для цен больше fastwindow.PRICE_LIMIT и работы без numba.
     """
+    if node_limit is None:
+        node_limit = FULL_TAIL_NODE_LIMIT
+    if fastwindow is not None and fastwindow.fits(costs):
+        return fastwindow.cheaper_path(field, costs, ceiling, max_depth, until, node_limit)
     rows, cols = field.shape
     cells = field.ravel().tolist()
     blank = cells.index(ud.EMPTY_CELL_VALUE)
@@ -223,8 +234,6 @@ def _cheaper_full_tail(field, costs, ceiling, max_depth, until, *, node_limit=No
     neighbours = {}
     path = []
     best = None
-    if node_limit is None:
-        node_limit = FULL_TAIL_NODE_LIMIT
     visits = 0
 
     def search(z, previous, steps, bound, remaining):

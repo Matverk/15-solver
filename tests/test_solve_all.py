@@ -1,7 +1,10 @@
 """Пакетный запуск: python -m unittest discover -s tests -p test_solve_all.py"""
 import contextlib
 import io
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -120,6 +123,33 @@ class BatchForce(unittest.TestCase):
                                          ['--cpu', '-mp', '1', alias], io.StringIO(), timeout=30)
                 self.assertEqual(code, 0, text)
                 self.assertEqual(sa.answer_f(self.out, self.test, force=True), -700)
+
+    def test_script_starts_from_any_folder_with_relative_path(self):
+        """Настоящий запуск файла из чужого каталога: импорт модулей корня и относительный путь к тестам."""
+        env = {k: v for k, v in os.environ.items() if k != 'PYTHONPATH'}
+        env['PYTHONIOENCODING'] = 'utf-8'
+        done = subprocess.run([sys.executable, sa.__file__, self.folder.name, '-T', '100', '--cpu', '-mp', '1', '-f'],
+                              cwd=self.folder.parent, env=env, capture_output=True, encoding='utf-8', timeout=90)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('Сумма F: -700', done.stdout)
+        self.assertEqual(sa.answer_f(self.out, self.test, force=True), -700)
+
+    def test_compiled_checks_cache_of_project_root(self):
+        """Готовый машинный код ищется рядом с модулями корня, устаревший или неполный не считается."""
+        self.assertTrue((Path(sa.ROOT) / 'fastbeam.py').is_file())
+        cache = self.folder / '__pycache__'
+        cache.mkdir()
+        with mock.patch.object(sa, 'ROOT', str(self.folder)):
+            for name in ('fastbeam', 'fastpolish'):
+                source, code = self.folder / f'{name}.py', cache / f'{name}.run-1.py314.nbi'
+                source.touch()
+                self.assertFalse(sa.compiled())
+                code.touch()
+                os.utime(source, (1000, 1000))
+                os.utime(code, (2000, 2000))
+            self.assertTrue(sa.compiled())
+            os.utime(self.folder / 'fastbeam.py', (3000, 3000))
+            self.assertFalse(sa.compiled())
 
     def test_unsolvable_test_reports_error_without_accepting_old_output(self):
         self.save(self.out, self.direct)

@@ -73,8 +73,7 @@ python -B main.py benchmarks/opencl60/inputs/dense48.txt measurements/opencl-rad
 
 ~~~powershell
 python -B tools/gpucheck.py --compare --opencl 0:0 --opencl 1:0
-python -B -m unittest discover -s tests -p test_opencl_order.py -v
-python -B -m unittest discover -s tests -p test_opencl_rows.py -v
+python -B -m unittest discover -s tests -p test_opencl.py -v
 python -B -m unittest discover -s tests -v
 ~~~
 
