@@ -105,6 +105,51 @@ class PathWindows(unittest.TestCase):
         goal = ch.apply_order(field, moves)[0]
         self.assertEqual(fw.cheaper_path(goal, units, 1, 0, float('inf'), 10), [])
 
+    def test_free_tail_matches_python_for_any_portion(self):
+        """Свободное окончание на Numba то же, что на Python: и путь, и возврат исходного пути. Размер порции узлов
+        на него не влияет, поле не меняется. Последние поля - узкие: там у клеток меньше соседей."""
+        rng = random.Random(2211)
+        improved = 0
+        for rows, cols in ((4, 5), (3, 7), (6, 6), (2, 9), (9, 2)):
+            for prices in PRICES + ((40, 1, 1, 40),):
+                field, back = walk(rng, rows, cols, 90)
+                before = field.copy()
+                # Обрезанный путь к цели, тот же с лишним хвостом и пустой путь
+                for moves in (back[:40], back[:40] + [[t, sv.OPPOSITE_DIR[d]] for t, d in back[39:34:-1]], []):
+                    for depth in (1, endsearch.TAIL_DEPTH):
+                        with self.subTest(shape=(rows, cols), prices=prices, length=len(moves), depth=depth):
+                            with mock.patch.object(endsearch, 'fastwindow', None):
+                                expected = endsearch.improve_tail(field, prices, moves, None, depth)
+                            for portion in (1, 7, fw.TAIL_CALL_NODES):
+                                with mock.patch.object(fw, 'TAIL_CALL_NODES', portion):
+                                    answer = endsearch.improve_tail(field, prices, moves, None, depth)
+                                self.assertEqual(answer, expected)
+                                self.assertEqual(answer is moves, expected is moves)
+                            self.assertTrue(all(type(t) is int and type(d) is int for t, d in answer))
+                            improved += expected is not moves
+                np.testing.assert_array_equal(field, before)
+        self.assertGreater(improved, 30)
+
+    def test_free_tail_respects_deadline_and_falls_back_to_python(self):
+        """Срок между порциями останавливает перебор с уже найденным хвостом. Без numba и при больших ценах
+        окончание ищет Python."""
+        field = np.array([[1, 2, 3], [ud.EMPTY_CELL_VALUE, 4, 5]])
+        free = (0, 0, 0, 0)
+        clock = mock.Mock(side_effect=(0.0, 0.0, 2.0))
+        with mock.patch.object(fw, 'TAIL_CALL_NODES', 10), mock.patch.object(fw.time, 'monotonic', clock), \
+                mock.patch.object(fw, 'search_tail', wraps=fw.search_tail) as search:
+            moves = endsearch.improve_tail(field, free, [], until=1.0, depth=22)
+        search.assert_called_once()
+        self.assertEqual(clock.call_count, 3)
+        self.assertEqual(ch.check_order(field, free, moves).target, ud.TILE_REWARD * (field.size - 1))
+        self.assertIsNone(fw.better_tail(field.ravel().tolist(), field.shape, 10**6, free, 12, None))
+        huge = (fw.PRICE_LIMIT + 1, 0, 0, 0)
+        with mock.patch.object(fw, 'better_tail') as fast:
+            self.assertEqual(endsearch.improve_tail(field, huge, []), moves)
+            with mock.patch.object(endsearch, 'fastwindow', None):
+                self.assertEqual(endsearch.improve_tail(field, free, []), moves)
+            fast.assert_not_called()
+
     def test_improvement_keeps_final_field_and_lowers_cost(self):
         """По всему пути, а не только у конца, находятся замены. Конечное поле и номера фишек проверяет checker."""
         rng = random.Random(30)

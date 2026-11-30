@@ -132,6 +132,9 @@ def improve_tail(field, costs, moves, until=None, depth=TAIL_DEPTH):
     """Возвращает лучший ORDER после замены конца moves на поле field при ценах costs.
     Проверяет до depth ходов с каждого старта. Можно остановиться после любого хода.
     until задаёт предел по time.monotonic(). При равенстве сохраняется moves.
+    С numba перебор идёт в машинном коде (fastwindow.better_tail) и находит тот же путь: на Python глубина 22
+    у частичного ответа 10 x 10 занимала почти всё время решения, 14 минут вместо 14 секунд. Python остаётся
+    для цен больше fastwindow.PRICE_LIMIT и работы без numba.
     """
     if until is not None and time.monotonic() >= until:
         return moves
@@ -176,6 +179,7 @@ def improve_tail(field, costs, moves, until=None, depth=TAIL_DEPTH):
             path.pop()
             cells[z], cells[q] = ud.EMPTY_CELL_VALUE, tile
 
+    fast = fastwindow is not None and fastwindow.fits(costs)
     cut = len(moves)
     for start in sorted({max(0, cut-back) for back in TAIL_REWINDS}, reverse=True):
         if until is not None and time.monotonic() >= until:
@@ -190,6 +194,11 @@ def improve_tail(field, costs, moves, until=None, depth=TAIL_DEPTH):
             value += ud.TILE_REWARD * ((tile == blank+1) - (tile == q+1)) + prices[d]
             cells[blank], cells[q] = tile, ud.EMPTY_CELL_VALUE
             blank = q
+        if fast:
+            found = fastwindow.better_tail(cells, field.shape, best - value, costs, depth, until)
+            if found is not None:
+                best, best_end = value + found[0], (cut, found[1])
+            continue
         try:
             search(blank, -1, value, depth)
         except TimeoutError:

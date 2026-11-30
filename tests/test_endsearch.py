@@ -740,10 +740,11 @@ class EndSearchTests(unittest.TestCase):
                 self.assertEqual((sv.answer_method, sv.answer_improvements), (title, (title,)))
 
     def test_deep_tail_checks_time_inside_the_subtree(self):
-        """Истечение срока внутри глубокого поиска сохраняет уже достигнутое улучшение."""
+        """Истечение срока внутри глубокого поиска на Python сохраняет уже достигнутое улучшение."""
         field = np.array([[1, 2, 3], [ud.EMPTY_CELL_VALUE, 4, 5]])
         clock = mock.Mock(side_effect=(0.0, 0.0, 2.0))
-        with mock.patch.object(endsearch.time, 'monotonic', clock):
+        # Тот же срок у перебора на Numba проверяет test_fastwindow
+        with mock.patch.object(endsearch, 'fastwindow', None), mock.patch.object(endsearch.time, 'monotonic', clock):
             moves = endsearch.improve_tail(field, [0, 0, 0, 0], [], until=1.0, depth=22)
         self.assertEqual(clock.call_count, 3)
         self.assertEqual(ch.check_order(field, [0, 0, 0, 0], moves).target, ud.TILE_REWARD * (field.size - 1))
