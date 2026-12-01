@@ -1,5 +1,6 @@
-"""Перебор окон готового ORDER в машинном коде (numba) и удешевление ими всего полного пути. Перебор повторяет
+"""Перебор окон готового ORDER в машинном коде (numba) и удешевление ими всего пути. Перебор повторяет
 endsearch._cheaper_full_tail: те же порядок ветвей, отсечения и путь, но примерно в 50 раз быстрее.
+Так же ускорен поиск свободного окончания (endsearch.improve_tail).
 Нет numba - import падает с ImportError: solver пропускает этап окон по всему пути, а endsearch ищет на Python"""
 import time
 import warnings
@@ -25,6 +26,8 @@ CALL_NODES = 1000
 FIRST_PACE = 10_000_000     # узлов в секунду, пока скорость не измерена: заведомо меньше обычной
 PACE_SECONDS = 0.01         # по более короткому счёту скорость не определить
 EXHAUSTED = float('inf')    # окно перебрано целиком: больший предел узлов ничего не даст
+# Порция узлов поиска окончания, доли секунды: он может идти минутами, а срок проверяется только между порциями
+TAIL_CALL_NODES = 10_000_000
 # Цена окна и нижняя оценка остатка вместе не больше нескольких сотен самых дорогих ходов
 PRICE_LIMIT = int(np.iinfo(np.int64).max) // 1024
 
@@ -166,6 +169,53 @@ def relabel(cells, target, inverse, labels):
         labels[pos] = -1 if cells[pos] < 0 else inverse[cells[pos]]
 
 
+@njit(cache=True)
+def search_tail(cells, near, fees, max_gain, at, before, scores, branch, path, out, state, node_limit):
+    """Перебирает продолжения endsearch.improve_tail в его порядке, не больше node_limit узлов за вызов.
+
+    cells - расположение (пустая клетка меньше нуля), near - по четыре соседа каждой клетки (-1 - нет) в порядке
+    ветвей, fees - цены хода в том же порядке, max_gain - наибольшая прибавка F за ход. Остальные массивы хранят
+    перебор между вызовами: at, before, scores, branch - пустую клетку, предыдущую, F и следующую ветвь уровня
+    (-1 - узел ещё не посещён), path - ветви до уровня, out - ветви лучшего хвоста, state - уровень, лучшую F
+    и длину лучшего хвоста. F отсчитывается от начала хвоста.
+    Возвращает, закончен ли перебор. До конца перебора cells и остальные массивы менять нельзя."""
+    level, best, size = state[0], state[1], state[2]
+    depth = len(path)
+    visits = 0
+    while level >= 0:
+        z = at[level]
+        if branch[level] < 0:
+            if visits >= node_limit:
+                break
+            visits += 1
+            if scores[level] > best:
+                best, size = scores[level], level
+                for i in range(level):
+                    out[i] = path[i]
+            left = depth - level
+            # Один сдвиг ставит на место самое большее одну фишку
+            branch[level] = 4 if not left or scores[level] + left * max_gain <= best else 0
+        k = branch[level]
+        while k < 4 and (near[z, k] < 0 or near[z, k] == before[level]):
+            k += 1
+        if k < 4:
+            source = near[z, k]
+            tile = cells[source]
+            cells[z], cells[source] = tile, cells[z]
+            branch[level], path[level] = k + 1, k
+            placed = int(tile == z + 1) - int(tile == source + 1)
+            level += 1
+            at[level], before[level], branch[level] = source, z, -1
+            scores[level] = scores[level - 1] + ud.TILE_REWARD * placed - fees[k]
+        else:
+            level -= 1
+            if level >= 0:
+                z, source = at[level], at[level + 1]
+                cells[z], cells[source] = cells[source], cells[z]
+    state[0], state[1], state[2] = level, best, size
+    return level < 0
+
+
 def fits(costs):
     """Помещаются ли цены costs (U, D, L, R) и их суммы в переборе в int64."""
     return max(map(int, costs)) <= PRICE_LIMIT
@@ -192,6 +242,40 @@ def cheaper_path(field, costs, ceiling, max_depth, until, node_limit):
     return np.column_stack((tiles, dirs)).tolist()
 
 
+def better_tail(cells, shape, gain, costs, depth, until):
+    """Ищет от расположения cells (список номеров) поля размера shape до depth ходов, которые повышают F больше
+    чем на gain, - как перебор из одной точки endsearch.improve_tail, с тем же ответом. После срока until
+    (time.monotonic(); None - без срока) возвращает лучшее найденное.
+
+    Цены costs должны подходить по fits. Возвращает (прирост F, список ходов [фишка, направление]) или None."""
+    rows, cols = shape
+    cells = np.array(cells, dtype=np.int64)
+    blank = int(np.flatnonzero(cells == ud.EMPTY_CELL_VALUE)[0])
+    # Порядок направлений как у improve_tail: при равной F остаётся первый найденный хвост
+    fees = np.array([int(costs[ud.intdir2costidx[d]]) for d in ud.intdir2blank_offset], dtype=np.int64)
+    near = np.full((cells.size, len(fees)), -1, np.int64)
+    ys, xs = np.divmod(np.arange(cells.size), cols)
+    for k, (dy, dx) in enumerate(ud.intdir2blank_offset.values()):
+        y, x = ys - dy, xs - dx
+        inside = (0 <= y) & (y < rows) & (0 <= x) & (x < cols)
+        near[inside, k] = (y * cols + x)[inside]
+    at, before, scores, branch = np.zeros((4, depth + 1), np.int64)
+    at[0], before[0], branch[0] = blank, -1, -1
+    path, out = np.empty((2, depth), np.int8)
+    state = np.array([0, gain, -1], dtype=np.int64)
+    work = cells.copy()
+    max_gain = max(0, ud.TILE_REWARD - int(fees.min()))
+    while not search_tail(work, near, fees, max_gain, at, before, scores, branch, path, out, state, TAIL_CALL_NODES):
+        if until is not None and time.monotonic() >= until:
+            break
+    _, best, size = map(int, state)
+    if size < 0:
+        return None
+    dirs, tiles = np.array(list(ud.intdir2blank_offset), np.int8)[out[:size]], np.empty(size, np.int64)
+    advance(cells, blank, dirs, cols, tiles)
+    return best, np.column_stack((tiles, dirs)).tolist()
+
+
 def warm():
     """Компилирует функции модуля или загружает их из кэша до начала отсчёта срока этапа."""
     cells = np.array([1, 2, ud.EMPTY_CELL_VALUE, 3], dtype=np.int64)
@@ -200,6 +284,7 @@ def warm():
     advance(target, 2, dirs, 2, np.empty(0, np.int64))
     relabel(cells, target, np.empty(5, np.int64), labels)
     search(labels, 2, 2, 2, 1, 1, 1, 1, 2, 1, CALL_NODES, np.empty(1, np.int8))
+    better_tail(cells, (2, 2), 0, (1, 1, 1, 1), 1, None)
 
 
 class _Pace:
@@ -282,13 +367,14 @@ def _sweep(cells, blank, dirs, cols, prices, nodes, stop, pace, tried):
 
 
 def improve_windows(field, costs, moves, until=None, reorder=None):
-    """Удешевляет окна по всему полному ORDER moves поля field в ценах costs (U, D, L, R), не меняя конечного поля.
+    """Удешевляет окна по всему ORDER moves поля field в ценах costs (U, D, L, R), не меняя конечного поля. Поэтому
+    путь может быть и частичным: число фишек на местах то же, а F растёт на всю экономию.
 
     reorder(field, costs, moves, срок) - другое удешевление всего пути допустимыми ходами, которое сохраняет
     конечное поле (или None): advance не проверяет границы поля.
     Оно чередуется с проходами окон: каждое открывает замены для другого, пока оба не перестанут их находить.
     Этап занимает до SECONDS секунд и кончается не позже until (time.monotonic(); None - без внешнего срока).
-    Если замен нет, ответ неполный, срок вышел или цены не помещаются в int64, возвращает исходный moves."""
+    Если замен нет, срок вышел или цены не помещаются в int64, возвращает исходный moves."""
     begun = time.monotonic()
     stop = begun + SECONDS if until is None else min(until, begun + SECONDS)
     prices = [0] * (max(ud.intdir2costidx) + 1)
@@ -302,8 +388,6 @@ def improve_windows(field, costs, moves, until=None, reorder=None):
     dirs = np.asarray(moves).reshape(-1, 2)[:, 1].astype(np.int8)
     goal = first.copy()
     advance(goal, blank, dirs, cols, np.empty(0, np.int64))
-    if not np.array_equal(goal[:-1], np.arange(1, field.size)):
-        return moves
     cost = _price(dirs, prices)
     # Восстановление списка ходов занимает не больше времени, чем его разбор: у длинного ORDER это секунды
     rebuild = 2 * (time.monotonic() - begun)

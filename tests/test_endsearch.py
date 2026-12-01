@@ -1,6 +1,7 @@
 """Проверки единственного плана, обратной доводки и поиска окончаний пути."""
 from concurrent.futures import Future
 from itertools import chain, repeat
+import random
 import time
 import unittest
 from unittest import mock
@@ -12,6 +13,140 @@ import checker as ch
 import defines as ud
 import endsearch
 import solver as sv
+
+
+def wander(rows, cols, steps, seed):
+    """Случайные ходы без немедленных возвратов от собранного поля. Возвращает (поле после них, обратный путь к цели)."""
+    rng = random.Random(seed)
+    cells = list(range(1, rows * cols)) + [ud.EMPTY_CELL_VALUE]
+    blank, last, moves = rows * cols - 1, -1, []
+    for _ in range(steps):
+        y, x = divmod(blank, cols)
+        options = [(blank - dy*cols - dx, d) for d, (dy, dx) in ud.intdir2blank_offset.items()
+                   if 0 <= y - dy < rows and 0 <= x - dx < cols and blank - dy*cols - dx != last]
+        source, direction = rng.choice(options)
+        moves.append([cells[source], sv.OPPOSITE_DIR[direction]])
+        cells[blank], cells[source] = cells[source], ud.EMPTY_CELL_VALUE
+        blank, last = source, blank
+    return np.array(cells).reshape(rows, cols), moves[::-1]
+
+
+class LongWindowTests(unittest.TestCase):
+    def setUp(self):
+        """Изолирует настройки решателя; задачи процессов выполняются по очереди в этом процессе."""
+        state = mock.patch.multiple(sv, _force=True, deadline=None, reserve=0.0, interrupted=False, progress=None,
+                                    workers=3, GPU_BEAM=False)
+        state.start()
+        self.addCleanup(state.stop)
+
+    @staticmethod
+    def serial(field, costs, tasks, pool, heading):
+        """Выполняет задачи по очереди и проверяет, что у каждой есть окна по возрастанию начала."""
+        results = []
+        for _, func, args in tasks:
+            assert func is sv._long_window_paths and args[1] == sorted(args[1]), 'неверная задача'
+            results.append(func(field, costs, *args))
+        return results
+
+    def test_beam_reaches_any_arrangement_with_same_moves(self):
+        """Поиск к заданному расположению приходит точно в него, ходы NumPy и Numba одинаковы."""
+        for shape in ((4, 5), (5, 5), (3, 6)):
+            board, moves = wander(*shape, 150, sum(shape))
+            target = ch.apply_order(board, moves[:80])[0]
+            answers = []
+            for fast in (False, True):
+                if fast and sv.fastbeam is None:
+                    continue
+                with self.subTest(shape=shape, fast=fast), mock.patch.object(sv, 'FAST_BEAM', fast):
+                    path = sv._beam_window(board, target, moves[:80])
+                    np.testing.assert_array_equal(ch.apply_order(board, path)[0], target)
+                    self.assertLess(len(path), 80)
+                    answers.append(path)
+            self.assertTrue(all(path == answers[0] for path in answers))
+
+    def test_window_without_shorter_path_is_left(self):
+        """Кратчайший путь не заменяется: луч делает меньше ходов, чем длина окна, и цели не достигает."""
+        board = np.array([[1, 2, 3], [4, -1, 5]])
+        moves = [[5, ud.LEFT_IVAL]]
+        target = ch.apply_order(board, moves)[0]
+        self.assertIsNone(sv._beam_window(board, target, moves))
+        self.assertEqual(sv._long_window_paths(board, np.ones(4, dtype=int), moves, [0], 1), [])
+
+    def test_windows_shorten_only_the_tail_and_keep_the_field(self):
+        """Замены находятся в конце пути, начало не меняется, конечное поле прежнее при любом числе процессов."""
+        field, moves = wander(5, 6, 500, 17)
+        costs = np.array([2, 3, 7, 5])
+        before = ch.check_order(field, costs, moves)
+        answers = []
+        for workers in (1, 3):
+            with mock.patch.multiple(sv, workers=workers, LONG_WINDOW_SUFFIX=200, LONG_WINDOW_WIDTH=300), \
+                    mock.patch.object(sv, '_run', side_effect=self.serial) as run:
+                result = sv._improve_long_windows(field, costs, moves, 'пул')
+            self.assertEqual({len(call.args[2]) for call in run.call_args_list}, {workers})
+            after = ch.check_order(field, costs, result)
+            self.assertEqual(after.placed, field.size - 1)
+            self.assertLess(after.cost, before.cost)
+            self.assertEqual(result[:300], moves[:300])
+            answers.append(result)
+        self.assertEqual(answers[0], answers[1])
+
+    def test_unchanged_answer_is_returned_as_is(self):
+        """Короткий или неполный путь, отказ пула и отсутствие замен возвращают исходный объект."""
+        field, moves = wander(5, 6, 300, 4)
+        units = np.ones(4, dtype=int)
+        with mock.patch.object(sv, '_run') as run:
+            partial = moves[:-1]
+            self.assertIs(sv._improve_long_windows(field, units, partial, 'пул'), partial)
+            near, short = wander(5, 6, 50, 4)
+            self.assertIs(sv._improve_long_windows(near, units, short, 'пул'), short)
+            run.assert_not_called()
+        for effect in ({'return_value': [None, [], None]}, {'side_effect': RuntimeError('Пул закрыт')}):
+            with self.subTest(effect=effect), mock.patch.object(sv, '_run', **effect) as run:
+                self.assertIs(sv._improve_long_windows(field, units, moves, 'пул'), moves)
+                self.assertEqual(run.call_count, len(sv.LONG_WINDOW_LENGTHS))
+
+    def test_stage_needs_big_field_pool_and_time(self):
+        """Этап идёт после доводки только с -f и пулом на большом поле, если до предела достаточно времени."""
+        field, moves = wander(5, 6, 60, 6)
+        units = np.ones(4, dtype=int)
+        for name, cells, options, seconds, expected in (
+                ('подходит', 30, {}, None, True), ('малое поле', 31, {}, None, False),
+                ('без -f', 30, {'force': False}, None, False), ('один процесс', 30, {'workers': 1}, None, False),
+                ('мало времени', 30, {}, 60, False), ('много времени', 30, {}, 1000, True)):
+            options = dict(options)
+            deadline = None if seconds is None else time.monotonic() + seconds
+            with self.subTest(name), \
+                    mock.patch.multiple(sv, workers=options.pop('workers', 2), deadline=deadline,
+                                        LONG_WINDOW_MIN_CELLS=cells), \
+                    mock.patch.object(sv, '_pool'), mock.patch.object(sv, '_solve_general',
+                                                                      return_value=(moves, 'Сборка', 0.0)), \
+                    mock.patch.object(sv, '_solve_candidates', side_effect=lambda *a, **k: []), \
+                    mock.patch.object(sv, '_polish_answer', side_effect=lambda f, c, m, name, *a: (m, name)), \
+                    mock.patch.object(sv, '_finish_answer', side_effect=lambda f, c, m, *a: m), \
+                    mock.patch.object(sv, '_improve_long_windows', side_effect=lambda f, c, m, pool: m[:]) as stage:
+                sv.solve(field, units, **{'force': True, **options})
+                self.assertEqual(stage.called, expected)
+                self.assertEqual(sv.answer_improvements, (sv.STAGE_LONG_WINDOWS,) if expected else ())
+
+    def test_last_stages_repeat_only_after_found_window(self):
+        """Путь, доведённый в процессе, снова проходит последние этапы только после замены длинного окна."""
+        field, moves = wander(5, 6, 60, 6)
+        units = np.ones(4, dtype=int)
+        stages = [sv.STAGE_REBUILD]
+
+        def finish(f, c, m, until, improvements):
+            """Повторно отмечает этап, который уже улучшил путь в рабочем процессе."""
+            improvements.append(sv.STAGE_REBUILD)
+            return m
+
+        for found in (False, True):
+            with self.subTest(found=found), mock.patch.object(sv, 'LONG_WINDOW_MIN_CELLS', 30),                     mock.patch.object(sv, '_pool'), mock.patch.object(sv, '_solve_general',
+                                                                      return_value=(moves, 'Сборка', 0.0)),                     mock.patch.object(sv, '_solve_candidates', side_effect=lambda *a, **k: []),                     mock.patch.object(sv, '_finalists', side_effect=lambda f, c, m, name, paths: [(m, name)] * 2),                     mock.patch.object(sv, '_polish_finalists', return_value=(moves, 'Сборка', stages)),                     mock.patch.object(sv, '_improve_long_windows',
+                                      side_effect=lambda f, c, m, pool: m[:] if found else m),                     mock.patch.object(sv, '_finish_answer', side_effect=finish) as last:
+                sv.solve(field, units, force=True)
+                self.assertEqual(last.call_count, found)
+                expected = (sv.STAGE_REBUILD, sv.STAGE_LONG_WINDOWS) if found else (sv.STAGE_REBUILD,)
+                self.assertEqual(sv.answer_improvements, expected)
 
 
 class EndSearchTests(unittest.TestCase):
@@ -91,8 +226,9 @@ class EndSearchTests(unittest.TestCase):
         direct = [[19, ud.LEFT_IVAL]]
         initial = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]] + direct
 
-        def search(board, prices, *args, search_costs, long_budget, short_winner):
+        def search(board, prices, *args, search_costs, long_budget, short_winner, keep):
             """Доставляет готовый ответ единственного плана после истечения общего срока."""
+            self.assertEqual(keep, sv.workers)
             np.testing.assert_array_equal(prices, fees)
             np.testing.assert_array_equal(search_costs, [3, 3, 3, 3])
             self.assertTrue(long_budget)
@@ -117,7 +253,7 @@ class EndSearchTests(unittest.TestCase):
         initial = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]] + direct
         plan = [('Первый', 'begin', ('beam', {}))]
 
-        def search(field, prices, full, rounds, pool, *args, search_costs, long_budget, short_winner):
+        def search(field, prices, full, rounds, pool, *args, search_costs, long_budget, short_winner, keep):
             """Выполняет одну задачу настоящим планировщиком с раздельными ценами поиска и оценки."""
             return sv._run_candidate_plan(field, search_costs, plan, pool, score_costs=prices)
 
@@ -604,10 +740,11 @@ class EndSearchTests(unittest.TestCase):
                 self.assertEqual((sv.answer_method, sv.answer_improvements), (title, (title,)))
 
     def test_deep_tail_checks_time_inside_the_subtree(self):
-        """Истечение срока внутри глубокого поиска сохраняет уже достигнутое улучшение."""
+        """Истечение срока внутри глубокого поиска на Python сохраняет уже достигнутое улучшение."""
         field = np.array([[1, 2, 3], [ud.EMPTY_CELL_VALUE, 4, 5]])
         clock = mock.Mock(side_effect=(0.0, 0.0, 2.0))
-        with mock.patch.object(endsearch.time, 'monotonic', clock):
+        # Тот же срок у перебора на Numba проверяет test_fastwindow
+        with mock.patch.object(endsearch, 'fastwindow', None), mock.patch.object(endsearch.time, 'monotonic', clock):
             moves = endsearch.improve_tail(field, [0, 0, 0, 0], [], until=1.0, depth=22)
         self.assertEqual(clock.call_count, 3)
         self.assertEqual(ch.check_order(field, [0, 0, 0, 0], moves).target, ud.TILE_REWARD * (field.size - 1))

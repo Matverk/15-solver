@@ -105,6 +105,51 @@ class PathWindows(unittest.TestCase):
         goal = ch.apply_order(field, moves)[0]
         self.assertEqual(fw.cheaper_path(goal, units, 1, 0, float('inf'), 10), [])
 
+    def test_free_tail_matches_python_for_any_portion(self):
+        """Свободное окончание на Numba то же, что на Python: и путь, и возврат исходного пути. Размер порции узлов
+        на него не влияет, поле не меняется. Последние поля - узкие: там у клеток меньше соседей."""
+        rng = random.Random(2211)
+        improved = 0
+        for rows, cols in ((4, 5), (3, 7), (6, 6), (2, 9), (9, 2)):
+            for prices in PRICES + ((40, 1, 1, 40),):
+                field, back = walk(rng, rows, cols, 90)
+                before = field.copy()
+                # Обрезанный путь к цели, тот же с лишним хвостом и пустой путь
+                for moves in (back[:40], back[:40] + [[t, sv.OPPOSITE_DIR[d]] for t, d in back[39:34:-1]], []):
+                    for depth in (1, endsearch.TAIL_DEPTH):
+                        with self.subTest(shape=(rows, cols), prices=prices, length=len(moves), depth=depth):
+                            with mock.patch.object(endsearch, 'fastwindow', None):
+                                expected = endsearch.improve_tail(field, prices, moves, None, depth)
+                            for portion in (1, 7, fw.TAIL_CALL_NODES):
+                                with mock.patch.object(fw, 'TAIL_CALL_NODES', portion):
+                                    answer = endsearch.improve_tail(field, prices, moves, None, depth)
+                                self.assertEqual(answer, expected)
+                                self.assertEqual(answer is moves, expected is moves)
+                            self.assertTrue(all(type(t) is int and type(d) is int for t, d in answer))
+                            improved += expected is not moves
+                np.testing.assert_array_equal(field, before)
+        self.assertGreater(improved, 30)
+
+    def test_free_tail_respects_deadline_and_falls_back_to_python(self):
+        """Срок между порциями останавливает перебор с уже найденным хвостом. Без numba и при больших ценах
+        окончание ищет Python."""
+        field = np.array([[1, 2, 3], [ud.EMPTY_CELL_VALUE, 4, 5]])
+        free = (0, 0, 0, 0)
+        clock = mock.Mock(side_effect=(0.0, 0.0, 2.0))
+        with mock.patch.object(fw, 'TAIL_CALL_NODES', 10), mock.patch.object(fw.time, 'monotonic', clock), \
+                mock.patch.object(fw, 'search_tail', wraps=fw.search_tail) as search:
+            moves = endsearch.improve_tail(field, free, [], until=1.0, depth=22)
+        search.assert_called_once()
+        self.assertEqual(clock.call_count, 3)
+        self.assertEqual(ch.check_order(field, free, moves).target, ud.TILE_REWARD * (field.size - 1))
+        self.assertIsNone(fw.better_tail(field.ravel().tolist(), field.shape, 10**6, free, 12, None))
+        huge = (fw.PRICE_LIMIT + 1, 0, 0, 0)
+        with mock.patch.object(fw, 'better_tail') as fast:
+            self.assertEqual(endsearch.improve_tail(field, huge, []), moves)
+            with mock.patch.object(endsearch, 'fastwindow', None):
+                self.assertEqual(endsearch.improve_tail(field, free, []), moves)
+            fast.assert_not_called()
+
     def test_improvement_keeps_final_field_and_lowers_cost(self):
         """По всему пути, а не только у конца, находятся замены. Конечное поле и номера фишек проверяет checker."""
         rng = random.Random(30)
@@ -122,15 +167,33 @@ class PathWindows(unittest.TestCase):
                         self.assertLess(after.cost, before.cost)
                         self.assertTrue(all(type(t) is int and type(d) is int for t, d in result))
 
+    def test_partial_path_keeps_final_field_and_raises_score(self):
+        """Частичный путь удешевляется так же: фишки и пустая клетка в конце на тех же местах, F растёт на экономию."""
+        rng = random.Random(47)
+        with mock.patch.multiple(fw, MAX_NODES=20_000, START_NODES=20_000):
+            for prices in PRICES:
+                # Обрезанный путь к цели и путь от цели: у второго пустая клетка не в углу
+                field, moves = walk(rng, 5, 8, 600)
+                goal = ch.apply_order(field, moves)[0]
+                back = [[tile, sv.OPPOSITE_DIR[d]] for tile, d in reversed(moves)]
+                for name, start, path in (('обрезанный', field, moves[:-37]), ('от цели', goal, back)):
+                    with self.subTest(name, prices=prices):
+                        before = ch.check_order(start, prices, path)
+                        self.assertLess(before.placed, field.size - 1)
+                        result = fw.improve_windows(start, np.array(prices), path, None, endsearch.improve_closed_loops)
+                        after = ch.check_order(start, prices, result)
+                        np.testing.assert_array_equal(after.final_field, before.final_field)
+                        self.assertEqual(after.target - before.target, before.cost - after.cost)
+                        self.assertGreater(after.target, before.target)
+
     def test_returns_same_path_when_there_is_nothing_to_do(self):
-        """Пустой, короткий или неполный путь, истёкший срок, линейка и неподходящие цены не меняют ответ."""
+        """Пустой или короткий путь, истёкший срок, линейка и неподходящие цены не меняют ответ."""
         field, moves = walk(random.Random(5), 4, 5, 200)
         units = np.ones(4, dtype=int)
         line = np.array([[1, 2, ud.EMPTY_CELL_VALUE, 3]])
         for name, args in (
                 ('нет ходов', (field, units, [])),
                 ('два хода', (field, units, moves[:2])),
-                ('неполный ответ', (field, units, moves[:-1])),
                 ('срок вышел', (field, units, moves, time.monotonic() - 1)),
                 ('нулевые цены', (field, np.zeros(4, dtype=int), moves)),
                 ('цены вне int64', (field, np.array([2**62, 1, 1, 1], dtype=object), moves)),
@@ -291,6 +354,13 @@ class PathWindows(unittest.TestCase):
         with mock.patch.object(fw, 'improve_windows') as improve:
             self.assertIs(sv._window_answer(field, fees, direct), direct)
             improve.assert_not_called()
+            # Граница относится к полной сборке: частичный путь той же цены проверяется
+            partial = direct[:1]
+            price = ch.check_order(field, fees, partial).cost
+            with mock.patch.object(sv, '_full_cost_proven', return_value=True) as proven:
+                self.assertIs(sv._window_answer(field, fees, partial), improve.return_value)
+            proven.assert_called_once_with(field, fees, price)
+            improve.assert_called_once()
         small, path = walk(random.Random(4), 4, 4, 20)
         with mock.patch.multiple(sv, deadline=None), mock.patch.object(sv, '_solve', return_value=path), \
                 mock.patch.object(sv, '_window_answer') as stage, mock.patch.object(fw, 'warm') as warm:
