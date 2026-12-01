@@ -319,26 +319,33 @@ class CandidateStreaming(unittest.TestCase):
         self.assertEqual(sv.answer_method, 'Начальный ответ')
 
     def test_keep_returns_best_paths_and_releases_the_rest(self):
-        """При keep=2 возвращаются два лучших пути по F и порядку плана, остальные освобождаются сразу."""
+        """При keep=2 возвращаются два лучших разных пути по F и порядку плана, остальные освобождаются сразу.
+        Повторы и слишком длинные пути не занимают чужих мест при любом порядке завершения задач."""
         longer = self.detour + [[11, ud.RIGHT_IVAL], [11, ud.LEFT_IVAL]]
-        plan = [(name, 'finish', None) for name in ('Длинный', 'Короткий', 'Средний', 'Такой же')]
+        plan = [(name, 'finish', None) for name in ('Длинный', 'Короткий', 'Средний', 'Такой же', 'Без ходов')]
         references = {}
 
         def deliver(order):
             """Подаёт пути задач order в этом порядке и проверяет, какие из них остались живы."""
             def run(field, costs, tasks, pool=None, on_result=None):
                 for k in order:
-                    path = TrackedMoves([longer, self.direct, self.detour, self.direct][k])
+                    path = TrackedMoves([longer, self.direct, self.detour, self.direct, []][k])
                     references[k] = weakref.ref(path)
                     on_result(k, (path, 0, [(0, sv._score(field, costs, path))]))
                     del path
             return run
 
-        for order in ((0, 1, 2, 3), (3, 2, 1, 0), (2, 0, 3, 1)):
+        for order in itertools.permutations(range(4)):
             with self.subTest(order=order), mock.patch.object(sv, '_run', side_effect=deliver(order)):
                 found = sv._run_candidate_plan(self.field, self.costs, plan, None, short_winner=True, keep=2)
-                self.assertEqual(found, [(self.direct, 'Короткий'), (self.direct, 'Такой же')])
-                self.assertEqual([k for k in range(4) if references[k]() is None], [0, 2])
+                self.assertEqual(found, [(self.direct, 'Короткий'), (self.detour, 'Средний')])
+                self.assertEqual([k for k in range(4) if references[k]() is None], [0, 3])
+        # F длинного пути выше, чем у пути без ходов, но место ему не достаётся, даже если он получен последним
+        for order in itertools.permutations((1, 2, 4)):
+            with self.subTest(order=order), mock.patch.object(sv, 'FINALISTS_MAX_MOVES', 2), \
+                    mock.patch.object(sv, '_run', side_effect=deliver(order)):
+                found = sv._run_candidate_plan(self.field, self.costs, plan, None, short_winner=True, keep=2)
+                self.assertEqual(found, [(self.direct, 'Короткий'), ([], 'Без ходов')])
         # Слишком длинным может остаться только победитель
         with mock.patch.object(sv, 'FINALISTS_MAX_MOVES', 2), \
                 mock.patch.object(sv, '_run', side_effect=deliver((0, 2))):
