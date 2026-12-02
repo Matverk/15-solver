@@ -1,4 +1,5 @@
 """Аппаратная проверка OpenCL."""
+import inspect
 import unittest
 from unittest.mock import patch
 
@@ -39,6 +40,81 @@ class OpenCLRows(unittest.TestCase):
                 self.assertGreater(max(parts for parts, _ in occupied), 1)
                 self.assertLess(occupied[0][1], 31)
                 gpucheck.compare_trace(reference, actual, device)
+
+
+@unittest.skipUnless(oc is not None and oc.available(), 'нет подходящего устройства OpenCL')
+class OpenCLTable(unittest.TestCase):
+    """Проверяет таблицу посещённых расположений, разделённую между буферами."""
+
+    def trace(self, selector, parts, bits, beams):
+        """Возвращает трассу луча на selector с таблицей поколения на 2**bits мест, разделённой на parts частей.
+        Созданные лучи добавляются в beams. Без selector ту же работу выполняет NumPy со своей таблицей."""
+        field = gpucheck.random_field(7, 5, np.random.default_rng(261113))
+        costs = np.array([9, 2, 0, 3])
+        options = dict(states=10**9, max_width=31, far=0.2, pull=0.5, even=True)
+        if selector is None:
+            return gpucheck.trace_backend('NumPy', None, field, costs, options, True, 40)
+        create = oc.Beam.__init__
+
+        def small_table(beam, *args, **kwargs):
+            """Создаёт луч с уменьшенной таблицей: штатная намного больше, и цепочки проб в ней короткие."""
+            call = inspect.signature(create).bind(beam, *args, **kwargs)
+            call.arguments['table_bits'] = bits
+            create(*call.args, **call.kwargs)
+            beams.append(beam)
+
+        with patch.object(oc.Beam, '__init__', small_table), \
+                patch.object(oc, '_table_part', lambda slots, limit: slots // parts):
+            return gpucheck.trace_backend('OpenCL', selector, field, costs, options, True, 40)
+
+    def test_split_table_gives_same_parents(self):
+        """При любом числе частей родители те же, что у NumPy. За поколение из 7 уровней в 256 мест попадает
+        до 218 ключей, поэтому при четырёх частях цепочки проб переходят границу частей и конец поколения."""
+        self.addCleanup(oc.select_device, oc._selector)
+        reference = self.trace(None, 1, None, None)
+        for selector, _, device in oc.devices():
+            for parts in (1, 2, oc.TABLE_BUFFERS):
+                with self.subTest(device=device, parts=parts):
+                    beams = []
+                    gpucheck.compare_trace(reference, self.trace(selector, parts, 8, beams), device)
+                    beam = beams[0]
+                    self.assertEqual((len(beams), len(beam.tables), beam.table_part), (1, parts, 512 // parts))
+                    if parts == oc.TABLE_BUFFERS:
+                        borders, ends = self.crossings(beam)
+                        self.assertGreater(borders, 0)
+                        self.assertGreater(ends, 0)
+
+    def crossings(self, beam):
+        """Возвращает, сколько ключей таблицы beam лежит за границей частей от начала своей цепочки проб
+        и сколько - в начале поколения после перехода через его конец."""
+        table = np.empty((len(beam.tables), beam.table_part), np.uint64)
+        for buf, row in zip(beam.tables, table):
+            cl.enqueue_copy(beam.queue, row, buf)
+        table = table.ravel()
+        slots = np.flatnonzero(table)
+        first = slots // beam.table_slots * beam.table_slots
+        home = first + (table[slots] >> np.uint64(beam.shift)).astype(np.int64)
+        wrapped = slots < home
+        return np.count_nonzero((slots // beam.table_part != home // beam.table_part) & ~wrapped), \
+            np.count_nonzero(wrapped)
+
+    def test_part_fits_buffer_and_four_parts_are_enough(self):
+        """Часть - наибольшая степень двойки в пределах буфера. Если один буфер может занимать не меньше четверти
+        памяти, таблице, которая помещается в память, хватает четырёх частей. Иначе - понятная ошибка."""
+        gib = 2**30
+        rtx = 4_265_934_848     # около 3,97 ГиБ
+        for slots, limit, expected in ((gib, rtx, gib // 4), (gib // 2, rtx, gib // 4), (gib // 4, rtx, gib // 4),
+                                       (gib // 2, 4 * gib, gib // 2), (gib // 2, 4 * gib - 1, gib // 4)):
+            with self.subTest(slots=slots, limit=limit):
+                self.assertEqual(oc._table_part(slots, limit), expected)
+        for memory in range(gib, 33 * gib, gib // 3):
+            slots = 1 << 17
+            while slots * 16 <= memory:
+                slots *= 2
+            self.assertLessEqual(slots // oc._table_part(slots, memory // 4), oc.TABLE_BUFFERS)
+        self.addCleanup(oc.select_device, oc._selector)
+        with self.assertRaisesRegex(MemoryError, f'в {oc.TABLE_BUFFERS} буферов OpenCL'):
+            self.trace(oc.devices()[0][0], 2 * oc.TABLE_BUFFERS, 8, [])
 
 
 @unittest.skipUnless(oc is not None and oc.available(), 'нет подходящего устройства OpenCL')
