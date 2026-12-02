@@ -678,6 +678,14 @@ FIRST_START_SHARE = 1.25
 FINALISTS_GAP = 0.04
 FINALISTS_MAX_MOVES = 100_000
 FINALISTS_MIN_SECONDS = 180.0
+# Рабочий план в средних ценах не находит часть путей, которые находят те же лучи в исходных ценах. Поэтому при разных
+# ценах направлений лучевые поиски плана на полях до BEAM_MAX_CELLS клеток повторяются в исходных ценах. Названия
+# их путей кончаются ORIGINAL_PRICES_SUFFIX, и порог FINALISTS_GAP считается внутри каждой группы цен. Без этого
+# путь в исходных ценах, лучший до доводки, отсекал близкие пути в средних ценах: на 14 x 14 после доводки -3 F.
+# С раздельным порогом в 29 парах прогонов полей от 3 x 12 до 15 x 15 и 9 x 25 (-t 1800 -mp 8): +15 F на 10 x 10,
+# +46 на 9 x 25, +2 на 7 x 13 в обоих режимах, остальные 23 ответа побайтно те же, время от +0,5 до +18 с.
+# В одном процессе и при коротком сроке нескольких путей не доводят, поэтому повтора там нет
+ORIGINAL_PRICES_SUFFIX = ' (исходные цены)'
 # Луч в длинных окнах последних LONG_WINDOW_SUFFIX ходов ответа -f на полях от LONG_WINDOW_MIN_CELLS клеток: в конце
 # пути остаются лишние обходы длиннее окон перебора (до 48 ходов). На записанных путях решений 7 полей 20 x 20 -
 # 40 x 40 он вместе с повтором последних этапов повысил F на пяти: +809 и +244 на 20 x 20, +74, +58 и +34 на
@@ -1785,7 +1793,8 @@ def _solve(field, costs, rounds=True, improvements=None, finished=None):
 
 def _finalists(field, costs, best, method, found):
     """Выбирает пути, которые после доводки могут оказаться лучшими: best (его метод - method) и близкие к нему
-    по F (FINALISTS_GAP) из found - пар (ходы, метод) от лучшей. С -f это только полные пути. Возвращает такие пары
+    по F (FINALISTS_GAP) из found - пар (ходы, метод) от лучшей. Близость считается к лучшему пути своей группы цен
+    (_original_prices); лучшие пути групп идут сразу за best. С -f это только полные пути. Возвращает такие пары
     без повторов, не больше числа процессов workers; первая - best. Если времени мало, best слишком длинный
     или с -f не полный - пустой список."""
     if deadline is not None and _time_left() < FINALISTS_MIN_SECONDS + reserve:
@@ -1793,13 +1802,27 @@ def _finalists(field, costs, best, method, found):
     top = _score(field, costs, best)
     if top == -float('inf') or len(best) > FINALISTS_MAX_MOVES:
         return []
-    lowest = top - FINALISTS_GAP * (ud.TILE_REWARD * (field.size - 1) - top)
+    scored = [(_score(field, costs, moves), moves, name, _original_prices(name)) for moves, name in found]
+    tops = {_original_prices(method): top}
+    for value, _, _, group in scored:
+        tops[group] = max(tops.get(group, -float('inf')), value)
+    chosen = []
+    for value, moves, name, group in scored:
+        lowest = tops[group] - FINALISTS_GAP * (ud.TILE_REWARD * (field.size - 1) - tops[group])
+        if value > -float('inf') and value >= lowest and len(moves) <= FINALISTS_MAX_MOVES:
+            chosen.append((value == tops[group], value, moves, name))
+    # Сортировка устойчива: при равной F сохраняется порядок found
+    chosen.sort(key=lambda c: c[:2], reverse=True)
     paths = [(best, method)]
-    for moves, name in found:
-        if (len(paths) < workers and len(moves) <= FINALISTS_MAX_MOVES and _score(field, costs, moves) >= lowest
-                and all(moves != other for other, _ in paths)):
+    for _, _, moves, name in chosen:
+        if len(paths) < workers and all(moves != other for other, _ in paths):
             paths.append((moves, name))
     return paths
+
+
+def _original_prices(name):
+    """Найден ли путь с названием name повтором задачи плана в исходных ценах (ORIGINAL_PRICES_SUFFIX)."""
+    return name.endswith(ORIGINAL_PRICES_SUFFIX)
 
 
 def _polish_finalists(field, costs, paths, pool):
@@ -2192,6 +2215,15 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         plan += [('Лучевой поиск по близким фишкам', 'reach', steps) for steps in REACH_STEPS[::-1]]
     if all_methods or partial and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
+    if (keep > 1 and pool is not None and search_costs is not None and field.size <= BEAM_MAX_CELLS
+            and (deadline is None or long_budget) and not np.array_equal(search_costs, costs)):
+        # Повторы лучей в исходных ценах (ORIGINAL_PRICES_SUFFIX) идут последними: при нехватке времени отпадают
+        # они. Поэтому индексы пары GPU сдвигаются
+        again = [(title, 'original', (kind, param)) for title, kind, param in plan
+                 if kind == 'far' or kind == 'begin' and param[0] == 'beam']
+        plan = again + plan
+        if gpu_pair:
+            gpu_pair = tuple(k + len(again) for k in gpu_pair)
     options = {}
     # Только собранному плану передаются рабочие цены и исходные цены отбора готовых решений.
     prices = costs if search_costs is None else search_costs
@@ -2209,8 +2241,8 @@ def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None, *,
     """Возвращает победителя плана и при диагностике добавляет оценки готовых вариантов в scores.
     score_costs задаёт цены отбора готовых вариантов. При short_winner результат содержит заголовок задачи,
     а scores по-прежнему получает подробные названия вариантов. Если keep больше 1, за победителем идут следующие
-    по F лучшие пути задач не длиннее FINALISTS_MAX_MOVES ходов, всего до keep. Одинаковых путей среди них нет:
-    остаётся первый по порядку плана."""
+    по F лучшие пути задач не длиннее FINALISTS_MAX_MOVES ходов, до keep в каждой группе цен (повторы плана
+    в исходных ценах - отдельная группа). Одинаковых путей среди них нет: остаётся первый по порядку плана."""
     ranked = []     # (ключ, (ходы, название)), первым - победитель
     options = {'gpu_pair': gpu_pair} if gpu_pair else {}
 
@@ -2227,17 +2259,21 @@ def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None, *,
                 continue
             if value > -float('inf'):
                 # Порядок завершения процессов не должен менять победителя при равной F.
-                ranked.append(((value, -k, -index), (moves, plan[k][0] if short_winner else name)))
+                short = plan[k][0] + (ORIGINAL_PRICES_SUFFIX if plan[k][1] == 'original' else '')
+                ranked.append(((value, -k, -index), (moves, short if short_winner else name)))
                 ranked.sort(key=lambda entry: entry[0], reverse=True)
                 # Место получает только путь, который можно довести. Одинаковые пути разных задач доводятся один раз,
                 # но на 10 x 10 их повторы занимали пять мест из восьми. Длина тоже проверяется до выделения места:
                 # иначе длинный путь вытеснял бы подходящий, и состав зависел бы от порядка завершения задач.
+                # Места считаются по группам цен, чтобы пути одной группы не вытеснили лучшие пути другой
                 kept = ranked[:1]
+                counts = {_original_prices(ranked[0][1][1]): 1}
                 for entry in ranked[1:]:
-                    path = entry[1][0]
-                    if (len(kept) < keep and len(path) <= FINALISTS_MAX_MOVES
+                    path, group = entry[1][0], _original_prices(entry[1][1])
+                    if (counts.get(group, 0) < keep and len(path) <= FINALISTS_MAX_MOVES
                             and all(path != other for _, (other, _) in kept)):
                         kept.append(entry)
+                        counts[group] = counts.get(group, 0) + 1
                 ranked[:] = kept
 
     # Миллионные пути проигравших вариантов освобождаются до завершения остальных задач.
@@ -2250,7 +2286,10 @@ def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None, *,
 def _method_name(title, kind, param, index=0):
     """Название способа решения из плана (_solve_candidates) для вывода. У поисков по очереди - ширина луча,
     разнообразие или область, с которой начинаются поиски, возврат свободной клетки и окна на поздней стадии
-    (index - номер решения варианта, _big_variant), у жадной установки - номер порядка"""
+    (index - номер решения варианта, _big_variant), у жадной установки - номер порядка. Название повтора в исходных
+    ценах кончается ORIGINAL_PRICES_SUFFIX: по нему путь относят к своей группе (_finalists)"""
+    if kind == 'original':
+        return _method_name(title, *param, index) + ORIGINAL_PRICES_SUFFIX
     if index == beamprefix.GOAL_INDEX:
         return f'{_method_name(title, kind, param)} (завершающий ход луча)'
     if index == beamprefix.PREFIX_INDEX:
@@ -2589,7 +2628,12 @@ def _best_candidates(field, costs, kind, param, score_costs=None):
     Возвращает (ходы, индекс варианта, список (индекс, F)); при отсутствии допустимого ответа первые два
     элемента равны None. Оценки всех полученных вариантов сохраняются для отчёта методов.
     score_costs отделяет цены выбора готового пути от costs, используемых поиском и доводкой.
+    Вид 'original' - задача плана param = (вид, параметр), которая и ищет в ценах score_costs.
     """
+    if kind == 'original':
+        kind, param = param
+        if score_costs is not None:
+            costs = score_costs
     ranking = {} if score_costs is None else {'score_costs': score_costs}
     eligible = kind in ('far', 'reach', 'reach_gpu', 'rounds') or (kind == 'begin' and param[0] == 'beam')
     if not eligible:

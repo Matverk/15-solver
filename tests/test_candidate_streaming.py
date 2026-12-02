@@ -390,6 +390,58 @@ class CandidateStreaming(unittest.TestCase):
         with mock.patch.object(sv, '_force', True):
             self.assertEqual(sv._finalists(field, units, partial, 'Неполный', found), [])
 
+    def test_price_groups_keep_their_own_places(self):
+        """Пути повторов в исходных ценах не вытесняют пути рабочего плана: у каждой группы до keep мест,
+        а их короткие названия кончаются ORIGINAL_PRICES_SUFFIX."""
+        longer = self.detour + [[11, ud.RIGHT_IVAL], [11, ud.LEFT_IVAL]]
+        plan = [('Луч', 'original', ('begin', ('beam', {}))), ('Дальние', 'original', ('far', None)),
+                ('Луч', 'begin', ('beam', {})), ('Дальние', 'far', None)]
+        paths = [self.direct, self.detour, longer, longer + [[11, ud.RIGHT_IVAL], [11, ud.LEFT_IVAL]]]
+        values = [0, -1, -5, -6]
+        suffix = sv.ORIGINAL_PRICES_SUFFIX
+
+        def deliver(order):
+            """Подаёт пути задач в порядке order с заданными F."""
+            def run(field, costs, tasks, pool=None, on_result=None):
+                for k in order:
+                    on_result(k, (paths[k], 0, [(0, values[k])]))
+            return run
+
+        for order in itertools.permutations(range(4)):
+            with self.subTest(order=order), mock.patch.object(sv, '_run', side_effect=deliver(order)):
+                found = sv._run_candidate_plan(self.field, self.costs, plan, None, short_winner=True, keep=1)
+                self.assertEqual(found, [(self.direct, 'Луч' + suffix), (longer, 'Луч')])
+                found = sv._run_candidate_plan(self.field, self.costs, plan, None, short_winner=True, keep=2)
+                self.assertEqual([name for _, name in found], ['Луч' + suffix, 'Дальние' + suffix, 'Луч', 'Дальние'])
+
+    def test_finalists_threshold_counts_inside_each_price_group(self):
+        """Порог близости считается от лучшего пути своей группы цен, лучшие пути групп доводятся первыми."""
+        field, best = loop_path((4, 5), 100, random.Random(3))
+        back = [best[0][0], sv.OPPOSITE_DIR[best[0][1]]]
+
+        def with_loops(n):
+            """Возвращает тот же путь с n лишними парами ходов в начале."""
+            return [best[0], back] * n + best
+
+        units = np.ones(4, dtype=int)
+        suffix = sv.ORIGINAL_PRICES_SUFFIX
+        # Пути рабочего плана далеко позади лучшего пути в исходных ценах, но близки друг к другу
+        found = [(best, 'Исходный' + suffix), (with_loops(2), 'Далёкий' + suffix), (with_loops(20), 'Средний'),
+                 (with_loops(21), 'Средний близкий'), (with_loops(23), 'Средний далёкий')]
+        with mock.patch.multiple(sv, _force=True, workers=8, FINALISTS_GAP=0.02):
+            lost = ud.TILE_REWARD * (field.size - 1) - sv._score(field, units, best)
+            self.assertLess(2, 0.02 * (lost + 40))
+            self.assertLess(0.02 * lost, 4)
+            names = [name for _, name in sv._finalists(field, units, best, 'Исходный' + suffix, found)]
+            self.assertEqual(names, ['Исходный' + suffix, 'Средний', 'Средний близкий'])
+            with mock.patch.object(sv, 'workers', 2):
+                names = [name for _, name in sv._finalists(field, units, best, 'Исходный' + suffix, found)]
+                self.assertEqual(names, ['Исходный' + suffix, 'Средний'])
+        # Без повторов в исходных ценах отбор прежний: все пути - одна группа
+        plain = [(moves, name.replace(suffix, '')) for moves, name in found]
+        with mock.patch.multiple(sv, _force=True, workers=8, FINALISTS_GAP=0.02):
+            self.assertEqual([name for _, name in sv._finalists(field, units, best, 'Исходный', plain)], ['Исходный'])
+
     def test_polished_finalist_is_chosen_by_final_score(self):
         """Побеждает лучший после доводки, при равной F - более ранний. Отказ пула или первого пути отменяет выбор."""
         paths = [(self.detour, 'Первый'), (self.direct, 'Второй'), (self.direct, 'Третий')]

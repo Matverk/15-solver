@@ -903,7 +903,8 @@ class TestBigVariants(unittest.TestCase):
         середина 4 x 4 отдельным полем, поиски по очереди с обычным лучом со всего поля, втрое более широким
         с области 6 x 6, с возвратом свободной клетки в угол области и к центру беспорядка) и solve целиком
         на нерешаемом поле 5 x 5 с поисками к угловым фишкам в общем плане
-        с тем же способом, давшим ответ"""
+        с тем же способом, давшим ответ. При разных ценах в процессах лучи ещё повторяются в исходных ценах,
+        поэтому там ответ solve не хуже, чем по очереди"""
         rng = random.Random(3)
         field, costs = random_field(rng, 8, 8), np.array([2, 1, 1, 1])
         variants = [('middle', 16), ('rounds', (1, 64, 0, False, 0)), ('rounds', (3, 36, 0, False, 0)),
@@ -931,9 +932,15 @@ class TestBigVariants(unittest.TestCase):
                     self.assertEqual(ch.check_order(field, costs, moves).placed, 63 if ch.is_solvable(field) else 62)
         execute.assert_called_once()
         plan = execute.call_args.args[2]
-        self.assertEqual(sum(title == 'Лучевой поиск к фишке в углу' for title, _, _ in plan), sv.BEAM_DEFECTS)
+        # При разных ценах и нескольких процессах лучи к угловым фишкам повторяются ещё и в исходных ценах
+        for kind in ('begin', 'original'):
+            self.assertEqual(sum(title == 'Лучевой поиск к фишке в углу' and task == kind for title, task, _ in plan),
+                             sv.BEAM_DEFECTS)
         self.assertTrue(any(text.startswith(f'Параллельный поиск ({len(plan)} задач') for text in reports))
-        self.assertEqual(together, alone)
+        # Повторы в исходных ценах есть только при нескольких процессах, поэтому ответ может отличаться, но не хуже
+        # (на этом поле 2162 против 2160, победил повтор)
+        self.assertGreaterEqual(ch.check_order(small, costs, together[0]).target,
+                                ch.check_order(small, costs, alone[0]).target)
 
     def test_plan(self):
         """Какие способы решаются: на поле 2 x 9 (точный поиск его не решает), если полная сборка окупается, - все
