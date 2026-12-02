@@ -328,7 +328,8 @@ GPU_BEAM = False
 gpu_started = None      # общее событие CLI для одного поля, включая поиск в рабочих процессах
 opencl_device = None    # номер платформы и устройства явного выбора OpenCL; без него действует выбор CUDA
 GPU_FIRST_SCALE = 16
-# Ширина первого поиска на видеокарте на плотных полях меньше 48 x 48 клеток (долгий параллельный -f). План один
+# Ширина первого поиска на видеокарте на плотных полях меньше 48 x 48 клеток (долгий параллельный -f, а в обычном
+# режиме - до REACH_MIN_CELLS клеток, если полная сборка окупается). План один
 # для CUDA и OpenCL: ответ не должен зависеть от того, через что работает та же видеокарта. В парных прогонах
 # с ней F выросла на 7 полях из 9 (12 x 13 - 40 x 40, разные цены) и не изменилась на двух. При отборе такой вариант
 # был лучше ширины 64 тыс. на 6 полях из 7. Квота зон ещё сужает луч: на 16 x 16 в уровне до 140 тыс. расположений
@@ -2192,10 +2193,15 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
                 title, kind, args = plan[-1]
                 gpu_pair = len(plan) - 1, len(plan)
                 plan.append((title, kind, (*args[:4], other, *args[5:])))
-    elif (long_parallel and auto and field.size < ROUNDS_FORCE_MIN_SIDE**2
+    elif ((long_parallel or not _force and full and pool is not None and long_budget and field.size < REACH_MIN_CELLS)
+          and auto and field.size < ROUNDS_FORCE_MIN_SIDE**2
           and 2 * ch.count_placed(field) < field.size - 1 and not nearly_solved(field) and gpu_ready()):
         # Как вариант по скорости, но первый поиск намного шире предела CPU. На медленном устройстве он может
         # закончиться намного позже остальных задач, но не позже своего срока (_gpu_until).
+        # В обычном режиме - только там, где полная сборка окупается, и до REACH_MIN_CELLS клеток: от них план
+        # оставляет reach_gpu. В парных прогонах -t 1800 -mp 8 на 7 полях 12 x 13 - 18 x 20 F выросла на шести
+        # (+168...+1 014, axes15 6 227 -> 7 241 при 7 249 с -f) и не изменилась на одном. Время - до +25 с,
+        # ответы OpenCL совпали с CUDA.
         k, s = max(ROUNDS_SPREAD_RUNS)
         wide = min(GPU_MID_WIDE_WIDTH, int(GPU_MID_WORK / (ROUNDS_AUTO_MOVES * max(1, _manhattan(field)))))
         if field.size <= GPU_MID_PAIR_MAX_CELLS:

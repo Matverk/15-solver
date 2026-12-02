@@ -1264,14 +1264,15 @@ class TestBigVariants(unittest.TestCase):
                 self.assertEqual(sv._method_name(*step, index), want)
 
     @staticmethod
-    def large_plan(field, *, force=True, parallel=True, seconds=1800, gpu=True, all_methods=False, prices=(1, 1, 1, 1)):
-        """Возвращает штатные кортежи плана для заданных поля, цен, режима, срока и наличия GPU."""
+    def large_plan(field, *, force=True, parallel=True, seconds=1800, gpu=True, all_methods=False, prices=(1, 1, 1, 1),
+                   full=True):
+        """Возвращает штатные кортежи плана для заданных поля, цен, режима, срока, наличия GPU и признака full."""
         costs = np.array(prices, dtype=int)
         with mock.patch.multiple(sv, _force=force, all_methods=all_methods), \
                 mock.patch.object(sv, '_time_left', return_value=seconds), \
                 mock.patch.object(sv, 'gpu_ready', return_value=gpu), \
                 mock.patch.object(sv, '_run', return_value=[]) as execute:
-            sv._solve_candidates(field, costs, True, True, object() if parallel else None, spread=True,
+            sv._solve_candidates(field, costs, full, True, object() if parallel else None, spread=True,
                                  first=field.size >= sv.ROUNDS_FIRST_MIN_CELLS, auto=seconds is not None)
         return [args for _, _, args in execute.call_args.args[2]]
 
@@ -1338,6 +1339,32 @@ class TestBigVariants(unittest.TestCase):
         self.assertFalse(sv.nearly_solved(half))
         for local in (near, half):      # близкое к цели и наполовину собранное поле
             self.assertEqual(self.large_plan(local), self.large_plan(local, gpu=False))
+
+    def test_normal_gpu_mid_plan(self):
+        """В обычном режиме на плотном поле меньше REACH_MIN_CELLS клеток, где полная сборка окупается, при пуле
+        и сроке больше 15 минут идёт та же пара широких поисков на видеокарте, что и с -f. Остальной план прежний.
+        От REACH_MIN_CELLS клеток на видеокарте остаётся поиск по близким фишкам."""
+        rng = random.Random(21226)
+        for rows, cols in ((12, 12), (15, 15), (12, 19), (19, 21), (20, 20)):
+            field = next(f for f in (random_field(rng, rows, cols) for _ in range(20)) if ch.is_solvable(f))
+            for prices in ((1, 1, 1, 1), (0, 6, 1, 3)):
+                with self.subTest(shape=field.shape, prices=prices):
+                    cpu = self.large_plan(field, force=False, gpu=False, prices=prices)
+                    with mock.patch.object(sv, '_run_candidate_plan', wraps=sv._run_candidate_plan) as execute:
+                        plan = self.large_plan(field, force=False, prices=prices)
+                    pair = execute.call_args.args[5]
+                    if field.size >= sv.REACH_MIN_CELLS:
+                        self.assertIsNone(pair)
+                        self.assertEqual([t for t in plan if t not in cpu], [('reach_gpu', max(sv.REACH_STEPS))])
+                        continue
+                    forced = [t for t in self.large_plan(field, prices=prices) if t[0] == 'rounds' and t[1][-1] is True]
+                    self.assertEqual(len(forced), 2)
+                    self.assertIsNotNone(pair)
+                    self.assertEqual([plan[k] for k in pair], forced)
+                    self.assertEqual([t for k, t in enumerate(plan) if k not in pair], cpu)
+                    for options in ({'parallel': False}, {'seconds': 900}, {'seconds': None}, {'full': False}):
+                        self.assertEqual(self.large_plan(field, force=False, prices=prices, **options),
+                                         self.large_plan(field, force=False, gpu=False, prices=prices, **options))
 
     def test_widest_mid_beam_fits_one_opencl_buffer(self):
         """Таблица бывших расположений самого широкого луча занимает 2 ГиБ: 4 ГиБ не поместились бы в буфер."""
