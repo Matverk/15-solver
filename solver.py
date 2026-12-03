@@ -2072,6 +2072,14 @@ def _skip_plain_rounds(field):
         short >= ROUNDS_PLAIN_DENSE_MIN_SIDE and 2 * ch.count_placed(field) < field.size - 1 and not nearly_solved(field))
 
 
+def _full_pays(field, costs):
+    """Окупается ли полная сборка поля field в ценах ходов costs: ROUNDS_EDGE_RATIO * нижняя оценка цены сборки
+    не больше награды (full_solve_bounds), как у признака full в _plan_modes, но не в единичных ценах. Выход - bool"""
+    price, gain = full_solve_bounds(field, costs)
+    # Порог - тот же, что у full: у полей, где выигрывала полная сборка, отношение 0,31-0,68, где reach_gpu - 1,76-5,81
+    return ROUNDS_EDGE_RATIO * price <= gain
+
+
 def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False, scores=None,
                       search_costs=None, long_budget=None, short_winner=False, keep=1):
     """Лучшее решение поля способами, кроме сборки и жадной установки (их даёт _solve_general), каждое доведено
@@ -2207,15 +2215,19 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
                 title, kind, args = plan[-1]
                 gpu_pair = len(plan) - 1, len(plan)
                 plan.append((title, kind, (*args[:4], other, *args[5:])))
-    elif ((long_parallel or not _force and full and pool is not None and long_budget and field.size < REACH_MIN_CELLS)
+    elif ((long_parallel or not _force and full and pool is not None and long_budget
+           and (field.size < REACH_MIN_CELLS or _full_pays(field, costs)))
           and auto and field.size < ROUNDS_FORCE_MIN_SIDE**2
           and 2 * ch.count_placed(field) < field.size - 1 and not nearly_solved(field) and gpu_ready()):
         # Как вариант по скорости, но первый поиск намного шире предела CPU. На медленном устройстве он может
         # закончиться намного позже остальных задач, но не позже своего срока (_gpu_until).
-        # В обычном режиме - только там, где полная сборка окупается, и до REACH_MIN_CELLS клеток: от них план
-        # оставляет reach_gpu. В парных прогонах -t 1800 -mp 8 на 7 полях 12 x 13 - 18 x 20 F выросла на шести
-        # (+168...+1 014, axes15 6 227 -> 7 241 при 7 249 с -f) и не изменилась на одном. Время - до +25 с,
-        # ответы OpenCL совпали с CUDA.
+        # В обычном режиме - только там, где полная сборка окупается. В парных прогонах -t 1800 -mp 8 на 7 полях
+        # 12 x 13 - 18 x 20 F выросла на шести (+168...+1 014, axes15 6 227 -> 7 241 при 7 249 с -f) и не изменилась
+        # на одном. Время - до +25 с, ответы OpenCL совпали с CUDA. От REACH_MIN_CELLS клеток - только если полная
+        # сборка окупается и в ценах из файла (_full_pays), иначе план оставляет reach_gpu: на c30x30 (цены
+        # 0/25/25/0) и 20 x 20 3/7/11/2 выигрывает он. Там, где окупается, против reach_gpu (CUDA, 03.12.2026,
+        # поверх 76f2e75): 20 x 20 1/1/1/1 F 31 444 -> 31 748 (как с -f, OpenCL - тот же ответ), r25x25
+        # 34 287 -> 34 568, in30 61 950 -> 62 492; время +1...+67 с.
         k, s = max(ROUNDS_SPREAD_RUNS)
         wide = min(GPU_MID_WIDE_WIDTH, int(GPU_MID_WORK / (ROUNDS_AUTO_MOVES * max(1, _manhattan(field)))))
         # Поиск GPU заменяет вариант по скорости (оба раза, ROUNDS_AUTO и ROUNDS_AUTO_MORE): он кончался последним из
