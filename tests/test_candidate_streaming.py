@@ -223,32 +223,33 @@ class CandidateStreaming(unittest.TestCase):
             self.assertEqual(set(seen), set(submitted))
 
     def test_gpu_followup_requires_cpu_work_and_time(self):
-        """Повтор требует незавершённой работы CPU и запаса времени на старт новой задачи."""
+        """Повтор требует незавершённой работы CPU и запаса времени на старт новой задачи. При pair_always работа CPU
+        не нужна, а запас времени - нужен."""
         tasks = [('Задача', worker_state, (n,)) for n in range(3)]
-        for cpu_finished, remaining in ((True, 30.0), (False, 0.5)):
-            primary, cpu = Future(), Future()
+        for cpu_finished, remaining, always, follows in ((True, 30.0, False, False), (False, 0.5, False, False),
+                                                         (True, 30.0, True, True), (True, 0.5, True, False)):
+            primary, cpu, extra = Future(), Future(), Future()
             answer = (self.direct, 0, [])
             primary.set_result((answer, False))
             if cpu_finished:
                 cpu.set_result((answer, False))
             pool = mock.Mock()
-            pool.submit.side_effect = [primary, cpu]
+            pool.submit.side_effect = [primary, cpu, extra]
 
             def complete(pending, timeout=None):
-                """Сначала отдаёт GPU, затем даёт завершиться задаче CPU."""
-                if primary in pending:
-                    yield primary
-                if cpu in pending:
-                    if not cpu.done():
-                        cpu.set_result((answer, False))
-                    yield cpu
+                """Сначала отдаёт GPU, затем даёт завершиться задаче CPU и второму варианту пары."""
+                for future in (primary, cpu, extra):
+                    if future in pending:
+                        if not future.done():
+                            future.set_result((answer, False))
+                        yield future
 
-            with self.subTest(cpu_finished=cpu_finished, remaining=remaining), \
+            with self.subTest(cpu_finished=cpu_finished, remaining=remaining, always=always), \
                     mock.patch.object(sv, 'reserve', 1.0), mock.patch.object(sv, '_time_left', return_value=remaining), \
                     mock.patch.object(sv, 'as_completed', side_effect=complete):
-                self.assertEqual(sv._run(self.field, self.costs, tasks, pool, gpu_pair=(1, 2)),
-                                 [answer, answer, None])
-            self.assertEqual(pool.submit.call_count, 2)
+                self.assertEqual(sv._run(self.field, self.costs, tasks, pool, gpu_pair=(1, 2), pair_always=always),
+                                 [answer, answer, answer if follows else None])
+            self.assertEqual(pool.submit.call_count, 3 if follows else 2)
 
     def test_gpu_followup_timeout_keeps_primary(self):
         """Если срок истёк во втором поиске, уже доставленный ответ первого остаётся у родителя."""

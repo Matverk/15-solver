@@ -2093,6 +2093,7 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     solvable = ch.is_solvable(field)
     plan = []   # способы по порядку: (заголовок, вид, параметр) для _candidates
     gpu_pair = None
+    pair_always = False     # второй вариант пары GPU - и без работы CPU (_run)
     try_unwind = all_methods or field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field)
     if long_budget is None:
         long_budget = (_time_left() or 0) > ROUNDS_FORCE_MIN_SECONDS
@@ -2219,7 +2220,18 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         wide = min(GPU_MID_WIDE_WIDTH, int(GPU_MID_WORK / (ROUNDS_AUTO_MOVES * max(1, _manhattan(field)))))
         if field.size <= GPU_MID_PAIR_MAX_CELLS:
             runs = (s, GPU_MID_WIDTH), (GPU_MID_SPREAD, wide)
+            # Пара заменяет вариант по скорости (оба раза, ROUNDS_AUTO и ROUNDS_AUTO_MORE): он кончался последним из
+            # всех задач, а его путь после доводки не давал больше. Без него задачи CPU могут кончиться раньше первого
+            # поиска GPU (на 20 x 20 - к 45 с из 64), поэтому второй вариант пары идёт и без работы CPU (pair_always).
+            # В парных прогонах -t 1800 -mp 8 против версии, где оба раза шли в одной задаче, ответы побайтно те же,
+            # время: -f axes15 107 -> 89 с, dense16 154 -> 117 с, 20 x 20 374 -> 226 с, dense20_skew 388 -> 226 с
+            # (лучшим путём плана там был вариант по скорости, итог тот же), без -f axes15 113 -> 87 с, new18
+            # 278 -> 187 с; OpenCL на axes15 -f - как CUDA. Против отдельной задачи второго раза: 20 x 20 -f 350 -> 226 с,
+            # new18 234 -> 187 с. Одиночный более широкий поиск (поля больше 25 x 25) так не проверялся, при нём вариант
+            # по скорости остаётся
+            plan = [t for t in plan if not (t[1] == 'rounds' and t[2][5:6] in ((ROUNDS_AUTO,), (ROUNDS_AUTO_MORE,)))]
             gpu_pair = len(plan), len(plan) + 1
+            pair_always = True
         else:
             runs = ((s, wide),)
         plan += [(ZONED_ROUNDS_METHOD, 'rounds',
@@ -2252,18 +2264,23 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         options['short_winner'] = True
     if keep > 1:
         options['keep'] = keep
+    if pair_always:
+        options['pair_always'] = True
     return _run_candidate_plan(field, prices, plan, pool, scores, gpu_pair, **options)
 
 
 def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None, *, score_costs=None, short_winner=False,
-                        keep=1):
+                        keep=1, pair_always=False):
     """Возвращает победителя плана и при диагностике добавляет оценки готовых вариантов в scores.
     score_costs задаёт цены отбора готовых вариантов. При short_winner результат содержит заголовок задачи,
     а scores по-прежнему получает подробные названия вариантов. Если keep больше 1, за победителем идут следующие
     по F лучшие пути задач не длиннее FINALISTS_MAX_MOVES ходов, до keep в каждой группе цен (повторы плана
-    в исходных ценах - отдельная группа). Одинаковых путей среди них нет: остаётся первый по порядку плана."""
+    в исходных ценах - отдельная группа). Одинаковых путей среди них нет: остаётся первый по порядку плана.
+    pair_always передаётся _run: второй вариант пары gpu_pair идёт и без работы CPU."""
     ranked = []     # (ключ, (ходы, название)), первым - победитель
     options = {'gpu_pair': gpu_pair} if gpu_pair else {}
+    if gpu_pair and pair_always:
+        options['pair_always'] = True
 
     def accept(k, variant):
         """Принимает результаты задачи k; сохраняет лучшие пути и, если нужны, оценки остальных вариантов."""
@@ -3155,7 +3172,8 @@ def _available_memory():
         return None
 
 
-def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, heading='Параллельный поиск'):
+def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, heading='Параллельный поиск', *,
+         pair_always=False):
     """Результаты задач tasks (заголовок, функция, параметры: функция(field, costs, *параметры)) в том же порядке:
     одновременно в процессах pool или, если pool нет, по очереди в этом процессе. Задачи в конце списка начинаются
     первыми: там самые долгие и выгодные (без предела времени в процессах в конце не ждать одной долгой,
@@ -3166,7 +3184,8 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, heading=
     on_result - необязательный обработчик (индекс задачи, результат) в вызывающем процессе:
     с ним результаты сразу передаются обработчику, а возвращаемый список остаётся заполненным None.
     gpu_pair — индексы двух GPU-вариантов _best_candidates одной доски. Второй получает свободный процесс
-    после доставки первого ответа, пока есть работа на CPU и время на следующую задачу.
+    после доставки первого ответа, пока есть работа на CPU и время на следующую задачу; при pair_always - и когда
+    работы CPU уже нет (пара GPU_MID: без варианта по скорости задачи CPU кончаются раньше первого поиска GPU).
     heading - заголовок работы в процессах для вывода о ходе решения."""
     global interrupted
     results = [None] * len(tasks)
@@ -3231,7 +3250,7 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, heading=
                 yield future   # сначала передаём результат родителю, даже если второй поиск прервётся
                 del future
                 left = _time_left()
-                if follow and (pending or any(not f.done() for f in futures)) and (
+                if follow and (pair_always or pending or any(not f.done() for f in futures)) and (
                         left is None or left > TASK_START_SHARE * reserve):
                     pending.append(gpu_pair[1])
                     total += 1

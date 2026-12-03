@@ -1299,7 +1299,8 @@ class TestBigVariants(unittest.TestCase):
 
     def test_force_gpu_below_48_plan(self):
         """На плотном поле меньше 48 x 48 долгий параллельный -f добавляет широкие поиски на видеокарте: до 25 x 25
-        клеток два по очереди, дальше один шире. Остальной план прежний. Для CUDA и OpenCL план одинаков."""
+        клеток два по очереди вместо варианта по скорости (оба раза) и второй идёт и без работы CPU (pair_always),
+        дальше один шире. Остальной план прежний. Для CUDA и OpenCL план одинаков."""
         rng = random.Random(291126)
         k, spread = max(sv.ROUNDS_SPREAD_RUNS)
         for rows, cols in ((12, 12), (20, 20), (12, 40), (25, 25), (25, 26), (30, 30), (40, 40), (47, 49)):
@@ -1318,8 +1319,14 @@ class TestBigVariants(unittest.TestCase):
                         plan = self.large_plan(field, prices=prices)
                         with mock.patch.object(sv, 'opencl_device', '0:0'):
                             self.assertEqual(self.large_plan(field, prices=prices), plan)
+                    if len(expected) == 2:
+                        kept = [t for t in cpu if not (t[0] == 'rounds' and t[1][5:6] in ((sv.ROUNDS_AUTO,), (sv.ROUNDS_AUTO_MORE,)))]
+                        self.assertEqual(len(cpu) - len(kept), 2)
+                        cpu = kept
                     pair = (len(cpu), len(cpu) + 1) if len(expected) == 2 else None
                     self.assertEqual([call.args[5] for call in execute.call_args_list], [pair] * 2)
+                    self.assertEqual([call.kwargs.get('pair_always', False) for call in execute.call_args_list],
+                                     [pair is not None] * 2)
                     self.assertEqual(plan[:len(cpu)], cpu)
                     for (kind, param), (zones, width) in zip(plan[len(cpu):], expected, strict=True):
                         self.assertEqual((kind, param[:5], param[6:]),
@@ -1339,7 +1346,8 @@ class TestBigVariants(unittest.TestCase):
 
     def test_normal_gpu_mid_plan(self):
         """В обычном режиме на плотном поле меньше REACH_MIN_CELLS клеток, где полная сборка окупается, при пуле
-        и сроке больше 15 минут идёт та же пара широких поисков на видеокарте, что и с -f. Остальной план прежний.
+        и сроке больше 15 минут идёт та же пара широких поисков на видеокарте, что и с -f, вместо варианта по скорости.
+        Остальной план прежний.
         От REACH_MIN_CELLS клеток на видеокарте остаётся поиск по близким фишкам."""
         rng = random.Random(21226)
         for rows, cols in ((12, 12), (15, 15), (12, 19), (19, 21), (20, 20)):
@@ -1358,7 +1366,10 @@ class TestBigVariants(unittest.TestCase):
                     self.assertEqual(len(forced), 2)
                     self.assertIsNotNone(pair)
                     self.assertEqual([plan[k] for k in pair], forced)
-                    self.assertEqual([t for k, t in enumerate(plan) if k not in pair], cpu)
+                    auto = [t for t in cpu if t[0] == 'rounds' and t[1][5:6] in ((sv.ROUNDS_AUTO,), (sv.ROUNDS_AUTO_MORE,))]
+                    self.assertEqual(len(auto), 2)
+                    self.assertEqual([t for k, t in enumerate(plan) if k not in pair], [t for t in cpu if t not in auto])
+                    self.assertIs(execute.call_args.kwargs.get('pair_always'), True)
                     for options in ({'parallel': False}, {'seconds': 900}, {'seconds': None}, {'full': False}):
                         self.assertEqual(self.large_plan(field, force=False, prices=prices, **options),
                                          self.large_plan(field, force=False, gpu=False, prices=prices, **options))
