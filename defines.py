@@ -1,9 +1,14 @@
 """Пользовательские настройки и ключевые слова."""
 from enum import Enum
-import sys
+from pathlib import Path
+import hashlib
 from colorama import Fore
 
 PROGRAM_VERSION = 'development'
+
+SOLVER_FILES = ('main.py', 'solver.py', 'checker.py', 'defines.py', 'fastbeam.py', 'fastpolish.py', 'fastwindow.py',
+                'gpubeam.py', 'openclbeam.py', 'openclbeam.cl', 'openclorder.cl', 'beamprefix.py', 'columnorder.py',
+                'pathsplice.py', 'endsearch.py', 'axispath.py', 'striproute.py')
 
 DEFAULT_OUT_FNAME_SUFFIX = '_SOLVED.txt'
 
@@ -99,3 +104,13 @@ TIME_LOG_KW = Fore.GREEN + '[ ВРЕМЯ]'
 INFO_LOG_KW = '[ИНФОРМ]'
 WARN_LOG_KW = Fore.YELLOW + '[ПРЕДУП]'
 ERROR_LOG_KW = Fore.RED + '[ОШИБКА]'
+
+ROOT = Path(__file__).resolve().parents[0]  # директория со всеми исходниками решателя
+
+
+def solver_digest(str_len=7):
+    """Возвращает отпечаток кода штатного решателя, одинаковый для LF и CRLF"""
+    digest = hashlib.sha256(usedforsecurity=False)
+    for name in SOLVER_FILES:
+        digest.update(name.encode() + b'\0' + (ROOT / name).read_bytes().replace(b'\r\n', b'\n'))
+    return digest.hexdigest()[:str_len]

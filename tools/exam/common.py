@@ -24,8 +24,8 @@ CASES.update(small4=ROOT / 'benchmarks/cases/4x4_seed17_1-1-1-1.txt',
              thin3=ROOT / 'benchmarks/beamprefix/3x12_1-9-3-2.txt')
 VERSION = 1
 SOLVER_FILES = ('main.py', 'solver.py', 'checker.py', 'defines.py', 'fastbeam.py', 'fastpolish.py', 'fastwindow.py',
-                'gpubeam.py', 'openclbeam.py', 'openclbeam.cl', 'openclorder.cl', 'beamprefix.py',
-                'pathsplice.py', 'endsearch.py', 'axispath.py')
+                'gpubeam.py', 'openclbeam.py', 'openclbeam.cl', 'openclorder.cl', 'beamprefix.py', 'columnorder.py',
+                'pathsplice.py', 'endsearch.py', 'axispath.py', 'striproute.py')
 
 
 @contextmanager
