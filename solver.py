@@ -2780,9 +2780,12 @@ def _solve_general(field, costs, details=False):
     # и то один, то другой вариант дешевле (на 54 полях 4 x 4 с конфликтами - на 12, без них - на 2).
     # Из двух берётся лучший, так что ответ не хуже, чем был до появления этой оценки (97e5226)
     finals = []
+    total, noun = len(candidates), 'путей'
+    if not total % 100 == 11:
+        noun = {1: 'пути'}.get(total % 10, noun)
+    _report(f'Углублённая доводка {total} {noun}', True)
     for m in candidates:
         for conflicts in (True, False) if len(m) <= DEEP_POLISH_HEAVY_MOVES else (True,):
-            _report('Углублённая доводка пути', True)
             finals.append(best_prefix(field, costs, deep_polish(field, costs, m, conflicts)))
     answer = max(finals, key=lambda m: ch.check_order(field, costs, m).target)
     return (answer, name, ready[-1] - ready[0] if ready else 0.0) if details else answer
