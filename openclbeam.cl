@@ -52,6 +52,22 @@ inline __global ushort *board_row(int row, int stride, int rows_per_chunk,
     return chunk + (size_t)(row - segment * rows_per_chunk) * stride;
 }
 
+/* Таблица посещённых расположений тоже делится на части: для широкого луча она
+   занимает 4–8 ГиБ. Четырёх частей хватает, если один буфер может занимать
+   не меньше четверти памяти карты, как требует OpenCL 1.2. */
+#define EXTRA_TABLES __global ulong *t1, __global ulong *t2, __global ulong *t3
+#define TABLE_BUFFERS tables, t1, t2, t3
+
+/* Адрес места slot: таблицы двух поколений идут подряд, в каждой части 1 << part_bits мест.
+   Неразделённая таблица целиком лежит в первой части. */
+inline __global ulong *table_slot(size_t slot, int part_bits, __global ulong *tables, EXTRA_TABLES) {
+    size_t part = slot >> part_bits;
+    if (part == 0)
+        return tables + slot;
+    __global ulong *rest = part == 1 ? t1 : part == 2 ? t2 : t3;
+    return rest + (slot & (((size_t)1 << part_bits) - 1));
+}
+
 /* Вклад фишки tile в клетке q в хеш доски из cells клеток по модулю 2^64. */
 inline ulong zob(int q, int tile, int cells) {
     return (((ulong)q * cells + tile) * 0x9E3779B97F4A7C15UL
@@ -81,11 +97,11 @@ inline long tile_distance(int tile, int q, __global const long *geo, int cells,
     return d;
 }
 
-/* Ищет key в одном поколении; пустой слот завершает линейное пробирование. */
-inline int seen(__global const ulong *table, ulong key, uint shift) {
+/* Ищет key в поколении с первым местом first; пустой слот завершает линейное пробирование. */
+inline int seen(size_t first, ulong key, uint shift, int part_bits, __global ulong *tables, EXTRA_TABLES) {
     size_t mask = ((size_t)1 << (64 - shift)) - 1;
     for (size_t i = key >> shift; ; i = (i + 1) & mask) {
-        ulong t = table[i];
+        ulong t = *table_slot(first + i, part_bits, TABLE_BUFFERS);
         if (t == key) return 1;
         if (t == 0) return 0;
     }
@@ -128,11 +144,11 @@ __kernel void k_begin(__global long *info, int stall, int generation) {
    хранится отдельно от номера слота, чтобы не менять порядок и историю луча. */
 __kernel void k_expand(__global ushort *S, __global const char *LR, __global const char *LC,
                        __global const ulong *RK, __global const ulong *CK, __global const long *SI,
-                       __global const ulong *SC, __global const ulong *tables, __global ulong *memo,
+                       __global const ulong *SC, __global ulong *tables, __global ulong *memo,
                        __global const long *info, __global const char *valid, __global const long *geo,
                        __global const ulong *zob_blank, __global const long *prm, __global const double *fprm,
                        __global long *CI, __global ulong *CU, __global char *CB, int n, int width,
-                       EXTRA_BUFFERS, int rows_per_chunk) {
+                       EXTRA_BUFFERS, int rows_per_chunk, EXTRA_TABLES, int part_bits) {
     int t = get_global_id(0);
     if (t >= n) return;
     CAND(CI, C_R, t) = LONG_MAX;
@@ -214,8 +230,8 @@ __kernel void k_expand(__global ushort *S, __global const char *LR, __global con
     CAND(CU, 1, t) = key;
     uint shift = prm[P_SHIFT];
     size_t slots = (size_t)1 << (64 - shift);
-    CB[t] = (seen(tables + info[CUR] * slots, key, shift)
-             || seen(tables + (1 - info[CUR]) * slots, key, shift)) ? 2 : 1;
+    CB[t] = (seen(info[CUR] * slots, key, shift, part_bits, TABLE_BUFFERS)
+             || seen((1 - info[CUR]) * slots, key, shift, part_bits, TABLE_BUFFERS)) ? 2 : 1;
 }
 
 /* В группе равных хешей отмечает первого кандидата в порядке order. */
@@ -351,17 +367,16 @@ __kernel void k_divert(__global const long *order, __global const long *CI, __gl
 
 /* Регистрирует выбранных потомков в таблице и первого потомка каждого родителя. */
 __kernel void k_settle(__global long *WI, __global const ulong *CU, __global ulong *tables,
-                       __global const long *info, int shift, int width) {
+                       __global const long *info, int shift, int width, EXTRA_TABLES, int part_bits) {
     int s = get_global_id(0);
     if (s >= info[TAKEN]) return;
     int selected = STATE(WI, W_SEL, s);
     atom_min(&STATE(WI, W_FIRST, STATE(WI, W_LINK, s) >> 2), (long)s);
     ulong key = CAND(CU, 1, selected);
     if (!key) return;
-    size_t slots = (size_t)1 << (64 - shift);
-    __global ulong *table = tables + info[CUR] * slots;
+    size_t slots = (size_t)1 << (64 - shift), first = info[CUR] * slots;
     for (size_t i = key >> shift; ; i = (i + 1) & (slots - 1)) {
-        ulong old = atom_cmpxchg(table + i, 0UL, key);
+        ulong old = atom_cmpxchg(table_slot(first + i, part_bits, TABLE_BUFFERS), 0UL, key);
         if (old == 0 || old == key) return;
     }
 }

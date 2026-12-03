@@ -70,7 +70,8 @@ class MeanPlanTests(unittest.TestCase):
                 np.testing.assert_array_equal(search.call_args.kwargs['search_costs'], expected)
 
     def test_prices_do_not_select_tasks(self):
-        """При разных ценах, включая нули, совпадают кортежи всех задач и индексы GPU в каждом режиме."""
+        """Без доводки нескольких путей (keep=1) при разных ценах, включая нули, совпадают кортежи всех задач
+        и индексы GPU в каждом режиме. Повтор лучей в исходных ценах проверяет следующий тест."""
         rng = np.random.default_rng(42)
         for shape in ((4, 5), (12, 19), (48, 50), (100, 100)):
             field = rng.permutation(np.prod(shape)).reshape(shape)
@@ -99,6 +100,67 @@ class MeanPlanTests(unittest.TestCase):
                         if reference is None:
                             reference = (plan, pair)
                         self.assertEqual((plan, pair), reference)
+
+    def test_original_price_beams_repeat_only_for_several_paths(self):
+        """Лучевые задачи повторяются в исходных ценах в начале плана, только при разных ценах, полях до
+        BEAM_MAX_CELLS клеток, доводке нескольких путей и долгом сроке; индексы пары GPU указывают на те же задачи."""
+        rng = np.random.default_rng(7)
+        near = np.arange(1, 21).reshape(4, 5)
+        near[-1, -2:] = [ud.EMPTY_CELL_VALUE, 19]
+        dense = rng.permutation(225).reshape(15, 15)
+        dense[dense == 0] = ud.EMPTY_CELL_VALUE
+        if not ch.is_solvable(dense):
+            a, b = np.flatnonzero((dense == 1) | (dense == 2))
+            dense.flat[a], dense.flat[b] = dense.flat[b], dense.flat[a]
+        wide = np.arange(1, 229).reshape(12, 19)
+        wide[-1, -3:] = [ud.EMPTY_CELL_VALUE, 226, 227]
+        costs, working = np.array([2, 1, 1, 1]), np.ones(4, dtype=np.int64)
+
+        def plan_of(field, force, prices=costs, **options):
+            """Возвращает план и пару GPU _solve_candidates при штатных признаках режима."""
+            settings = {'pool': object(), 'keep': 8, 'long_budget': True, 'deadline': None, **options}
+            modes = sv._plan_modes(field, ch.is_solvable(field), True, force, True)
+            with mock.patch.multiple(sv, _force=force, all_methods=False, deadline=settings['deadline']), \
+                    mock.patch.object(sv, 'gpu_ready', return_value=True), \
+                    mock.patch.object(sv, '_run_candidate_plan', return_value=[]) as run:
+                sv._solve_candidates(field, prices, *modes[:1], True, settings['pool'], *modes[1:],
+                                     search_costs=working, long_budget=settings['long_budget'], keep=settings['keep'])
+            return run.call_args.args[2], run.call_args.args[5]
+
+        for field, force in ((near, False), (near, True), (dense, True)):
+            with self.subTest(shape=field.shape, force=force):
+                base, base_pair = plan_of(field, force, keep=1)
+                plan, pair = plan_of(field, force)
+                again = [(title, 'original', (kind, param)) for title, kind, param in base
+                         if kind == 'far' or kind == 'begin' and param[0] == 'beam']
+                self.assertTrue(again)
+                self.assertEqual(plan, again + base)
+                if field is dense:
+                    self.assertIsNotNone(base_pair)
+                    self.assertEqual([plan[k] for k in pair], [base[k] for k in base_pair])
+                for options in ({'prices': working}, {'pool': None},
+                                {'deadline': time.monotonic() + 600, 'long_budget': False}):
+                    self.assertEqual(plan_of(field, force, **options)[0], plan_of(field, force, **options, keep=1)[0],
+                                     options)
+                self.assertEqual(plan_of(field, force, deadline=time.monotonic() + 3000)[0], plan)
+        self.assertEqual(plan_of(wide, False)[0], plan_of(wide, False, keep=1)[0])
+
+    def test_original_task_searches_in_score_prices(self):
+        """Задача 'original' ищет и отбирает в исходных ценах, а её название кончается ORIGINAL_PRICES_SUFFIX."""
+        field = np.arange(1, 21).reshape(4, 5)
+        field[-1, -2:] = [ud.EMPTY_CELL_VALUE, 19]
+        costs, working = np.array([2, 1, 1, 1]), np.ones(4, dtype=np.int64)
+        with mock.patch.object(sv, '_rank_candidates', return_value=(None, None, [])) as rank:
+            sv._best_candidates(field, working, 'original', ('greedy', 3), costs)
+        args = rank.call_args
+        self.assertIs(args.args[1], costs)
+        self.assertEqual(args.args[2:], ('greedy', 3))
+        self.assertIs(args.kwargs['score_costs'], costs)
+        self.assertEqual(sv._method_name('Жадная установка', 'original', ('greedy', 3)),
+                         'Жадная установка (порядок 3)' + sv.ORIGINAL_PRICES_SUFFIX)
+        self.assertTrue(sv._original_prices(sv._method_name('Луч', 'original', ('begin', ('beam', {})),
+                                                            sv.beamprefix.GOAL_INDEX)))
+        self.assertFalse(sv._original_prices(sv._method_name('Луч', 'begin', ('beam', {}))))
 
     def test_modes_independent_of_initial_answer_and_elapsed_time(self):
         """Полный и пустой начальные ответы в исходных ценах дают один план при одном начальном лимите."""

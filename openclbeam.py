@@ -15,6 +15,7 @@ SIZE, BEST_H, BEST_I, DONE, STEPS, LIMIT = 0, 2, 5, 7, 8, 11
 HASH_ORDER, RANK_ORDER, ZONE_ORDER = range(3)
 SAME_COST = 4
 STATE_BUFFERS = 8
+TABLE_BUFFERS = 4
 ZONE_SEGMENT = 1024
 ZONE_BINS = 2048
 
@@ -27,6 +28,10 @@ _SCALARS = {
     'k_used': 1, 'k_rows': 1, 'k_copy': 3, 'k_best': 3,
     'sort_chunks': 3, 'merge_chunks': 4, 'scan_flags': 2, 'scan_totals': 1, 'add_totals': 2,
 }
+# На сколько частей для ядра разделены S и таблица посещённых. Для каждой из них в конце аргументов идут все части,
+# кроме первой, и размер части.
+_SPLIT = {'k_expand': (STATE_BUFFERS, TABLE_BUFFERS), 'k_settle': (TABLE_BUFFERS,),
+          'k_copy': (STATE_BUFFERS,), 'k_apply': (STATE_BUFFERS,)}
 _EXTENSIONS = {'cl_khr_fp64', 'cl_khr_int64_base_atomics', 'cl_khr_int64_extended_atomics'}
 _selector = None
 
@@ -105,6 +110,14 @@ def _rounded(count, group):
     return (count + group - 1) // group * group
 
 
+def _table_part(slots, limit):
+    """Возвращает число мест в одной части таблицы из slots мест (степень двойки): наибольшую степень двойки
+    не больше slots, при которой буфер части занимает не больше limit байт."""
+    while slots * 8 > limit:
+        slots //= 2
+    return slots
+
+
 class Beam:
     """Хранит состояние одного луча; интерфейс пакетов и родителей совпадает с gpubeam.Beam."""
 
@@ -127,11 +140,13 @@ class Beam:
             else:
                 scalar_count = _SCALARS[name]
                 types = [None] * (kernel.num_args - scalar_count) + [np.int32] * scalar_count
-            if name in ('k_expand', 'k_copy', 'k_apply'):
-                # Первую часть S передаём на прежнем месте, остальные — после параметров уровня.
+            split = _SPLIT.get(name, ())
+            if split:
+                # Первые части S и таблицы передаём на прежнем месте, остальные — после параметров уровня.
                 if name != 'k_apply':
-                    types = types[STATE_BUFFERS:]
-                types += [None] * (STATE_BUFFERS - 1) + [np.int32]
+                    types = types[sum(split):]
+                for parts in split:
+                    types += [None] * (parts - 1) + [np.int32]
             kernel.set_scalar_arg_dtypes(types)
             groups.append(kernel.get_work_group_info(cl.kernel_work_group_info.WORK_GROUP_SIZE, self.dev))
             self.kernels[name] = kernel
@@ -173,10 +188,20 @@ class Beam:
             self._fill(self.si[0], np.int64(value), i*w*8, 8)
         self._fill(self.sc[0], np.uint64(c0), 0, 8)
 
-        self.tables = self._buffer(2 * self.table_slots * 8, zero=True)
+        # Предел одного буфера меньше памяти карты (RTX 5070 Ti: 3,97 и 15,9 ГиБ), а таблица луча шире 624 268
+        # занимает от 4 ГиБ. Без деления такие поиски выполняла только CUDA, и ответы могли различаться.
+        total = 2 * self.table_slots
+        self.table_part = _table_part(total, self.dev.max_mem_alloc_size)
+        if total // self.table_part > TABLE_BUFFERS:
+            raise MemoryError(f'Таблица посещённых расположений ширины {w} не помещается '
+                              f'в {TABLE_BUFFERS} буферов OpenCL')
+        self.tables = [self._buffer(self.table_part * 8, zero=True) for _ in range(total // self.table_part)]
+        # Ни одно ядро не обращается к отсутствующим частям, но аргумент нужен и для них.
+        padding = [self.tables[0]] * (TABLE_BUFFERS - len(self.tables))
+        self.table_args = (*self.tables[1:], *padding, self.table_part.bit_length() - 1)
         key = _mixed(int(c0))
         if key:
-            self._fill(self.tables, np.uint64(key), (key >> self.shift)*8, 8)
+            self._fill_table(key, key >> self.shift, 1)
         self.memo = self._buffer((1 << MEMO_BITS)*8, zero=True)
         self.host_info = np.zeros(12, np.int64)
         self.host_info[SIZE], self.host_info[LIMIT] = 1, w
@@ -226,6 +251,14 @@ class Beam:
         for position in range(offset, offset + size, chunk):
             cl.enqueue_fill_buffer(self.queue, buf, value, position, min(chunk, offset + size - position))
 
+    def _fill_table(self, value, first, count):
+        """Записывает value в count мест таблицы посещённых начиная с first, в том числе через границы частей."""
+        for k, buf in enumerate(self.tables):
+            start = max(first - k * self.table_part, 0)
+            stop = min(first + count - k * self.table_part, self.table_part)
+            if start < stop:
+                self._fill(buf, np.uint64(value), start * 8, (stop - start) * 8)
+
     def _reserve_rows(self, count):
         """Обеспечивает первые count строк; существующие строки сохраняют номера и адреса."""
         while len(self.state_buffers) * self.chunk_rows < count:
@@ -272,12 +305,11 @@ class Beam:
         si, sc, next_si, next_sc = self.si[curr], self.sc[curr], self.si[1-curr], self.sc[1-curr]
         self.kernels['k_begin'](self.queue, (1,), (1,), self.info, self.stall, self.generation)
         if self.level_no and self.level_no % self.generation == 0:
-            offset = (self.level_no // self.generation % 2) * self.table_slots * 8
-            self._fill(self.tables, np.uint64(0), offset, self.table_slots*8)
+            self._fill_table(0, (self.level_no // self.generation % 2) * self.table_slots, self.table_slots)
         launch = self._launch
-        launch('k_expand', n, self.state_buffers[0], self.lr, self.lc, self.rk, self.ck, si, sc, self.tables,
+        launch('k_expand', n, self.state_buffers[0], self.lr, self.lc, self.rk, self.ck, si, sc, self.tables[0],
                self.memo, self.info, self.valid, self.geo, self.zob_blank, self.prm, self.fprm,
-               self.ci, self.cu, self.cb, n, width, *self.state_args)
+               self.ci, self.cu, self.cb, n, width, *self.state_args, *self.table_args)
         first, second, third = self.orders
         by_hash = self._sort(n, HASH_ORDER, first, second)
         launch('k_group_first', n, by_hash, self.cu, self.cb, n, width)
@@ -302,7 +334,8 @@ class Beam:
         launch('k_select', max(width, n), order, self.ci, self.wi, self.info, n, width)
         if self.level_no + 1 == self.divert_depth:
             launch('k_divert', 1, order, self.ci, self.cb, self.wi, self.info, self.cap, self.group_size, n, width)
-        launch('k_settle', possible, self.wi, self.cu, self.tables, self.info, self.shift, width)
+        launch('k_settle', possible, self.wi, self.cu, self.tables[0], self.info, self.shift, width,
+               *self.table_args)
         launch('k_used', width, self.wi, si, self.info, width)
         launch('k_rows', group, self.wi, si, self.info, width)
         row_threads = _rounded((self.n+3)//4 + self.rows + self.cols, group)

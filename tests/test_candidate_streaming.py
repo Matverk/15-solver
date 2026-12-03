@@ -223,32 +223,33 @@ class CandidateStreaming(unittest.TestCase):
             self.assertEqual(set(seen), set(submitted))
 
     def test_gpu_followup_requires_cpu_work_and_time(self):
-        """Повтор требует незавершённой работы CPU и запаса времени на старт новой задачи."""
+        """Повтор требует незавершённой работы CPU и запаса времени на старт новой задачи. При pair_always работа CPU
+        не нужна, а запас времени - нужен."""
         tasks = [('Задача', worker_state, (n,)) for n in range(3)]
-        for cpu_finished, remaining in ((True, 30.0), (False, 0.5)):
-            primary, cpu = Future(), Future()
+        for cpu_finished, remaining, always, follows in ((True, 30.0, False, False), (False, 0.5, False, False),
+                                                         (True, 30.0, True, True), (True, 0.5, True, False)):
+            primary, cpu, extra = Future(), Future(), Future()
             answer = (self.direct, 0, [])
             primary.set_result((answer, False))
             if cpu_finished:
                 cpu.set_result((answer, False))
             pool = mock.Mock()
-            pool.submit.side_effect = [primary, cpu]
+            pool.submit.side_effect = [primary, cpu, extra]
 
             def complete(pending, timeout=None):
-                """Сначала отдаёт GPU, затем даёт завершиться задаче CPU."""
-                if primary in pending:
-                    yield primary
-                if cpu in pending:
-                    if not cpu.done():
-                        cpu.set_result((answer, False))
-                    yield cpu
+                """Сначала отдаёт GPU, затем даёт завершиться задаче CPU и второму варианту пары."""
+                for future in (primary, cpu, extra):
+                    if future in pending:
+                        if not future.done():
+                            future.set_result((answer, False))
+                        yield future
 
-            with self.subTest(cpu_finished=cpu_finished, remaining=remaining), \
+            with self.subTest(cpu_finished=cpu_finished, remaining=remaining, always=always), \
                     mock.patch.object(sv, 'reserve', 1.0), mock.patch.object(sv, '_time_left', return_value=remaining), \
                     mock.patch.object(sv, 'as_completed', side_effect=complete):
-                self.assertEqual(sv._run(self.field, self.costs, tasks, pool, gpu_pair=(1, 2)),
-                                 [answer, answer, None])
-            self.assertEqual(pool.submit.call_count, 2)
+                self.assertEqual(sv._run(self.field, self.costs, tasks, pool, gpu_pair=(1, 2), pair_always=always),
+                                 [answer, answer, answer if follows else None])
+            self.assertEqual(pool.submit.call_count, 3 if follows else 2)
 
     def test_gpu_followup_timeout_keeps_primary(self):
         """Если срок истёк во втором поиске, уже доставленный ответ первого остаётся у родителя."""
@@ -389,6 +390,58 @@ class CandidateStreaming(unittest.TestCase):
                 self.assertEqual(names(deadline=time.monotonic() + left, reserve=2.0), expected)
         with mock.patch.object(sv, '_force', True):
             self.assertEqual(sv._finalists(field, units, partial, 'Неполный', found), [])
+
+    def test_price_groups_keep_their_own_places(self):
+        """Пути повторов в исходных ценах не вытесняют пути рабочего плана: у каждой группы до keep мест,
+        а их короткие названия кончаются ORIGINAL_PRICES_SUFFIX."""
+        longer = self.detour + [[11, ud.RIGHT_IVAL], [11, ud.LEFT_IVAL]]
+        plan = [('Луч', 'original', ('begin', ('beam', {}))), ('Дальние', 'original', ('far', None)),
+                ('Луч', 'begin', ('beam', {})), ('Дальние', 'far', None)]
+        paths = [self.direct, self.detour, longer, longer + [[11, ud.RIGHT_IVAL], [11, ud.LEFT_IVAL]]]
+        values = [0, -1, -5, -6]
+        suffix = sv.ORIGINAL_PRICES_SUFFIX
+
+        def deliver(order):
+            """Подаёт пути задач в порядке order с заданными F."""
+            def run(field, costs, tasks, pool=None, on_result=None):
+                for k in order:
+                    on_result(k, (paths[k], 0, [(0, values[k])]))
+            return run
+
+        for order in itertools.permutations(range(4)):
+            with self.subTest(order=order), mock.patch.object(sv, '_run', side_effect=deliver(order)):
+                found = sv._run_candidate_plan(self.field, self.costs, plan, None, short_winner=True, keep=1)
+                self.assertEqual(found, [(self.direct, 'Луч' + suffix), (longer, 'Луч')])
+                found = sv._run_candidate_plan(self.field, self.costs, plan, None, short_winner=True, keep=2)
+                self.assertEqual([name for _, name in found], ['Луч' + suffix, 'Дальние' + suffix, 'Луч', 'Дальние'])
+
+    def test_finalists_threshold_counts_inside_each_price_group(self):
+        """Порог близости считается от лучшего пути своей группы цен, лучшие пути групп доводятся первыми."""
+        field, best = loop_path((4, 5), 100, random.Random(3))
+        back = [best[0][0], sv.OPPOSITE_DIR[best[0][1]]]
+
+        def with_loops(n):
+            """Возвращает тот же путь с n лишними парами ходов в начале."""
+            return [best[0], back] * n + best
+
+        units = np.ones(4, dtype=int)
+        suffix = sv.ORIGINAL_PRICES_SUFFIX
+        # Пути рабочего плана далеко позади лучшего пути в исходных ценах, но близки друг к другу
+        found = [(best, 'Исходный' + suffix), (with_loops(2), 'Далёкий' + suffix), (with_loops(20), 'Средний'),
+                 (with_loops(21), 'Средний близкий'), (with_loops(23), 'Средний далёкий')]
+        with mock.patch.multiple(sv, _force=True, workers=8, FINALISTS_GAP=0.02):
+            lost = ud.TILE_REWARD * (field.size - 1) - sv._score(field, units, best)
+            self.assertLess(2, 0.02 * (lost + 40))
+            self.assertLess(0.02 * lost, 4)
+            names = [name for _, name in sv._finalists(field, units, best, 'Исходный' + suffix, found)]
+            self.assertEqual(names, ['Исходный' + suffix, 'Средний', 'Средний близкий'])
+            with mock.patch.object(sv, 'workers', 2):
+                names = [name for _, name in sv._finalists(field, units, best, 'Исходный' + suffix, found)]
+                self.assertEqual(names, ['Исходный' + suffix, 'Средний'])
+        # Без повторов в исходных ценах отбор прежний: все пути - одна группа
+        plain = [(moves, name.replace(suffix, '')) for moves, name in found]
+        with mock.patch.multiple(sv, _force=True, workers=8, FINALISTS_GAP=0.02):
+            self.assertEqual([name for _, name in sv._finalists(field, units, best, 'Исходный', plain)], ['Исходный'])
 
     def test_polished_finalist_is_chosen_by_final_score(self):
         """Побеждает лучший после доводки, при равной F - более ранний. Отказ пула или первого пути отменяет выбор."""

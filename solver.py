@@ -328,7 +328,8 @@ GPU_BEAM = False
 gpu_started = None      # общее событие CLI для одного поля, включая поиск в рабочих процессах
 opencl_device = None    # номер платформы и устройства явного выбора OpenCL; без него действует выбор CUDA
 GPU_FIRST_SCALE = 16
-# Ширина первого поиска на видеокарте на плотных полях меньше 48 x 48 клеток (долгий параллельный -f). План один
+# Ширина первого поиска на видеокарте на плотных полях меньше 48 x 48 клеток (долгий параллельный -f, а в обычном
+# режиме - до REACH_MIN_CELLS клеток, если полная сборка окупается). План один
 # для CUDA и OpenCL: ответ не должен зависеть от того, через что работает та же видеокарта. В парных прогонах
 # с ней F выросла на 7 полях из 9 (12 x 13 - 40 x 40, разные цены) и не изменилась на двух. При отборе такой вариант
 # был лучше ширины 64 тыс. на 6 полях из 7. Квота зон ещё сужает луч: на 16 x 16 в уровне до 140 тыс. расположений
@@ -339,8 +340,8 @@ GPU_MID_WIDTH = 256_000
 # 9 x 19 - 20 x 20 (+34...+1 059 F), на остальных столько же, а более широкий - +304 на 30 x 30, +330 на 36 x 40
 # и +988 на 40 x 40. Зон на малых полях меньше 64, и квота 1/64 не даёт заполнить луч, поэтому у второго
 # варианта разнообразие 32: в паре с 64 на 20 x 20 ни 16, 48, 96, ни 128 не дали больше.
-# Шире 624 268 таблица бывших расположений займёт 4 ГиБ и не поместится в один буфер OpenCL на RTX 5070 Ti, хотя
-# через CUDA она помещается
+# Шире 624 268 таблица бывших расположений вдвое больше, 4 ГиБ. При выборе ширины она не помещалась в один буфер
+# OpenCL на RTX 5070 Ti. Теперь openclbeam делит её на части, но более широкий луч здесь не проверялся
 GPU_MID_WIDE_WIDTH = 600_000
 GPU_MID_SPREAD = 32
 GPU_MID_PAIR_MAX_CELLS = 25 * 25
@@ -630,6 +631,16 @@ ROUNDS_AUTO_MID_RATIO = 1.6
 ROUNDS_AUTO_MORE_GAIN = 1.5
 ROUNDS_AUTO_MORE_MOST = 192
 ROUNDS_AUTO_MORE_WIDTH = 64000
+# Второй раз - отдельная задача плана (ROUNDS_AUTO_MORE вместо ROUNDS_AUTO в параметрах): от первого раза он
+# не зависит, а в одном процессе ждал его конца. Почти всё время обоих раз - первый широкий поиск (одна цепочка
+# уровней луча, её не разделить): на ПК без видеокарты (-f -t 1800 -mp 8) на 20 x 20 первый раз шёл 85 с, второй -
+# 239 с, на 30 x 30 - 366 и 1026 с, а остальные задачи плана кончались к 54 и 145 с, и процессы простаивали.
+# Решения с окнами заняли 6-12 % времени, их перенос в другие процессы не окупился бы. Пары до и после разделения
+# (-t 1800 -mp 8): без видеокарты 20 x 20 -f 353 -> 325 с, 30 x 30 -f 1450 -> 1238 с (в одном процессе второй раз
+# начинался на 380-й секунде и по оставшемуся сроку брал ширину 169 из 192), 15 x 15 и 12 x 12 без -f 106 -> 93 и
+# 44 -> 38 с; с CUDA 48 x 48 -f 1073 -> 997 с (второй раз не помещается и кончается за 23 с, план не длиннее),
+# 20 x 20 -f 374 -> 350 с, 18 x 18 без -f 278 -> 234 с. F нигде не меньше, с CUDA ответы те же
+ROUNDS_AUTO_MORE = 'auto+'
 # способы решения (распутывание, лучевые поиски, варианты большого поля) друг от друга не зависят: если
 # workers > 1, на поле от PARALLEL_MIN_CELLS клеток они решаются одновременно в отдельных процессах
 # (не больше workers), ответ тот же, что по очереди. main.py ставит worker_count(): по числу физических ядер
@@ -670,12 +681,22 @@ FIRST_START_SHARE = 1.25
 # не хватает до наибольшей F: цена и награда за неустановленные фишки. В обычном режиме в прогонах пяти полей
 # победитель так сменился на двух: 10 x 10 (+63 F, четвёртый путь) и 12 x 13 (+96 F, полная сборка вместо
 # частичной). Доля одной только цены пути на 10 x 10 этот путь отсекла бы.
+# Доля 4 %, а не 2 %: в 16 парных прогонах полей от 3 x 12 до 16 x 16 она дала +44 F на 10 x 10 с -f и +23 F
+# на 14 x 14 в обоих режимах, остальные ответы не изменились, время - до +17 с.
 # Длинные проигравшие пути заняли бы сотни
 # мегабайт, поэтому дальше FINALISTS_MAX_MOVES ходов остаётся только лучший. У самого предела времени процесс мог бы
 # не успеть передать готовый путь, и тогда лучший доводится в основном процессе, как раньше
-FINALISTS_GAP = 0.02
+FINALISTS_GAP = 0.04
 FINALISTS_MAX_MOVES = 100_000
 FINALISTS_MIN_SECONDS = 180.0
+# Рабочий план в средних ценах не находит часть путей, которые находят те же лучи в исходных ценах. Поэтому при разных
+# ценах направлений лучевые поиски плана на полях до BEAM_MAX_CELLS клеток повторяются в исходных ценах. Названия
+# их путей кончаются ORIGINAL_PRICES_SUFFIX, и порог FINALISTS_GAP считается внутри каждой группы цен. Без этого
+# путь в исходных ценах, лучший до доводки, отсекал близкие пути в средних ценах: на 14 x 14 после доводки -3 F.
+# С раздельным порогом в 29 парах прогонов полей от 3 x 12 до 15 x 15 и 9 x 25 (-t 1800 -mp 8): +15 F на 10 x 10,
+# +46 на 9 x 25, +2 на 7 x 13 в обоих режимах, остальные 23 ответа побайтно те же, время от +0,5 до +18 с.
+# В одном процессе и при коротком сроке нескольких путей не доводят, поэтому повтора там нет
+ORIGINAL_PRICES_SUFFIX = ' (исходные цены)'
 # Луч в длинных окнах последних LONG_WINDOW_SUFFIX ходов ответа -f на полях от LONG_WINDOW_MIN_CELLS клеток: в конце
 # пути остаются лишние обходы длиннее окон перебора (до 48 ходов). На записанных путях решений 7 полей 20 x 20 -
 # 40 x 40 он вместе с повтором последних этапов повысил F на пяти: +809 и +244 на 20 x 20, +74, +58 и +34 на
@@ -1783,7 +1804,8 @@ def _solve(field, costs, rounds=True, improvements=None, finished=None):
 
 def _finalists(field, costs, best, method, found):
     """Выбирает пути, которые после доводки могут оказаться лучшими: best (его метод - method) и близкие к нему
-    по F (FINALISTS_GAP) из found - пар (ходы, метод) от лучшей. С -f это только полные пути. Возвращает такие пары
+    по F (FINALISTS_GAP) из found - пар (ходы, метод) от лучшей. Близость считается к лучшему пути своей группы цен
+    (_original_prices); лучшие пути групп идут сразу за best. С -f это только полные пути. Возвращает такие пары
     без повторов, не больше числа процессов workers; первая - best. Если времени мало, best слишком длинный
     или с -f не полный - пустой список."""
     if deadline is not None and _time_left() < FINALISTS_MIN_SECONDS + reserve:
@@ -1791,13 +1813,27 @@ def _finalists(field, costs, best, method, found):
     top = _score(field, costs, best)
     if top == -float('inf') or len(best) > FINALISTS_MAX_MOVES:
         return []
-    lowest = top - FINALISTS_GAP * (ud.TILE_REWARD * (field.size - 1) - top)
+    scored = [(_score(field, costs, moves), moves, name, _original_prices(name)) for moves, name in found]
+    tops = {_original_prices(method): top}
+    for value, _, _, group in scored:
+        tops[group] = max(tops.get(group, -float('inf')), value)
+    chosen = []
+    for value, moves, name, group in scored:
+        lowest = tops[group] - FINALISTS_GAP * (ud.TILE_REWARD * (field.size - 1) - tops[group])
+        if value > -float('inf') and value >= lowest and len(moves) <= FINALISTS_MAX_MOVES:
+            chosen.append((value == tops[group], value, moves, name))
+    # Сортировка устойчива: при равной F сохраняется порядок found
+    chosen.sort(key=lambda c: c[:2], reverse=True)
     paths = [(best, method)]
-    for moves, name in found:
-        if (len(paths) < workers and len(moves) <= FINALISTS_MAX_MOVES and _score(field, costs, moves) >= lowest
-                and all(moves != other for other, _ in paths)):
+    for _, _, moves, name in chosen:
+        if len(paths) < workers and all(moves != other for other, _ in paths):
             paths.append((moves, name))
     return paths
+
+
+def _original_prices(name):
+    """Найден ли путь с названием name повтором задачи плана в исходных ценах (ORIGINAL_PRICES_SUFFIX)."""
+    return name.endswith(ORIGINAL_PRICES_SUFFIX)
 
 
 def _polish_finalists(field, costs, paths, pool):
@@ -2057,6 +2093,7 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     solvable = ch.is_solvable(field)
     plan = []   # способы по порядку: (заголовок, вид, параметр) для _candidates
     gpu_pair = None
+    pair_always = False     # второй вариант пары GPU - и без работы CPU (_run)
     try_unwind = all_methods or field.size <= UNWIND_ALWAYS_CELLS or nearly_solved(field)
     if long_budget is None:
         long_budget = (_time_left() or 0) > ROUNDS_FORCE_MIN_SECONDS
@@ -2141,7 +2178,10 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         else:
             k, s = max(ROUNDS_SPREAD_RUNS)
             param = (k, min(field.size, ROUNDS_SPREAD_MAX_CELLS), ROUNDS_SWEEPS, True, s, ROUNDS_AUTO)
-        plan.append((ZONED_ROUNDS_METHOD, 'rounds', param))
+        # Второй раз (ROUNDS_AUTO_MORE) стоит перед первым: _run начинает задачи с конца, и он идёт сразу после него,
+        # в своём процессе
+        plan += [(ZONED_ROUNDS_METHOD, 'rounds', param[:5] + (ROUNDS_AUTO_MORE,)),
+                 (ZONED_ROUNDS_METHOD, 'rounds', param)]
     # План выдаётся с конца: отдельный CPU-кандидат получает общий бюджет после старта широкого GPU-поиска.
     if (_force and rounds and field.size >= ROUNDS_MIN_CELLS and min(field.shape) > 1
             and 2 * ch.count_placed(field) < field.size - 1 and not nearly_solved(field)):
@@ -2167,15 +2207,31 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
                 title, kind, args = plan[-1]
                 gpu_pair = len(plan) - 1, len(plan)
                 plan.append((title, kind, (*args[:4], other, *args[5:])))
-    elif (long_parallel and auto and field.size < ROUNDS_FORCE_MIN_SIDE**2
+    elif ((long_parallel or not _force and full and pool is not None and long_budget and field.size < REACH_MIN_CELLS)
+          and auto and field.size < ROUNDS_FORCE_MIN_SIDE**2
           and 2 * ch.count_placed(field) < field.size - 1 and not nearly_solved(field) and gpu_ready()):
         # Как вариант по скорости, но первый поиск намного шире предела CPU. На медленном устройстве он может
         # закончиться намного позже остальных задач, но не позже своего срока (_gpu_until).
+        # В обычном режиме - только там, где полная сборка окупается, и до REACH_MIN_CELLS клеток: от них план
+        # оставляет reach_gpu. В парных прогонах -t 1800 -mp 8 на 7 полях 12 x 13 - 18 x 20 F выросла на шести
+        # (+168...+1 014, axes15 6 227 -> 7 241 при 7 249 с -f) и не изменилась на одном. Время - до +25 с,
+        # ответы OpenCL совпали с CUDA.
         k, s = max(ROUNDS_SPREAD_RUNS)
         wide = min(GPU_MID_WIDE_WIDTH, int(GPU_MID_WORK / (ROUNDS_AUTO_MOVES * max(1, _manhattan(field)))))
         if field.size <= GPU_MID_PAIR_MAX_CELLS:
             runs = (s, GPU_MID_WIDTH), (GPU_MID_SPREAD, wide)
+            # Пара заменяет вариант по скорости (оба раза, ROUNDS_AUTO и ROUNDS_AUTO_MORE): он кончался последним из
+            # всех задач, а его путь после доводки не давал больше. Без него задачи CPU могут кончиться раньше первого
+            # поиска GPU (на 20 x 20 - к 45 с из 64), поэтому второй вариант пары идёт и без работы CPU (pair_always).
+            # В парных прогонах -t 1800 -mp 8 против версии, где оба раза шли в одной задаче, ответы побайтно те же,
+            # время: -f axes15 107 -> 89 с, dense16 154 -> 117 с, 20 x 20 374 -> 226 с, dense20_skew 388 -> 226 с
+            # (лучшим путём плана там был вариант по скорости, итог тот же), без -f axes15 113 -> 87 с, new18
+            # 278 -> 187 с; OpenCL на axes15 -f - как CUDA. Против отдельной задачи второго раза: 20 x 20 -f 350 -> 226 с,
+            # new18 234 -> 187 с. Одиночный более широкий поиск (поля больше 25 x 25) так не проверялся, при нём вариант
+            # по скорости остаётся
+            plan = [t for t in plan if not (t[1] == 'rounds' and t[2][5:6] in ((ROUNDS_AUTO,), (ROUNDS_AUTO_MORE,)))]
             gpu_pair = len(plan), len(plan) + 1
+            pair_always = True
         else:
             runs = ((s, wide),)
         plan += [(ZONED_ROUNDS_METHOD, 'rounds',
@@ -2190,6 +2246,15 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         plan += [('Лучевой поиск по близким фишкам', 'reach', steps) for steps in REACH_STEPS[::-1]]
     if all_methods or partial and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
+    if (keep > 1 and pool is not None and search_costs is not None and field.size <= BEAM_MAX_CELLS
+            and (deadline is None or long_budget) and not np.array_equal(search_costs, costs)):
+        # Повторы лучей в исходных ценах (ORIGINAL_PRICES_SUFFIX) идут последними: при нехватке времени отпадают
+        # они. Поэтому индексы пары GPU сдвигаются
+        again = [(title, 'original', (kind, param)) for title, kind, param in plan
+                 if kind == 'far' or kind == 'begin' and param[0] == 'beam']
+        plan = again + plan
+        if gpu_pair:
+            gpu_pair = tuple(k + len(again) for k in gpu_pair)
     options = {}
     # Только собранному плану передаются рабочие цены и исходные цены отбора готовых решений.
     prices = costs if search_costs is None else search_costs
@@ -2199,18 +2264,23 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         options['short_winner'] = True
     if keep > 1:
         options['keep'] = keep
+    if pair_always:
+        options['pair_always'] = True
     return _run_candidate_plan(field, prices, plan, pool, scores, gpu_pair, **options)
 
 
 def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None, *, score_costs=None, short_winner=False,
-                        keep=1):
+                        keep=1, pair_always=False):
     """Возвращает победителя плана и при диагностике добавляет оценки готовых вариантов в scores.
     score_costs задаёт цены отбора готовых вариантов. При short_winner результат содержит заголовок задачи,
     а scores по-прежнему получает подробные названия вариантов. Если keep больше 1, за победителем идут следующие
-    по F лучшие пути задач не длиннее FINALISTS_MAX_MOVES ходов, всего до keep. Одинаковых путей среди них нет:
-    остаётся первый по порядку плана."""
+    по F лучшие пути задач не длиннее FINALISTS_MAX_MOVES ходов, до keep в каждой группе цен (повторы плана
+    в исходных ценах - отдельная группа). Одинаковых путей среди них нет: остаётся первый по порядку плана.
+    pair_always передаётся _run: второй вариант пары gpu_pair идёт и без работы CPU."""
     ranked = []     # (ключ, (ходы, название)), первым - победитель
     options = {'gpu_pair': gpu_pair} if gpu_pair else {}
+    if gpu_pair and pair_always:
+        options['pair_always'] = True
 
     def accept(k, variant):
         """Принимает результаты задачи k; сохраняет лучшие пути и, если нужны, оценки остальных вариантов."""
@@ -2225,17 +2295,21 @@ def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None, *,
                 continue
             if value > -float('inf'):
                 # Порядок завершения процессов не должен менять победителя при равной F.
-                ranked.append(((value, -k, -index), (moves, plan[k][0] if short_winner else name)))
+                short = plan[k][0] + (ORIGINAL_PRICES_SUFFIX if plan[k][1] == 'original' else '')
+                ranked.append(((value, -k, -index), (moves, short if short_winner else name)))
                 ranked.sort(key=lambda entry: entry[0], reverse=True)
                 # Место получает только путь, который можно довести. Одинаковые пути разных задач доводятся один раз,
                 # но на 10 x 10 их повторы занимали пять мест из восьми. Длина тоже проверяется до выделения места:
                 # иначе длинный путь вытеснял бы подходящий, и состав зависел бы от порядка завершения задач.
+                # Места считаются по группам цен, чтобы пути одной группы не вытеснили лучшие пути другой
                 kept = ranked[:1]
+                counts = {_original_prices(ranked[0][1][1]): 1}
                 for entry in ranked[1:]:
-                    path = entry[1][0]
-                    if (len(kept) < keep and len(path) <= FINALISTS_MAX_MOVES
+                    path, group = entry[1][0], _original_prices(entry[1][1])
+                    if (counts.get(group, 0) < keep and len(path) <= FINALISTS_MAX_MOVES
                             and all(path != other for _, (other, _) in kept)):
                         kept.append(entry)
+                        counts[group] = counts.get(group, 0) + 1
                 ranked[:] = kept
 
     # Миллионные пути проигравших вариантов освобождаются до завершения остальных задач.
@@ -2248,7 +2322,10 @@ def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None, *,
 def _method_name(title, kind, param, index=0):
     """Название способа решения из плана (_solve_candidates) для вывода. У поисков по очереди - ширина луча,
     разнообразие или область, с которой начинаются поиски, возврат свободной клетки и окна на поздней стадии
-    (index - номер решения варианта, _big_variant), у жадной установки - номер порядка"""
+    (index - номер решения варианта, _big_variant), у жадной установки - номер порядка. Название повтора в исходных
+    ценах кончается ORIGINAL_PRICES_SUFFIX: по нему путь относят к своей группе (_finalists)"""
+    if kind == 'original':
+        return _method_name(title, *param, index) + ORIGINAL_PRICES_SUFFIX
     if index == beamprefix.GOAL_INDEX:
         return f'{_method_name(title, kind, param)} (завершающий ход луча)'
     if index == beamprefix.PREFIX_INDEX:
@@ -2260,13 +2337,12 @@ def _method_name(title, kind, param, index=0):
             return f'в {k} {"раза" if k % 10 in (2, 3, 4) and k % 100 not in (12, 13, 14) else "раз"} шире'
 
         parts = ['обычный луч' if k == 1 else f'луч {times(k)}']
-        if first == [ROUNDS_AUTO]:
+        if first in ([ROUNDS_AUTO], [ROUNDS_AUTO_MORE]):
             if k > 1:   # если с ним первый поиск не успевает стать самым широким - обычный (_auto_first)
                 parts[0] += ' или обычный'
             parts.append('первый поиск шире - по скорости компьютера')
-            if index > len(ROUNDS_WINDOWS):     # решения второго раза (_big_variant)
+            if first == [ROUNDS_AUTO_MORE]:     # второй раз - отдельная задача плана
                 parts.append('второй раз, ещё шире')
-                index -= 1 + len(ROUNDS_WINDOWS)
         elif first:
             parts.append(f'первый поиск {times(first[0])}' + (' на видеокарте' if first[1:] == [True] else ''))
         if spread:
@@ -2587,7 +2663,12 @@ def _best_candidates(field, costs, kind, param, score_costs=None):
     Возвращает (ходы, индекс варианта, список (индекс, F)); при отсутствии допустимого ответа первые два
     элемента равны None. Оценки всех полученных вариантов сохраняются для отчёта методов.
     score_costs отделяет цены выбора готового пути от costs, используемых поиском и доводкой.
+    Вид 'original' - задача плана param = (вид, параметр), которая и ищет в ценах score_costs.
     """
+    if kind == 'original':
+        kind, param = param
+        if score_costs is not None:
+            costs = score_costs
     ranking = {} if score_costs is None else {'score_costs': score_costs}
     eligible = kind in ('far', 'reach', 'reach_gpu', 'rounds') or (kind == 'begin' and param[0] == 'beam')
     if not eligible:
@@ -2933,9 +3014,8 @@ def _big_variant(kind, field, costs, param, return_prices=None):
     сколько раз возвращать свободную клетку, возвращать ли её к центру беспорядка, разнообразие лучей spread
     и, если есть, во сколько раз шире луч первого поиска; ROUNDS_AUTO - по скорости, _auto_first: ширина и срок
     первого поиска и луч остальных поисков, а если там None, вариант не идёт) (solve_rounds), и решения с окнами
-    на поздней стадии по одному на пару из ROUNDS_WINDOWS (None - не было или совпало бы с другим). Вариант
-    ROUNDS_AUTO, если успевает, идёт ещё раз с первым поиском шире (_auto_first(..., more=True)): его решения -
-    дальше в списке, так же"""
+    на поздней стадии по одному на пару из ROUNDS_WINDOWS (None - не было или совпало бы с другим). ROUNDS_AUTO_MORE
+    вместо ROUNDS_AUTO - второй раз этого варианта, с первым поиском шире (_auto_first(..., more=True))"""
     if kind == 'middle':
         found = [solve_middle(field, costs, param)]
     elif kind == 'lines':
@@ -2951,7 +3031,7 @@ def _big_variant(kind, field, costs, param, return_prices=None):
         gpu = first[1:] == [True]   # первый поиск на видеокарте
         first = first[:1]
         extra = {'return_prices': return_prices} if return_prices is not None else {}
-        if first != [ROUNDS_AUTO]:
+        if first not in ([ROUNDS_AUTO], [ROUNDS_AUTO_MORE]):
             try:
                 # на видеокарте луч первого поиска - сразу самый широкий, но уже, если иначе не успеет к сроку
                 late = dict(until=_gpu_until(field, costs, spread), widest=first[0], gpu=True) if gpu else {}
@@ -2963,15 +3043,12 @@ def _big_variant(kind, field, costs, param, return_prices=None):
                 _report_gpu_error(e)
                 return [None] * (1 + len(ROUNDS_WINDOWS))
         else:
-            found = []
-            for more in (False, True):
-                auto = _auto_first(field, costs, scale, spread, more)
-                if auto is None:
-                    break
-                *first, k = auto
-                found += solve_rounds(field, costs, start, k, sweeps, ROUNDS_WINDOWS, center, spread, *first, **extra)
-            if not found:
+            # Первый и второй раз - разные задачи плана (ROUNDS_AUTO_MORE): каждый выбирает ширину по своему сроку
+            auto = _auto_first(field, costs, scale, spread, first == [ROUNDS_AUTO_MORE])
+            if auto is None:
                 return [None] * (1 + len(ROUNDS_WINDOWS))
+            *first, k = auto
+            found = solve_rounds(field, costs, start, k, sweeps, ROUNDS_WINDOWS, center, spread, *first, **extra)
     return [None if moves is None else polish(field, costs, moves) for moves in found]
 
 
@@ -3095,7 +3172,8 @@ def _available_memory():
         return None
 
 
-def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, heading='Параллельный поиск'):
+def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, heading='Параллельный поиск', *,
+         pair_always=False):
     """Результаты задач tasks (заголовок, функция, параметры: функция(field, costs, *параметры)) в том же порядке:
     одновременно в процессах pool или, если pool нет, по очереди в этом процессе. Задачи в конце списка начинаются
     первыми: там самые долгие и выгодные (без предела времени в процессах в конце не ждать одной долгой,
@@ -3106,7 +3184,8 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, heading=
     on_result - необязательный обработчик (индекс задачи, результат) в вызывающем процессе:
     с ним результаты сразу передаются обработчику, а возвращаемый список остаётся заполненным None.
     gpu_pair — индексы двух GPU-вариантов _best_candidates одной доски. Второй получает свободный процесс
-    после доставки первого ответа, пока есть работа на CPU и время на следующую задачу.
+    после доставки первого ответа, пока есть работа на CPU и время на следующую задачу; при pair_always - и когда
+    работы CPU уже нет (пара GPU_MID: без варианта по скорости задачи CPU кончаются раньше первого поиска GPU).
     heading - заголовок работы в процессах для вывода о ходе решения."""
     global interrupted
     results = [None] * len(tasks)
@@ -3171,7 +3250,7 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, heading=
                 yield future   # сначала передаём результат родителю, даже если второй поиск прервётся
                 del future
                 left = _time_left()
-                if follow and (pending or any(not f.done() for f in futures)) and (
+                if follow and (pair_always or pending or any(not f.done() for f in futures)) and (
                         left is None or left > TASK_START_SHARE * reserve):
                     pending.append(gpu_pair[1])
                     total += 1
