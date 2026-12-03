@@ -1299,8 +1299,8 @@ class TestBigVariants(unittest.TestCase):
 
     def test_force_gpu_below_48_plan(self):
         """На плотном поле меньше 48 x 48 долгий параллельный -f добавляет широкие поиски на видеокарте: до 25 x 25
-        клеток два по очереди вместо варианта по скорости (оба раза) и второй идёт и без работы CPU (pair_always),
-        дальше один шире. Остальной план прежний. Для CUDA и OpenCL план одинаков."""
+        клеток два по очереди и второй идёт и без работы CPU (pair_always), дальше один шире. И те, и другой - вместо
+        варианта по скорости (оба раза). Остальной план прежний. Для CUDA и OpenCL план одинаков."""
         rng = random.Random(291126)
         k, spread = max(sv.ROUNDS_SPREAD_RUNS)
         for rows, cols in ((12, 12), (20, 20), (12, 40), (25, 25), (25, 26), (30, 30), (40, 40), (47, 49)):
@@ -1319,10 +1319,9 @@ class TestBigVariants(unittest.TestCase):
                         plan = self.large_plan(field, prices=prices)
                         with mock.patch.object(sv, 'opencl_device', '0:0'):
                             self.assertEqual(self.large_plan(field, prices=prices), plan)
-                    if len(expected) == 2:
-                        kept = [t for t in cpu if not (t[0] == 'rounds' and t[1][5:6] in ((sv.ROUNDS_AUTO,), (sv.ROUNDS_AUTO_MORE,)))]
-                        self.assertEqual(len(cpu) - len(kept), 2)
-                        cpu = kept
+                    kept = [t for t in cpu if not (t[0] == 'rounds' and t[1][5:6] in ((sv.ROUNDS_AUTO,), (sv.ROUNDS_AUTO_MORE,)))]
+                    self.assertEqual(len(cpu) - len(kept), 2)
+                    cpu = kept
                     pair = (len(cpu), len(cpu) + 1) if len(expected) == 2 else None
                     self.assertEqual([call.args[5] for call in execute.call_args_list], [pair] * 2)
                     self.assertEqual([call.kwargs.get('pair_always', False) for call in execute.call_args_list],
