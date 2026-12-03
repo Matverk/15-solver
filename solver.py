@@ -631,6 +631,16 @@ ROUNDS_AUTO_MID_RATIO = 1.6
 ROUNDS_AUTO_MORE_GAIN = 1.5
 ROUNDS_AUTO_MORE_MOST = 192
 ROUNDS_AUTO_MORE_WIDTH = 64000
+# Второй раз - отдельная задача плана (ROUNDS_AUTO_MORE вместо ROUNDS_AUTO в параметрах): от первого раза он
+# не зависит, а в одном процессе ждал его конца. Почти всё время обоих раз - первый широкий поиск (одна цепочка
+# уровней луча, её не разделить): на ПК без видеокарты (-f -t 1800 -mp 8) на 20 x 20 первый раз шёл 85 с, второй -
+# 239 с, на 30 x 30 - 366 и 1026 с, а остальные задачи плана кончались к 54 и 145 с, и процессы простаивали.
+# Решения с окнами заняли 6-12 % времени, их перенос в другие процессы не окупился бы. Пары до и после разделения
+# (-t 1800 -mp 8): без видеокарты 20 x 20 -f 353 -> 325 с, 30 x 30 -f 1450 -> 1238 с (в одном процессе второй раз
+# начинался на 380-й секунде и по оставшемуся сроку брал ширину 169 из 192), 15 x 15 и 12 x 12 без -f 106 -> 93 и
+# 44 -> 38 с; с CUDA 48 x 48 -f 1073 -> 997 с (второй раз не помещается и кончается за 23 с, план не длиннее),
+# 20 x 20 -f 374 -> 350 с, 18 x 18 без -f 278 -> 234 с. F нигде не меньше, с CUDA ответы те же
+ROUNDS_AUTO_MORE = 'auto+'
 # способы решения (распутывание, лучевые поиски, варианты большого поля) друг от друга не зависят: если
 # workers > 1, на поле от PARALLEL_MIN_CELLS клеток они решаются одновременно в отдельных процессах
 # (не больше workers), ответ тот же, что по очереди. main.py ставит worker_count(): по числу физических ядер
@@ -2167,7 +2177,10 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         else:
             k, s = max(ROUNDS_SPREAD_RUNS)
             param = (k, min(field.size, ROUNDS_SPREAD_MAX_CELLS), ROUNDS_SWEEPS, True, s, ROUNDS_AUTO)
-        plan.append((ZONED_ROUNDS_METHOD, 'rounds', param))
+        # Второй раз (ROUNDS_AUTO_MORE) стоит перед первым: _run начинает задачи с конца, и он идёт сразу после него,
+        # в своём процессе
+        plan += [(ZONED_ROUNDS_METHOD, 'rounds', param[:5] + (ROUNDS_AUTO_MORE,)),
+                 (ZONED_ROUNDS_METHOD, 'rounds', param)]
     # План выдаётся с конца: отдельный CPU-кандидат получает общий бюджет после старта широкого GPU-поиска.
     if (_force and rounds and field.size >= ROUNDS_MIN_CELLS and min(field.shape) > 1
             and 2 * ch.count_placed(field) < field.size - 1 and not nearly_solved(field)):
@@ -2307,13 +2320,12 @@ def _method_name(title, kind, param, index=0):
             return f'в {k} {"раза" if k % 10 in (2, 3, 4) and k % 100 not in (12, 13, 14) else "раз"} шире'
 
         parts = ['обычный луч' if k == 1 else f'луч {times(k)}']
-        if first == [ROUNDS_AUTO]:
+        if first in ([ROUNDS_AUTO], [ROUNDS_AUTO_MORE]):
             if k > 1:   # если с ним первый поиск не успевает стать самым широким - обычный (_auto_first)
                 parts[0] += ' или обычный'
             parts.append('первый поиск шире - по скорости компьютера')
-            if index > len(ROUNDS_WINDOWS):     # решения второго раза (_big_variant)
+            if first == [ROUNDS_AUTO_MORE]:     # второй раз - отдельная задача плана
                 parts.append('второй раз, ещё шире')
-                index -= 1 + len(ROUNDS_WINDOWS)
         elif first:
             parts.append(f'первый поиск {times(first[0])}' + (' на видеокарте' if first[1:] == [True] else ''))
         if spread:
@@ -2985,9 +2997,8 @@ def _big_variant(kind, field, costs, param, return_prices=None):
     сколько раз возвращать свободную клетку, возвращать ли её к центру беспорядка, разнообразие лучей spread
     и, если есть, во сколько раз шире луч первого поиска; ROUNDS_AUTO - по скорости, _auto_first: ширина и срок
     первого поиска и луч остальных поисков, а если там None, вариант не идёт) (solve_rounds), и решения с окнами
-    на поздней стадии по одному на пару из ROUNDS_WINDOWS (None - не было или совпало бы с другим). Вариант
-    ROUNDS_AUTO, если успевает, идёт ещё раз с первым поиском шире (_auto_first(..., more=True)): его решения -
-    дальше в списке, так же"""
+    на поздней стадии по одному на пару из ROUNDS_WINDOWS (None - не было или совпало бы с другим). ROUNDS_AUTO_MORE
+    вместо ROUNDS_AUTO - второй раз этого варианта, с первым поиском шире (_auto_first(..., more=True))"""
     if kind == 'middle':
         found = [solve_middle(field, costs, param)]
     elif kind == 'lines':
@@ -3003,7 +3014,7 @@ def _big_variant(kind, field, costs, param, return_prices=None):
         gpu = first[1:] == [True]   # первый поиск на видеокарте
         first = first[:1]
         extra = {'return_prices': return_prices} if return_prices is not None else {}
-        if first != [ROUNDS_AUTO]:
+        if first not in ([ROUNDS_AUTO], [ROUNDS_AUTO_MORE]):
             try:
                 # на видеокарте луч первого поиска - сразу самый широкий, но уже, если иначе не успеет к сроку
                 late = dict(until=_gpu_until(field, costs, spread), widest=first[0], gpu=True) if gpu else {}
@@ -3015,15 +3026,12 @@ def _big_variant(kind, field, costs, param, return_prices=None):
                 _report_gpu_error(e)
                 return [None] * (1 + len(ROUNDS_WINDOWS))
         else:
-            found = []
-            for more in (False, True):
-                auto = _auto_first(field, costs, scale, spread, more)
-                if auto is None:
-                    break
-                *first, k = auto
-                found += solve_rounds(field, costs, start, k, sweeps, ROUNDS_WINDOWS, center, spread, *first, **extra)
-            if not found:
+            # Первый и второй раз - разные задачи плана (ROUNDS_AUTO_MORE): каждый выбирает ширину по своему сроку
+            auto = _auto_first(field, costs, scale, spread, first == [ROUNDS_AUTO_MORE])
+            if auto is None:
                 return [None] * (1 + len(ROUNDS_WINDOWS))
+            *first, k = auto
+            found = solve_rounds(field, costs, start, k, sweeps, ROUNDS_WINDOWS, center, spread, *first, **extra)
     return [None if moves is None else polish(field, costs, moves) for moves in found]
 
 

@@ -981,8 +981,8 @@ class TestBigVariants(unittest.TestCase):
             sv._solve_candidates(field, costs, False, True, None, False, True, True, True)
             sv._solve_candidates(random_field(rng, 56, 56), costs, False, True, None, False, False, False, True)
         greedy = [('greedy', seed) for seed in range(1, sv.GREEDY_ORDERS + 1)]
-        self.assertEqual(plans.pop(), [('rounds', (1, 3136, sv.ROUNDS_SWEEPS, True, sv._auto_spread(3136),
-                                                   sv.ROUNDS_AUTO))] + greedy)
+        self.assertEqual(plans.pop(), [('rounds', (1, 3136, sv.ROUNDS_SWEEPS, True, sv._auto_spread(3136), auto))
+                                       for auto in (sv.ROUNDS_AUTO_MORE, sv.ROUNDS_AUTO)] + greedy)
         beams = [[p for kind, p in plan if kind == 'begin' and p[0] == 'beam'] for plan in plans]
         far = [[kind for kind, _ in plan].count('far') for plan in plans]
         self.assertEqual((len(beams[0]), far[0]), (3 + len(sv.BEAM_FAR_VARIANTS + sv.BEAM_FAR_HUGE_EXTRA), 1))
@@ -997,7 +997,7 @@ class TestBigVariants(unittest.TestCase):
         spread = [(k, 2500, sv.ROUNDS_SWEEPS, True, s) for k, s in sv.ROUNDS_SPREAD_RUNS]
         first = [(k, 2500, sv.ROUNDS_SWEEPS, True, s, f)
                  for k, s, f in sv._first_runs(2500) + sv._wide_first_runs(2500)[::-1]]
-        auto = [(6, 2500, sv.ROUNDS_SWEEPS, True, 64, sv.ROUNDS_AUTO)]
+        auto = [(6, 2500, sv.ROUNDS_SWEEPS, True, 64, a) for a in (sv.ROUNDS_AUTO_MORE, sv.ROUNDS_AUTO)]
         self.assertEqual(rounds, mid + [[]] * 3 + [edge, [], spread, spread + first, spread + first + auto])
         self.assertEqual(plans[-3], [('rounds', p) for p in spread] + greedy)
         self.assertEqual(plans[-2], [('rounds', p) for p in spread + first] + greedy)
@@ -1177,26 +1177,23 @@ class TestBigVariants(unittest.TestCase):
 
     def test_auto_variant(self):
         """Вариант ROUNDS_AUTO идёт с шириной, сроком и наибольшей шириной первого поиска и лучом остальных поисков
-        из _auto_first (по лучу и spread из плана), а если там None, не идёт: все решения None. Потом, если успевает,
-        - второй раз (_auto_first(..., more=True)): его решения - после решений первого"""
+        из _auto_first (по лучу и spread из плана), а если там None, не идёт: все решения None. Второй раз
+        (ROUNDS_AUTO_MORE) - отдельная задача: _auto_first(..., more=True), решений столько же"""
         field, costs = random_field(random.Random(10), 12, 12), np.array([1, 1, 1, 1])
-        param, size = (6, 144, 8, True, 64, sv.ROUNDS_AUTO), 1 + len(sv.ROUNDS_WINDOWS)
-        with mock.patch.object(sv, '_auto_first', return_value=None) as auto, \
-                mock.patch.object(sv, 'solve_rounds') as rounds:
-            self.assertEqual(sv._big_variant('rounds', field, costs, param), [None] * size)
-            auto.assert_called_once_with(field, costs, 6, 64, False)
-            rounds.assert_not_called()
-        for second in (None, (60, 456.0, 112, 1)):
-            with self.subTest(second=second), \
-                    mock.patch.object(sv, '_auto_first', side_effect=[(3, 123.0, 35, 6), second]) as auto, \
-                    mock.patch.object(sv, 'solve_rounds', return_value=[None] * size) as rounds:
-                found = sv._big_variant('rounds', field, costs, param)
-                self.assertEqual(auto.call_args_list, [mock.call(field, costs, 6, 64, more) for more in (False, True)])
-                calls = [mock.call(field, costs, 144, 6, 8, sv.ROUNDS_WINDOWS, True, 64, 3, 123.0, 35)]
-                if second:
-                    calls.append(mock.call(field, costs, 144, 1, 8, sv.ROUNDS_WINDOWS, True, 64, 60, 456.0, 112))
-                self.assertEqual(rounds.call_args_list, calls)
-                self.assertEqual(found, [None] * size * len(calls))
+        size = 1 + len(sv.ROUNDS_WINDOWS)
+        for marker, more in ((sv.ROUNDS_AUTO, False), (sv.ROUNDS_AUTO_MORE, True)):
+            param = (6, 144, 8, True, 64, marker)
+            with self.subTest(marker=marker):
+                with mock.patch.object(sv, '_auto_first', return_value=None) as auto, \
+                        mock.patch.object(sv, 'solve_rounds') as rounds:
+                    self.assertEqual(sv._big_variant('rounds', field, costs, param), [None] * size)
+                    auto.assert_called_once_with(field, costs, 6, 64, more)
+                    rounds.assert_not_called()
+                with mock.patch.object(sv, '_auto_first', return_value=(60, 456.0, 112, 1)) as auto, \
+                        mock.patch.object(sv, 'solve_rounds', return_value=[None] * size) as rounds:
+                    self.assertEqual(sv._big_variant('rounds', field, costs, param), [None] * size)
+                    auto.assert_called_once_with(field, costs, 6, 64, more)
+                    rounds.assert_called_once_with(field, costs, 144, 1, 8, sv.ROUNDS_WINDOWS, True, 64, 60, 456.0, 112)
 
     def test_rounds_until(self):
         """Поиски по очереди со сроком первого поиска (until): первый поиск - со сроком, начальной шириной first
@@ -1249,10 +1246,10 @@ class TestBigVariants(unittest.TestCase):
                 ((spread, 'rounds', (6, 2500, 8, True, 64, sv.ROUNDS_AUTO)), 3, f'{spread} (луч в 6 раз шире '
                  f'или обычный, первый поиск шире - по скорости компьютера, разнообразие 64, окна до '
                  f'{sv.ROUNDS_WINDOWS[2][0]} линий)'),
-                ((spread, 'rounds', (6, 2500, 8, True, 64, sv.ROUNDS_AUTO)), len(sv.ROUNDS_WINDOWS) + 3,
+                ((spread, 'rounds', (6, 2500, 8, True, 64, sv.ROUNDS_AUTO_MORE)), 2,
                  f'{spread} (луч в 6 раз шире или обычный, первый поиск шире - по скорости компьютера, второй раз, '
                  f'ещё шире, разнообразие 64, окна до {sv.ROUNDS_WINDOWS[1][0]} линий)'),
-                ((spread, 'rounds', (6, 2500, 8, True, 64, sv.ROUNDS_AUTO)), len(sv.ROUNDS_WINDOWS) + 1,
+                ((spread, 'rounds', (6, 2500, 8, True, 64, sv.ROUNDS_AUTO_MORE)), 0,
                  f'{spread} (луч в 6 раз шире или обычный, первый поиск шире - по скорости компьютера, второй раз, '
                  f'ещё шире, разнообразие 64)'),
                 ((spread, 'rounds', (1, 2500, 8, True, 64, 256, True)), 0, f'{spread} (обычный луч, первый поиск '
