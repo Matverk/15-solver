@@ -2448,21 +2448,20 @@ def _auto_first(field, costs, scale, spread, more=False):
     return min(most, int(first)), time.monotonic() + budget, most, scale
 
 
-def _gpu_until(field, costs, spread):
+def _gpu_until(field):
     """Срок первого поиска варианта с первым поиском на видеокарте (луч - к сроку, beam(..., until)), как
     у _auto_first: чтобы вариант кончился за долю ROUNDS_AUTO_SHARE времени до предела без запаса на доделку,
-    а после первого поиска - ROUNDS_AUTO_REST секунд на ход при замеренной (_probe_state) скорости процессора
-    (остальные поиски - на нём). None - нет предела времени или пробный поиск кончился раньше (тогда ширина
-    постоянная)"""
+    а после первого поиска - ROUNDS_AUTO_REST секунд на ход при опорной скорости процессора ROUNDS_AUTO_STATE
+    (остальные поиски - на нём). Вход - поле field, выход - срок по time.monotonic() или None, если нет предела
+    времени (тогда ширина постоянная)"""
     if deadline is None:
         return None
-    least = math.ceil(ROUNDS_AUTO_GAIN * max(f for _, _, f in _first_runs(field.size) + _wide_first_runs(field.size)))
-    state = _probe_state(field, costs, least, spread)
-    if state is None:
-        return None
+    # Без пробного поиска (_probe_state): он шёл 8-9 с перед каждым поиском на видеокарте, а срок сдвигал
+    # на 0,1-16 с из ~1430. В парных прогонах -t 1800 -mp 8 с CUDA (03.12.2026, поверх 76f2e75) ответы
+    # побайтно те же, время -12...-18 с: axes15 -f 92,8 -> 78,8 с, dense16 -f 123,9 -> 109,9,
+    # 20 x 20 1/1/1/1 -f 234,4 -> 222,4, new18_moderate без -f 184,9 -> 166,9; OpenCL на axes15 - тот же ответ.
     moves = ROUNDS_AUTO_MOVES * max(1, _manhattan(field))
-    budget = (ROUNDS_AUTO_SHARE * (deadline - time.monotonic() - reserve)
-              - ROUNDS_AUTO_REST * moves * state / ROUNDS_AUTO_STATE)
+    budget = ROUNDS_AUTO_SHARE * (deadline - time.monotonic() - reserve) - ROUNDS_AUTO_REST * moves
     return time.monotonic() + max(0.0, budget)
 
 
@@ -3034,7 +3033,7 @@ def _big_variant(kind, field, costs, param, return_prices=None):
         if first not in ([ROUNDS_AUTO], [ROUNDS_AUTO_MORE]):
             try:
                 # на видеокарте луч первого поиска - сразу самый широкий, но уже, если иначе не успеет к сроку
-                late = dict(until=_gpu_until(field, costs, spread), widest=first[0], gpu=True) if gpu else {}
+                late = dict(until=_gpu_until(field), widest=first[0], gpu=True) if gpu else {}
                 found = solve_rounds(field, costs, start, scale, sweeps, ROUNDS_WINDOWS, center, spread, *first,
                                      **late, **extra)
             except Exception as e:  # ошибка видеокарты (память, драйвер) - без этого варианта, остальные идут

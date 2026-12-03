@@ -1483,11 +1483,11 @@ class TestBigVariants(unittest.TestCase):
             return [None] * (1 + len(sv.ROUNDS_WINDOWS))
 
         with mock.patch.object(sv, 'solve_rounds', capture_rounds), \
-                mock.patch.object(sv, '_probe_state', return_value=1e-7):
+                mock.patch.object(sv, '_probe_state', side_effect=AssertionError('без пробного поиска')):
             sv._big_variant('rounds', field, costs, gpu[1])
             with mock.patch.object(sv, 'deadline', time.monotonic() + 600):
                 sv._big_variant('rounds', field, costs, gpu[1])
-                until = sv._gpu_until(field, costs, gpu[1][4])
+                until = sv._gpu_until(field)
         widest = gpu[1][5]
         self.assertEqual(calls[0][1], dict(until=None, widest=widest, gpu=True))
         self.assertEqual(calls[1][1]['widest'], widest)
