@@ -1466,7 +1466,8 @@ class TestBigVariants(unittest.TestCase):
                     self.assertTrue(any(p[0] == 'rounds' and p[1][1] == sv.ROUNDS_FIRST_MAX_CELLS
                                         and len(p[1]) == 6 for p in plans[1]))
                 added = [p for p in plans[1] if p not in plans[0]]
-                self.assertEqual(added, [('rounds', (k, start, sv.ROUNDS_SWEEPS, True, s, f * sv.GPU_FIRST_SCALE,
+                # больше ROUNDS_FIRST_MAX_CELLS - в GPU_BIG_FIRST_SCALE раз шире (на 50 x 50 выше - GPU_FIRST_SCALE)
+                self.assertEqual(added, [('rounds', (k, start, sv.ROUNDS_SWEEPS, True, s, f * sv.GPU_BIG_FIRST_SCALE,
                                                       True))])
 
         # меньше ROUNDS_FIRST_MIN_CELLS: вариант по скорости есть, поисков по очереди на видеокарте нет
