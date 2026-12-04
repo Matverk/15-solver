@@ -13,6 +13,7 @@
 ищет на процессоре. Для проверки без видеокарты: NUMBA_ENABLE_CUDASIM=1 - ядра идут в симуляторе numba на процессоре
 (медленно, только малые поля), вместо CuPy - numpy"""
 import math
+import sys
 import numpy as np
 from numba import config, cuda
 
@@ -114,10 +115,24 @@ def available():
 
 def release():
     """Возвращает драйверу свободные блоки кэша памяти CuPy (после ошибки видеокарты, solver._release_gpu).
-    Занятые массивы не трогаются. В симуляторе кэша нет."""
-    if xp is not None and xp is not np:
+    Занятые массивы не трогаются. В симуляторе кэша нет. Возвращает список ошибок освобождения блоков.
+    Когда ОЗУ занято подкачкой видеопамяти (Windows, Sysmem Fallback), драйвер отказывает в освобождении каждого
+    блока, а CuPy сообщает об этом из деструктора полной трассировкой на блок: на MX350 - сотни строк. Здесь
+    отказы собираются в список, а сообщить о них коротко - дело вызывающего."""
+    failures = []
+    if xp is None or xp is np:
+        return failures
+    # Деструктор Cython печатает ошибку через sys.excepthook и затем передаёт её в sys.unraisablehook,
+    # деструктор Python (__del__) - только в sys.unraisablehook. Обработчики подменяются лишь на время освобождения.
+    hooks = sys.excepthook, sys.unraisablehook
+    sys.excepthook = lambda kind, value, traceback: None
+    sys.unraisablehook = lambda unraisable: failures.append(unraisable.exc_value)
+    try:
         xp.get_default_memory_pool().free_all_blocks()
         xp.get_default_pinned_memory_pool().free_all_blocks()
+    finally:
+        sys.excepthook, sys.unraisablehook = hooks
+    return failures
 
 
 @cuda.jit(device=True, inline=True)

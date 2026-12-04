@@ -3169,7 +3169,11 @@ def _release_gpu():
     backend = gpu_backend()
     if backend is not None:
         gc.collect()    # массивы могут остаться в циклах ссылок
-        backend.release()
+        failures = backend.release()
+        if failures:
+            # Одна строка вместо трассировки на каждый блок: память этих блоков процесс так и держит
+            _warn(f'Видеокарта: после ошибки драйвер не освободил блоков памяти: {len(failures)} '
+                  f'({type(failures[0]).__name__}: {failures[0]})')
 
 
 def gpu_ready():

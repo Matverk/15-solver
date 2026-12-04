@@ -5,6 +5,7 @@ import math
 import multiprocessing
 import os
 import random
+import sys
 import time
 import unittest
 from unittest import mock
@@ -1537,9 +1538,16 @@ class TestBigVariants(unittest.TestCase):
     def test_release_gpu_returns_cached_memory(self):
         """После ошибки видеокарты кэш памяти выбранной реализации луча отдаётся драйверу; без видеокарты - ничего."""
         backend = mock.Mock()
-        with mock.patch.object(sv, 'gpu_backend', return_value=backend):
+        backend.release.return_value = []
+        errors = io.StringIO()
+        with mock.patch.object(sv, 'gpu_backend', return_value=backend), redirect_stderr(errors):
             sv._release_gpu()
-        backend.release.assert_called_once_with()
+            backend.release.assert_called_once_with()
+            # Отказы драйвера при освобождении - одна строка в stderr, а не трассировка на каждый блок
+            backend.release.return_value = [RuntimeError('out of memory')] * 3
+            sv._release_gpu()
+        self.assertEqual(errors.getvalue(), 'Видеокарта: после ошибки драйвер не освободил блоков памяти: 3 '
+                                            '(RuntimeError: out of memory)\n')
         with mock.patch.object(sv, 'gpu_backend', return_value=None):
             sv._release_gpu()
         gpu = sv.gpubeam
@@ -1549,8 +1557,41 @@ class TestBigVariants(unittest.TestCase):
         data = gpu.xp.zeros(1 << 20, np.uint8)
         del data
         self.assertGreaterEqual(pool.free_bytes(), 1 << 20)     # освобождённый блок остался в кэше CuPy
-        gpu.release()
+        self.assertEqual(gpu.release(), [])
         self.assertEqual(pool.free_bytes(), 0)
+
+    def test_gpubeam_release_collects_free_errors(self):
+        """Ошибки освобождения из деструкторов CuPy не печатаются, а возвращаются списком; обработчики sys
+        после освобождения прежние."""
+        gpu = sv.gpubeam
+        if gpu is None:
+            self.skipTest('нет модуля луча CUDA')
+
+        class Block:
+            """Блок, драйвер отказывает в его освобождении (как деструктор Python PinnedMemory.__del__)."""
+
+            def __del__(self):
+                raise RuntimeError('cudaErrorMemoryAllocation: out of memory')
+
+        class Pool:
+            """Кэш CuPy, у которого освобождение блоков кончается ошибками деструкторов."""
+
+            def free_all_blocks(self):
+                # Деструктор Cython сначала печатает ошибку через sys.excepthook (PyErr_PrintEx)
+                error = RuntimeError('cudaErrorMemoryAllocation: out of memory')
+                sys.excepthook(RuntimeError, error, None)
+                block = Block()
+                del block
+
+        hooks = sys.excepthook, sys.unraisablehook
+        fake = mock.Mock(get_default_memory_pool=Pool, get_default_pinned_memory_pool=Pool)
+        errors = io.StringIO()
+        with mock.patch.object(gpu, 'xp', fake), redirect_stderr(errors):
+            failures = gpu.release()
+        self.assertEqual(len(failures), 2)
+        self.assertTrue(all('out of memory' in str(failure) for failure in failures))
+        self.assertEqual(errors.getvalue(), '')
+        self.assertEqual((sys.excepthook, sys.unraisablehook), hooks)
 
     def test_pool_broken_only_for_failed_process_pool(self):
         """Заменять нужно только отказавший ProcessPoolExecutor, а не подставной пул тестов."""
