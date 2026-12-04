@@ -112,6 +112,14 @@ def available():
         return False
 
 
+def release():
+    """Возвращает драйверу свободные блоки кэша памяти CuPy (после ошибки видеокарты, solver._release_gpu).
+    Занятые массивы не трогаются. В симуляторе кэша нет."""
+    if xp is not None and xp is not np:
+        xp.get_default_memory_pool().free_all_blocks()
+        xp.get_default_pinned_memory_pool().free_all_blocks()
+
+
 @cuda.jit(device=True, inline=True)
 def _zob(q, t, nu):
     return ((np.uint64(q) * nu + np.uint64(t)) * _M1 + _A1) * _M2

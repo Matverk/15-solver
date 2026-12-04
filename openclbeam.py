@@ -82,6 +82,10 @@ def available():
         return False
 
 
+def release():
+    """Интерфейс gpubeam.release: своего кэша памяти здесь нет, буферы PyOpenCL освобождаются вместе с лучом."""
+
+
 def device_name():
     """Возвращает производителя и модель выбранного GPU для журнала решения."""
     dev = _device(_selector)

@@ -1,12 +1,14 @@
 """Потоковый выбор ответа освобождает пути и сохраняет оценки, полноту и приоритеты."""
 from concurrent.futures import Future
-from contextlib import redirect_stdout
+from concurrent.futures.process import BrokenProcessPool
+from contextlib import redirect_stderr, redirect_stdout
 import importlib
 import io
 import itertools
 import os
 import random
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -42,6 +44,19 @@ def loop_path(shape, steps, rng):
 def worker_state(field, costs, value):
     """Возвращает метку value, режим полноты и PID; field и costs нужны для контракта задачи."""
     return value, sv._force, os.getpid()
+
+
+def raise_error(field, costs, value):
+    """Задача, которая завершается исключением в процессе-работнике."""
+    raise ValueError(f'ошибка {value}')
+
+
+def crash_once(field, costs, marker):
+    """Первый раз завершает процесс аварийно, как сбой драйвера; при повторе, когда файл marker есть, - метку."""
+    if not os.path.exists(marker):
+        open(marker, 'w').close()
+        os._exit(3)
+    return 'повтор'
 
 
 class CandidateStreaming(unittest.TestCase):
@@ -273,6 +288,116 @@ class CandidateStreaming(unittest.TestCase):
         self.assertEqual(found, [(1, self.direct)])
         self.assertEqual(pool.submit.call_count, 3)
         stop.assert_called_once_with(pool)
+
+    @staticmethod
+    def finished(value=None, error=None):
+        """Возвращает завершённый Future задачи _run: пару (value, без обрыва) или ошибку error."""
+        future = Future()
+        if error is None:
+            future.set_result((value, False))
+        else:
+            future.set_exception(error)
+        return future
+
+    def test_task_error_skips_only_that_task(self):
+        """Ошибка задачи в процессе сообщается в stderr, обработчик её не получает, ответы остальных сохраняются,
+        а пул не останавливается и не заменяется."""
+        tasks = [(f'Задача {n}', worker_state, (n,)) for n in range(3)]
+        pool = mock.Mock()
+        # Задачи отдаются пулу с конца плана: 2, 1, 0
+        pool.submit.side_effect = [self.finished(2), self.finished(error=MemoryError('нет памяти')), self.finished(0)]
+        seen, errors = [], io.StringIO()
+        with redirect_stderr(errors), mock.patch.object(sv, '_pool') as replace, mock.patch.object(sv, '_stop') as stop:
+            result = sv._run(self.field, self.costs, tasks, pool, on_result=lambda k, r: seen.append((k, r)))
+        self.assertEqual(result, [None] * 3)
+        self.assertEqual(sorted(seen), [(0, 0), (2, 2)])
+        self.assertIn('Задача «Задача 1» завершилась ошибкой MemoryError: нет памяти', errors.getvalue())
+        replace.assert_not_called()
+        stop.assert_not_called()
+
+    def test_all_failed_tasks_raise_error(self):
+        """Если ни одна задача не завершилась без ошибки, ошибка передаётся вызывающему: это отказ не одной задачи."""
+        tasks = [('Задача', worker_state, (n,)) for n in range(2)]
+        pool = mock.Mock()
+        pool.submit.side_effect = [self.finished(error=RuntimeError('первая')),
+                                   self.finished(error=RuntimeError('вторая'))]
+        with redirect_stderr(io.StringIO()), self.assertRaises(RuntimeError) as failure:
+            sv._run(self.field, self.costs, tasks, pool)
+        self.assertIn(str(failure.exception), ('первая', 'вторая'))
+
+    def test_broken_pool_restarts_lost_tasks_once(self):
+        """При аварийном выходе процесса готовые ответы принимаются, потерянные задачи один раз повторяются в новом
+        пуле, а потерянные второй раз отбрасываются. Пул на замену закрывает сам _run."""
+        tasks = [(f'Задача {n}', worker_state, (n,)) for n in range(3)]
+        for again in (False, True):
+            old, new = mock.Mock(), mock.Mock()
+            old.submit.side_effect = [self.finished(error=BrokenProcessPool('сбой')),
+                                      self.finished(error=BrokenProcessPool('сбой')), self.finished(0)]
+            new.submit.side_effect = lambda *args: (self.finished(error=BrokenProcessPool('снова')) if again
+                                                    else self.finished(args[-1]))
+            seen, errors = [], io.StringIO()
+            with self.subTest(again=again), redirect_stderr(errors), \
+                    mock.patch.object(sv, '_pool', return_value=new) as replace, \
+                    mock.patch.object(sv, '_stop') as stop:
+                result = sv._run(self.field, self.costs, tasks, old, on_result=lambda k, r: seen.append((k, r)))
+            self.assertEqual(result, [None] * 3)
+            self.assertEqual(sorted(seen), [(0, 0)] if again else [(0, 0), (1, 1), (2, 2)])
+            replace.assert_called_once_with(sv.workers)
+            self.assertEqual([call.args[-1] for call in new.submit.call_args_list], [2, 1])
+            self.assertEqual([call.args[0] for call in stop.call_args_list], [old, new] if again else [old])
+            new.shutdown.assert_called_once_with(cancel_futures=True)
+            text = errors.getvalue()
+            self.assertIn('завершился аварийно (BrokenProcessPool: сбой). Повторяются в новых процессах: '
+                          '«Задача 1», «Задача 2»; без повтора: нет', text)
+            self.assertEqual('Повторяются в новых процессах: нет; без повтора: «Задача 1», «Задача 2»' in text, again)
+
+    def test_broken_pool_keeps_refused_pair_task(self):
+        """Второй вариант пары GPU, который отказавший пул не принял, не теряется: он идёт в новом пуле вместе
+        с потерянной задачей CPU, а ответ первого варианта остаётся."""
+        tasks = [(f'Задача {n}', worker_state, (n,)) for n in range(3)]
+        primary, cpu = self.finished((self.direct, 0, [])), Future()
+
+        def submit(*args):
+            """Первые две задачи принимает, а на третьей пул отказывает и обрывает задачу CPU."""
+            n = args[-1]
+            if n == 1:
+                return primary
+            if n == 0:
+                return cpu
+            cpu.set_exception(BrokenProcessPool('сбой'))
+            raise BrokenProcessPool('сбой')
+
+        old, new = mock.Mock(), mock.Mock()
+        old.submit.side_effect = submit
+        new.submit.side_effect = lambda *args: self.finished(args[-1])
+        seen, errors = [], io.StringIO()
+        with redirect_stderr(errors), mock.patch.object(sv, '_pool', return_value=new), \
+                mock.patch.object(sv, '_stop') as stop:
+            sv._run(self.field, self.costs, tasks, old, on_result=lambda k, r: seen.append((k, r)), gpu_pair=(1, 2))
+        self.assertEqual(sorted(seen, key=lambda item: item[0]), [(0, 0), (1, (self.direct, 0, [])), (2, 2)])
+        self.assertEqual([call.args[-1] for call in new.submit.call_args_list], [2, 0])
+        stop.assert_called_once_with(old)
+        self.assertIn('Повторяются в новых процессах: «Задача 0»; без повтора: нет', errors.getvalue())
+
+    def test_real_pool_survives_task_error_and_crash(self):
+        """В настоящих процессах ошибка одной задачи и аварийный выход другого процесса не останавливают план:
+        упавшая задача и задачи, потерянные вместе с пулом, один раз повторяются в новом пуле."""
+        with tempfile.TemporaryDirectory() as folder:
+            marker = os.path.join(folder, 'crashed')
+            tasks = [('Метка', worker_state, (0,)), ('Ошибка', raise_error, (1,)), ('Падение', crash_once, (marker,))]
+            pool = sv._pool(2)
+            self.addCleanup(pool.shutdown)
+            errors = io.StringIO()
+            with redirect_stderr(errors):
+                results = sv._run(self.field, self.costs, tasks, pool)
+        self.assertEqual(results[0][:2], (0, False))
+        self.assertIsNone(results[1])
+        self.assertEqual(results[2], 'повтор')
+        self.assertTrue(sv._pool_broken(pool))
+        text = errors.getvalue()
+        self.assertIn('Задача «Ошибка» завершилась ошибкой ValueError: ошибка 1', text)
+        self.assertIn('Процесс параллельного поиска завершился аварийно', text)
+        self.assertIn('«Падение»', text)
 
     def test_missing_results_are_skipped_but_empty_order_is_valid(self):
         """Отсутствующий результат не смешивается с допустимым ответом без единого хода."""

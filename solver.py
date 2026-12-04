@@ -88,6 +88,7 @@
    и ответ - лучший из способов, законченных к сроку.
 """
 import bisect
+import gc
 import heapq
 import math
 import multiprocessing
@@ -98,7 +99,7 @@ import threading
 import time
 import warnings
 from collections import deque
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import BrokenExecutor, ProcessPoolExecutor, as_completed, wait
 from functools import lru_cache, partial
 from itertools import combinations
 import numpy as np
@@ -774,6 +775,12 @@ def _report(text, stage=False):
     """Сообщает о ходе решения, если вывод включён (progress)"""
     if progress is not None:
         progress(text, stage)
+
+
+def _warn(text):
+    """Пишет в stderr сообщение text об отказе задачи, пула или видеокарты. Журнал хода решения (progress)
+    ведётся не всегда (малые поля, процессы-работники), а отказ должен попасть в журнал замера."""
+    print(text, file=sys.stderr, flush=True)
 
 
 class Board:
@@ -1782,11 +1789,17 @@ def _solve(field, costs, rounds=True, improvements=None, finished=None):
         except (Exception, KeyboardInterrupt) as error:
             if pool is None or isinstance(error, KeyboardInterrupt):
                 raise
+            _warn(f'Параллельный поиск прерван ошибкой {type(error).__name__}: {error}; '
+                  f'способы решения повторяются в основном процессе')
             # Освобождаем GPU перед штатным последовательным повтором при отказе пула.
             _stop(pool)
             pool = None
             found = _solve_candidates(field, costs, full, rounds, None, edge, spread, first, auto,
                                       search_costs=plan_costs, long_budget=long_budget, short_winner=True)
+        if _pool_broken(pool):
+            # Процесс упал в плане (_run): доводка и длинные окна идут в новых процессах, а не в основном
+            _stop(pool)
+            pool = _pool(workers)
         top = _score(field, costs, best)
         for moves, name in found:
             if moves is not None:
@@ -2624,6 +2637,7 @@ def _reach_beam(field, costs, steps, gpu=False):
         until = (time.monotonic() + REACH_SHARE * max(0.0, _time_left() - reserve), REACH_WIDTH, REACH_MIN_WIDTH)
     else:
         width = REACH_WIDTH
+    failed = False
     try:
         beam(board, states=int(1e15), max_width=width, even=True, spread=REACH_SPREAD, until=until, reach=reach,
              stall=REACH_STALL, gpu=gpu)
@@ -2631,6 +2645,9 @@ def _reach_beam(field, costs, steps, gpu=False):
         if not gpu:
             raise
         _report_gpu_error(e)
+        failed = True
+    if failed:
+        _release_gpu()
         return [None, None]
     prefix = best_prefix(field, costs, board.moves)
     found = [prefix]
@@ -3070,6 +3087,7 @@ def _big_variant(kind, field, costs, param, return_prices=None):
         first = first[:1]
         extra = {'return_prices': return_prices} if return_prices is not None else {}
         if first not in ([ROUNDS_AUTO], [ROUNDS_AUTO_MORE]):
+            failed = False
             try:
                 # на видеокарте луч первого поиска - сразу самый широкий, но уже, если иначе не успеет к сроку
                 late = dict(until=_gpu_until(field), widest=first[0], gpu=True) if gpu else {}
@@ -3079,6 +3097,9 @@ def _big_variant(kind, field, costs, param, return_prices=None):
                 if not gpu:
                     raise
                 _report_gpu_error(e)
+                failed = True
+            if failed:
+                _release_gpu()
                 return [None] * (1 + len(ROUNDS_WINDOWS))
         else:
             # Первый и второй раз - разные задачи плана (ROUNDS_AUTO_MORE): каждый выбирает ширину по своему сроку
@@ -3129,13 +3150,26 @@ def gpu_backend():
 
 
 def _report_gpu_error(error):
-    """Сообщает о пропуске варианта по ошибке error, в том числе из тихого работника OpenCL."""
+    """Сообщает о пропуске варианта по ошибке error, в том числе из тихого работника OpenCL или CUDA."""
     text = f'Видеокарта: {type(error).__name__}: {error}'
     if opencl_device is not None:
         # Отдельный работник не ведёт журнал прогресса: его отказ должен попасть в журнал замера.
         print(f'OpenCL {opencl_device}: {text}', file=sys.stderr, flush=True)
+    elif progress is None:
+        # Работник CUDA (_quiet) тоже не ведёт журнал: иначе отказ виден только по задаче без решения
+        _warn(f'CUDA: {text}')
     else:
         _report(text, True)
+
+
+def _release_gpu():
+    """Возвращает драйверу память видеокарты после её ошибки. Вызывается вне блока except: до его конца трассировка
+    ошибки держит массивы луча. Без этого CuPy хранит освобождённые блоки в своём кэше до конца процесса, а при
+    подкачке видеопамяти драйвером (Windows, Sysmem Fallback) - и ОЗУ соседних задач: cross72 на MX350 занял 9,7 ГБ."""
+    backend = gpu_backend()
+    if backend is not None:
+        gc.collect()    # массивы могут остаться в циклах ссылок
+        backend.release()
 
 
 def gpu_ready():
@@ -3224,7 +3258,10 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, heading=
     gpu_pair — индексы двух GPU-вариантов _best_candidates одной доски. Второй получает свободный процесс
     после доставки первого ответа, пока есть работа на CPU и время на следующую задачу; при pair_always - и когда
     работы CPU уже нет (пара GPU_MID: без варианта по скорости задачи CPU кончаются раньше первого поиска GPU).
-    heading - заголовок работы в процессах для вывода о ходе решения."""
+    heading - заголовок работы в процессах для вывода о ходе решения.
+    Ошибка задачи в процессе не останавливает остальные: задача даёт None, обработчик её не получает. Если процесс
+    завершился аварийно, пул отказывает всем незавершённым задачам: они один раз повторяются в новом пуле, а потерянные
+    второй раз отбрасываются. Если ни одна задача не завершилась без ошибки, первая ошибка передаётся вызывающему."""
     global interrupted
     results = [None] * len(tasks)
     if pool is None:
@@ -3256,8 +3293,10 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, heading=
     def fill(start):
         """Выдаёт готовые задачи в свободные процессы, сохраняя исходную последовательность поисков одной GPU."""
         while pending and len(futures) < workers:
-            k = pending.pop()
+            # Задача уходит из очереди только после submit: отказавший пул не должен её потерять
+            k = pending[-1]
             futures[submit(k, start)] = k
+            pending.pop()
 
     if gpu_pair:
         fill(FIRST_START_SHARE)
@@ -3281,7 +3320,8 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, heading=
         while futures:
             for future in as_completed(futures, timeout=_time_left()):
                 follow = False
-                if gpu_pair and futures[future] == gpu_pair[0]:
+                # Без ответа первого варианта (ошибка задачи) второй не запускается, как при пустом ответе
+                if gpu_pair and futures[future] == gpu_pair[0] and future.exception() is None:
                     value, cut = future.result()
                     follow = not cut and value is not None and value[0] is not None
                     del value
@@ -3298,20 +3338,85 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, heading=
             else:
                 return
     report_total()
-    done = 0
-    try:
-        for future in completed():
-            k = futures.pop(future)
+    done = delivered = 0
+    errors = []         # ошибки задач и отказы пула: без единого ответа первая передаётся вызывающему
+    restarted = set()   # задачи, потерянные при отказе пула: второй раз они не повторяются
+    own = None          # пул на замену отказавшему; его закрывает _run, свой отказавший пул вызывающий меняет сам
+
+    def deliver(k, future):
+        """Передаёт результат готовой задачи k. Ошибка задачи только сообщается: остальные задачи продолжаются."""
+        global interrupted
+        nonlocal done, delivered
+        error = future.exception()
+        if error is None:
             result, cut = future.result()
             interrupted = interrupted or cut
+            delivered += 1
             if on_result is None:
                 results[k] = result
             else:
                 on_result(k, result)
-            # Future тоже хранит результат: одного отказа от списка results недостаточно.
-            del result, future
-            done += 1
-            _report(f'готово {done} из {total}')
+            del result
+        else:
+            _warn(f'Задача «{tasks[k][0]}» завершилась ошибкой {type(error).__name__}: {error}; '
+                  f'остальные задачи продолжаются')
+            errors.append(error)
+        done += 1
+        _report(f'готово {done} из {total}')
+
+    def titles(indices):
+        """Названия задач indices для сообщения об отказе пула."""
+        return ', '.join(f'«{tasks[k][0]}»' for k in sorted(indices)) or 'нет'
+
+    try:
+        while True:
+            broken, lost = None, []
+            try:
+                for future in completed():
+                    k = futures.pop(future)
+                    if not future.cancelled() and isinstance(future.exception(), BrokenExecutor):
+                        broken = future.exception()
+                        lost.append(k)
+                        break
+                    deliver(k, future)
+                    # Future тоже хранит результат: одного отказа от списка results недостаточно.
+                    del future
+            except BrokenExecutor as error:     # отказавший пул не принял следующую задачу пары GPU
+                broken = error
+            if broken is None:
+                break
+            # Аварийное завершение процесса (драйвер, нехватка памяти) ломает весь пул: он сразу отдаёт ошибку всем
+            # незавершённым задачам. Ответы, готовые до отказа, ещё берутся, остальные задачи потеряны
+            wait(futures, timeout=_time_left())
+            for future, k in list(futures.items()):
+                if future.done() and not future.cancelled() and not isinstance(future.exception(), BrokenExecutor):
+                    deliver(k, future)
+                else:
+                    lost.append(k)
+            future = None
+            futures.clear()
+            errors.append(broken)
+            _stop(pool)
+            # Какая задача уронила процесс, неизвестно. Повторяется каждая один раз: виновная, упав снова, обрывает
+            # соседей ещё раз, но не бесконечно
+            late = _late(TASK_START_SHARE)
+            retry = [] if late else [k for k in lost if k not in restarted]
+            restarted.update(lost)
+            dropped = [k for k in lost if k not in retry]
+            done += len(dropped)
+            _warn(f'Процесс параллельного поиска завершился аварийно ({type(broken).__name__}: {broken}). '
+                  f'Повторяются в новых процессах: {titles(retry)}; без повтора: {titles(dropped)}')
+            # Без пары GPU список pending не расходуется: все задачи отданы пулу сразу
+            if late or not (retry or gpu_pair and pending):
+                break
+            pool = own = _pool(workers)
+            if gpu_pair:
+                pending.extend(retry)
+                pending.sort()
+                fill(TASK_START_SHARE)
+            else:
+                for k in sorted(retry, reverse=True):
+                    futures[submit(k, TASK_START_SHARE)] = k
     except TimeoutError:
         interrupted = True
         _stop(pool)
@@ -3319,6 +3424,12 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, heading=
     except KeyboardInterrupt:
         _stop(pool)
         _report(f'готово {done} из {total}, остановка пользователем')
+    finally:
+        if own is not None:
+            own.shutdown(cancel_futures=True)
+    if errors and not delivered:
+        # Отказ всех задач (например, процессы не запускаются) - не ошибка одной задачи: решает вызывающий
+        raise errors[0]
     return results
 
 
@@ -3349,6 +3460,11 @@ def _time_left():
     if deadline is None:
         return None
     return min(max(0.0, deadline - time.monotonic()), threading.TIMEOUT_MAX)
+
+
+def _pool_broken(pool):
+    """Пул pool отказал: его процесс завершился аварийно, и новых задач он уже не примет."""
+    return isinstance(pool, ProcessPoolExecutor) and bool(pool._broken)
 
 
 def _stop(pool):
