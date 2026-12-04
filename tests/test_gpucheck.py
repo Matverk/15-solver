@@ -80,6 +80,24 @@ class GPUCheckBackend(unittest.TestCase):
             sv.gpu_backend()
             build.assert_called_once_with('1:0')
 
+    def test_compare_skips_only_unavailable_cuda(self):
+        """Сверка на ПК без CUDA идёт по NumPy, Numba и OpenCL, а доступная CUDA остаётся в списке."""
+        sv = gpucheck.sv
+        args = SimpleNamespace(opencl=['1:0'], seed=1, levels=1, cases='0')
+        selected = mock.Mock(device_name=lambda: 'Тестовая Radeon')
+        trace = ([], ([], [], []), 0.0)
+        for cuda, expected in ((None, ['NumPy', 'Numba', 'OpenCL']),
+                               (mock.Mock(available=lambda: False), ['NumPy', 'Numba', 'OpenCL']),
+                               (mock.Mock(available=lambda: True), ['NumPy', 'Numba', 'CUDA', 'OpenCL'])):
+            output = io.StringIO()
+            with self.subTest(expected=expected), redirect_stdout(output), \
+                    mock.patch.object(sv, 'gpubeam', cuda), mock.patch.object(sv, '_opencl_backend', return_value=selected), \
+                    mock.patch.object(gpucheck, 'trace_backend', return_value=trace) as traced:
+                gpucheck.compare_devices(args)
+            self.assertEqual([call.args[0] for call in traced.call_args_list], expected)
+            self.assertEqual(traced.call_args_list[-1].args[1], '1:0')
+            self.assertEqual('CUDA недоступна' in output.getvalue(), 'CUDA' not in expected)
+
     def test_fallback_does_not_count_as_gpu_check(self):
         backend = SimpleNamespace(available=lambda: True, SIM=False, Beam=SimpleNamespace(run=lambda *_: (1,)))
         original = backend.Beam.run

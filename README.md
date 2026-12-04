@@ -56,6 +56,8 @@ python main.py input.txt result.txt -f -t 3600 --opencl 0:0
 python tools/gpucheck.py --compare --opencl 0:0 --opencl 1:0
 ```
 
+Если CUDA недоступна, например на ПК только с видеокартой AMD, проверка пропускает её и сверяет OpenCL с NumPy и Numba.
+
 [Проверка OpenCL на 20 полях с часовым пределом](benchmarks/opencl60/README.md) содержит сравнение F, времени, памяти и фактической работы обеих видеокарт.
 
 ### Дополнительные инструменты измерения

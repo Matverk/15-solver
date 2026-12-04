@@ -72,13 +72,16 @@
    с разнообразием лучей (ROUNDS_FIRST_RUNS, ROUNDS_WIDE_FIRST_RUNS; поле до 86 x 86 - со всего поля, больше -
    с области 86 x 86): обычный луч на таком поле застревает, а этот собирает почти всё поле (70 x 70: F 130 664,
    у остальных способов - до 35 806). Они идут, если полная сборка окупается или по сумме расстояний фишек
-   видно, что окупится (до 85 x 85 - 86 x 86). С пределом времени на полях от 12 x 12 до 92 x 92 есть ещё вариант,
-   где первый поиск шире, насколько успевает по замеренной скорости компьютера (ROUNDS_AUTO): ширина его луча
+   видно, что окупится (до 85 x 85 - 86 x 86). С пределом времени на полях от 12 x 12 до 92 x 92 (с -f - до
+   100 x 100) есть ещё вариант, где первый поиск шире, насколько успевает по замеренной скорости компьютера
+   (ROUNDS_AUTO): ширина его луча
    меняется на ходу, чтобы вариант кончился к сроку; если он кончился рано (луч упёрся в предел ширины), он идёт
    ещё раз с первым поиском шире. Если есть видеокарта (gpubeam.py, GPU_BEAM), вариант с широким первым поиском
    идёт ещё и с первым поиском на видеокарте в GPU_FIRST_SCALE раз шире самого широкого из них (70 x 70: F 145 792
    за 11 минут, на процессоре в 4 раза уже - 138 498 за 27 минут); где из широких идёт только вариант по скорости
-   (88 x 88 - 92 x 92), - со всего поля, как он (88 x 88: F 91 592, на процессоре 65 - 68 тысяч).
+   (88 x 88 - 92 x 92), - со всего поля, как он (88 x 88: F 91 592, на процессоре 65 - 68 тысяч); на полях больше
+   86 x 86 поиск на видеокарте всегда идёт со всего поля (in100 с -f: F -115 299 -> -63 239), и его первый поиск
+   вдвое шире (GPU_BIG_FIRST_SCALE, in100 с -f: -46 279).
    Все эти способы решения друг от друга не зависят, и main.py решает их одновременно в отдельных процессах
    (workers), самые долгие и выгодные - первыми. С пределом времени (deadline, в main.py - константа
    defines.TIME_LIMIT или ключ -t) долгие поиски кончаются к сроку, остаток решения доделывается сборкой,
@@ -319,7 +322,8 @@ BEAM_ADAPT_SKIP = 32
 # ответ у него: 58 x 58 - 141 003, 70 x 70 - 146 968, 80 x 80 - 112 715, 84 x 84 - 85 098, 86 x 86 - 94 415
 # (без видеокарты: 70 x 70 - 130 664, 84 x 84 - 84 266, 86 x 86 - 65 073). Там, где из широких первых поисков идёт
 # только ROUNDS_AUTO (88 x 88 - 92 x 92), его первый поиск - со всего поля: 88 x 88 - 91 592, 90 x 90 - 76 788,
-# 92 x 92 - 57 734 (без видеокарты 65 164 - 68 276, 48 758 - 57 848 и 31 164 - жадная сборка).
+# 92 x 92 - 57 734 (без видеокарты 65 164 - 68 276, 48 758 - 57 848 и 31 164 - жадная сборка). На полях больше
+# 86 x 86 он со всего поля и рядом с первыми поисками на процессоре с области 86 x 86 (_solve_candidates).
 # Процесс ждёт видеокарту, засыпая (gpubeam._blocking_sync): иначе он занимал ядро, и ROUNDS_AUTO рядом получал
 # 91% времени процессора (88 x 88 - F 54 602). Остальные поиски - на процессоре, и видеокарту занимает
 # один процесс. Поиски с лучом уже GPU_BEAM_MIN_WIDTH идут на процессоре: на видеокарте у хода есть постоянная доля
@@ -328,6 +332,12 @@ GPU_BEAM = False
 gpu_started = None      # общее событие CLI для одного поля, включая поиск в рабочих процессах
 opencl_device = None    # номер платформы и устройства явного выбора OpenCL; без него действует выбор CUDA
 GPU_FIRST_SCALE = 16
+# На полях больше ROUNDS_FIRST_MAX_CELLS (поиск на видеокарте - со всего поля) первый поиск на видеокарте вдвое
+# шире: там ширину ограничивал этот множитель, а срок (_gpu_until) сам сужает луч, если не успевает. В парных
+# прогонах CUDA -t 3540 -mp 8 (04.12.2026): in100 -f F -63 239 -> -46 279 (-158 с), dense100 -f -4 050 906 ->
+# -4 014 742 (-94 с), in90 -f 75 267 -> 76 479 (+77 с); OpenCL на RTX - те же уровни луча, что CUDA (300 уровней
+# шириной 35 878 на 90 x 90 и 25 039 на 100 x 100). На 70 x 70 вдвое шире было хуже (145 590 против 145 792)
+GPU_BIG_FIRST_SCALE = 2 * GPU_FIRST_SCALE
 # Ширина первого поиска на видеокарте на плотных полях меньше 48 x 48 клеток (долгий параллельный -f, а в обычном
 # режиме - до REACH_MIN_CELLS клеток, если полная сборка окупается). План один
 # для CUDA и OpenCL: ответ не должен зависеть от того, через что работает та же видеокарта. В парных прогонах
@@ -575,7 +585,8 @@ ROUNDS_WIDE_FIRST_ZONES = 16
 # скорости к сроку успевает луч хотя бы в least раз шире обычного (иначе он почти повторил бы те варианты);
 # в начале ширина - какая успевает (до ROUNDS_AUTO_MOST), spread - самый большой у тех вариантов (на 58 x 58
 # и 60 x 60 при first 24 spread 256 дал 135 917 и 136 970, 160 - 134 231 и 135 370, 384 - 135 097 и 134 386);
-# только с пределом времени и на поле до ROUNDS_AUTO_MAX_CELLS клеток, если идут те варианты или
+# только с пределом времени и на поле до ROUNDS_AUTO_MAX_CELLS клеток (с -f - до ROUNDS_AUTO_FORCE_MAX_CELLS), если
+# идут те варианты или
 # K * P - ROUNDS_AUTO_RATIO * (сумма расстояний фишек до мест с ценами ходов) больше ответа
 ROUNDS_AUTO = 'auto'
 ROUNDS_AUTO_PROBE = 512
@@ -587,6 +598,13 @@ ROUNDS_AUTO_REST = 1.4e-3
 ROUNDS_AUTO_STATE = 1.1e-6
 ROUNDS_AUTO_GAIN = 1.25
 ROUNDS_AUTO_MAX_CELLS = 92 * 92
+# С -f вариант идёт и на полях больше 92 x 92: полная сборка там обязательна, а чем шире первый поиск, тем она
+# дешевле. Парные прогоны -t 3540 -mp 8, CUDA, против 595d149 / 76f2e75 (04.12 / 03.12.2026): in100 1/1/1/1
+# F -252 647 -> -115 299 (3 198 -> 3 403 с), dense100 3/9/1/6 -4 992 328 -> -4 271 015 (1 673 -> 2 250 с);
+# лучшим путём плана оба раза был этот вариант. Без -f на in95r он занял видеокарту вместо reach_gpu, и F упала
+# с 76 256 до 72 373, поэтому без -f предел прежний. Близкие к сборке поля 100 x 100 вариант не получают
+# и так (_auto_first: least больше most). С -t 1800 на этих полях не проверялся
+ROUNDS_AUTO_FORCE_MAX_CELLS = 100 * 100
 ROUNDS_AUTO_RATIO = 1.56
 # На полях от ROUNDS_AUTO_MID_MIN_CELLS до ROUNDS_FIRST_MIN_CELLS клеток, где идут варианты ROUNDS_SPREAD_RUNS (ответ
 # в e2e на 20 x 20 - 50 x 50 - всегда вариант с лучом в 6 раз шире), процессы тоже простаивают (здесь на 4 ядрах
@@ -2058,7 +2076,8 @@ def _plan_modes(field, solvable, rounds, force, timed):
     spread = rounds and cells >= ROUNDS_MIN_CELLS and (full or ROUNDS_SPREAD_RATIO * distance < gain)
     first = rounds and cells >= ROUNDS_FIRST_MIN_CELLS and (spread or ROUNDS_FIRST_RATIO * distance < gain)
     auto = rounds and timed and (
-        ROUNDS_FIRST_MIN_CELLS <= cells <= ROUNDS_AUTO_MAX_CELLS and (first or ROUNDS_AUTO_RATIO * distance < gain)
+        ROUNDS_FIRST_MIN_CELLS <= cells <= (ROUNDS_AUTO_FORCE_MAX_CELLS if force else ROUNDS_AUTO_MAX_CELLS)
+        and (first or ROUNDS_AUTO_RATIO * distance < gain)
         or ROUNDS_AUTO_MID_MIN_CELLS <= cells < ROUNDS_FIRST_MIN_CELLS
         and (spread or ROUNDS_AUTO_MID_RATIO * distance < gain))
     return full, edge, spread, first, auto
@@ -2070,6 +2089,14 @@ def _skip_plain_rounds(field):
     # На локальных 32×36 лучи входили в верхнюю седьмую на всех восьми полях, на крупных — уступали.
     return short >= ROUNDS_FORCE_MIN_SIDE or (
         short >= ROUNDS_PLAIN_DENSE_MIN_SIDE and 2 * ch.count_placed(field) < field.size - 1 and not nearly_solved(field))
+
+
+def _full_pays(field, costs):
+    """Окупается ли полная сборка поля field в ценах ходов costs: ROUNDS_EDGE_RATIO * нижняя оценка цены сборки
+    не больше награды (full_solve_bounds), как у признака full в _plan_modes, но не в единичных ценах. Выход - bool"""
+    price, gain = full_solve_bounds(field, costs)
+    # Порог - тот же, что у full: у полей, где выигрывала полная сборка, отношение 0,31-0,68, где reach_gpu - 1,76-5,81
+    return ROUNDS_EDGE_RATIO * price <= gain
 
 
 def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False, first=False, auto=False, scores=None,
@@ -2194,12 +2221,19 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         # (88 x 88: 288 и луч в 144 раза шире - F 91 592, 160 и в 160 раз - 49 826; 92 x 92: 256 и в 128 раз -
         # 57 734, 144 и в 144 раза - полное решение дороже награды). Ниже порога CPU берём тот же кортеж
         # для перемешанного поля: на близком к цели 48×50 отдельная сборка середины дала ответ дешевле GPU.
-        if not first:
+        # На полях больше ROUNDS_FIRST_MAX_CELLS - тоже со всего поля и с самым большим разнообразием: в парных
+        # прогонах CUDA -mp 8 (04.12.2026, против поиска с области 86 x 86) in100 -f -t 3540 F -115 299 -> -63 239
+        # (лучший путь плана - этот поиск, -68 219, против -120 941 у варианта по скорости), dense100 -f -t 3540
+        # -4 211 647 -> -4 050 906 (+595 с: второй вариант пары дольше и хуже), in90 -f -t 1800 -24 141 -> -23 999,
+        # in90 без -f -t 1800 72 003 -> 74 764
+        whole = not first or field.size > ROUNDS_FIRST_MAX_CELLS
+        if whole:
             start = field.size
             runs = _first_runs(start) + _wide_first_runs(start)
-        k, s, f = max(runs, key=lambda r: r[2] if first else (r[1], r[2]))
+        k, s, f = max(runs, key=lambda r: (r[1], r[2]) if whole else r[2])
         plan.append((ZONED_ROUNDS_METHOD, 'rounds',
-                     (k, start, ROUNDS_SWEEPS, True, s, f * GPU_FIRST_SCALE, True)))
+                     (k, start, ROUNDS_SWEEPS, True, s,
+                      f * (GPU_BIG_FIRST_SCALE if field.size > ROUNDS_FIRST_MAX_CELLS else GPU_FIRST_SCALE), True)))
         if long_force and not try_unwind:
             # На той же доске пробуем другое штатное разнообразие, сохраняя ширину и остальные параметры.
             other = min((z for _, z, _ in runs if 0 < z < s), key=lambda z: abs(2*z - s), default=None)
@@ -2207,29 +2241,34 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
                 title, kind, args = plan[-1]
                 gpu_pair = len(plan) - 1, len(plan)
                 plan.append((title, kind, (*args[:4], other, *args[5:])))
-    elif ((long_parallel or not _force and full and pool is not None and long_budget and field.size < REACH_MIN_CELLS)
+    elif ((long_parallel or not _force and full and pool is not None and long_budget
+           and (field.size < REACH_MIN_CELLS or _full_pays(field, costs)))
           and auto and field.size < ROUNDS_FORCE_MIN_SIDE**2
           and 2 * ch.count_placed(field) < field.size - 1 and not nearly_solved(field) and gpu_ready()):
         # Как вариант по скорости, но первый поиск намного шире предела CPU. На медленном устройстве он может
         # закончиться намного позже остальных задач, но не позже своего срока (_gpu_until).
-        # В обычном режиме - только там, где полная сборка окупается, и до REACH_MIN_CELLS клеток: от них план
-        # оставляет reach_gpu. В парных прогонах -t 1800 -mp 8 на 7 полях 12 x 13 - 18 x 20 F выросла на шести
-        # (+168...+1 014, axes15 6 227 -> 7 241 при 7 249 с -f) и не изменилась на одном. Время - до +25 с,
-        # ответы OpenCL совпали с CUDA.
+        # В обычном режиме - только там, где полная сборка окупается. В парных прогонах -t 1800 -mp 8 на 7 полях
+        # 12 x 13 - 18 x 20 F выросла на шести (+168...+1 014, axes15 6 227 -> 7 241 при 7 249 с -f) и не изменилась
+        # на одном. Время - до +25 с, ответы OpenCL совпали с CUDA. От REACH_MIN_CELLS клеток - только если полная
+        # сборка окупается и в ценах из файла (_full_pays), иначе план оставляет reach_gpu: на c30x30 (цены
+        # 0/25/25/0) и 20 x 20 3/7/11/2 выигрывает он. Там, где окупается, против reach_gpu (CUDA, 03.12.2026,
+        # поверх 76f2e75): 20 x 20 1/1/1/1 F 31 444 -> 31 748 (как с -f, OpenCL - тот же ответ), r25x25
+        # 34 287 -> 34 568, in30 61 950 -> 62 492; время +1...+67 с.
         k, s = max(ROUNDS_SPREAD_RUNS)
         wide = min(GPU_MID_WIDE_WIDTH, int(GPU_MID_WORK / (ROUNDS_AUTO_MOVES * max(1, _manhattan(field)))))
+        # Поиск GPU заменяет вариант по скорости (оба раза, ROUNDS_AUTO и ROUNDS_AUTO_MORE): он кончался последним из
+        # всех задач, а его путь после доводки не давал больше. Пара (до 25 x 25): в парных прогонах -t 1800 -mp 8
+        # против версии, где оба раза шли в одной задаче, ответы побайтно те же, время: -f axes15 107 -> 89 с,
+        # dense16 154 -> 117 с, 20 x 20 374 -> 226 с, dense20_skew 388 -> 226 с (лучшим путём плана там был вариант
+        # по скорости, итог тот же), без -f axes15 113 -> 87 с, new18 278 -> 187 с; OpenCL на axes15 -f - как CUDA.
+        # Против отдельной задачи второго раза: 20 x 20 -f 350 -> 226 с, new18 234 -> 187 с. Одиночный поиск
+        # (больше 25 x 25), -f, CUDA, против 76f2e75: in30 1210 -> 488 с (F 62 598 -> 62 608), in40 1183 -> 868 с
+        # (тот же ответ) - путь GPU был лучшим и там
+        plan = [t for t in plan if not (t[1] == 'rounds' and t[2][5:6] in ((ROUNDS_AUTO,), (ROUNDS_AUTO_MORE,)))]
         if field.size <= GPU_MID_PAIR_MAX_CELLS:
             runs = (s, GPU_MID_WIDTH), (GPU_MID_SPREAD, wide)
-            # Пара заменяет вариант по скорости (оба раза, ROUNDS_AUTO и ROUNDS_AUTO_MORE): он кончался последним из
-            # всех задач, а его путь после доводки не давал больше. Без него задачи CPU могут кончиться раньше первого
-            # поиска GPU (на 20 x 20 - к 45 с из 64), поэтому второй вариант пары идёт и без работы CPU (pair_always).
-            # В парных прогонах -t 1800 -mp 8 против версии, где оба раза шли в одной задаче, ответы побайтно те же,
-            # время: -f axes15 107 -> 89 с, dense16 154 -> 117 с, 20 x 20 374 -> 226 с, dense20_skew 388 -> 226 с
-            # (лучшим путём плана там был вариант по скорости, итог тот же), без -f axes15 113 -> 87 с, new18
-            # 278 -> 187 с; OpenCL на axes15 -f - как CUDA. Против отдельной задачи второго раза: 20 x 20 -f 350 -> 226 с,
-            # new18 234 -> 187 с. Одиночный более широкий поиск (поля больше 25 x 25) так не проверялся, при нём вариант
-            # по скорости остаётся
-            plan = [t for t in plan if not (t[1] == 'rounds' and t[2][5:6] in ((ROUNDS_AUTO,), (ROUNDS_AUTO_MORE,)))]
+            # Без варианта по скорости задачи CPU могут кончиться раньше первого поиска GPU (на 20 x 20 - к 45 с
+            # из 64), поэтому второй вариант пары идёт и без работы CPU (pair_always)
             gpu_pair = len(plan), len(plan) + 1
             pair_always = True
         else:
@@ -2448,21 +2487,20 @@ def _auto_first(field, costs, scale, spread, more=False):
     return min(most, int(first)), time.monotonic() + budget, most, scale
 
 
-def _gpu_until(field, costs, spread):
+def _gpu_until(field):
     """Срок первого поиска варианта с первым поиском на видеокарте (луч - к сроку, beam(..., until)), как
     у _auto_first: чтобы вариант кончился за долю ROUNDS_AUTO_SHARE времени до предела без запаса на доделку,
-    а после первого поиска - ROUNDS_AUTO_REST секунд на ход при замеренной (_probe_state) скорости процессора
-    (остальные поиски - на нём). None - нет предела времени или пробный поиск кончился раньше (тогда ширина
-    постоянная)"""
+    а после первого поиска - ROUNDS_AUTO_REST секунд на ход при опорной скорости процессора ROUNDS_AUTO_STATE
+    (остальные поиски - на нём). Вход - поле field, выход - срок по time.monotonic() или None, если нет предела
+    времени (тогда ширина постоянная)"""
     if deadline is None:
         return None
-    least = math.ceil(ROUNDS_AUTO_GAIN * max(f for _, _, f in _first_runs(field.size) + _wide_first_runs(field.size)))
-    state = _probe_state(field, costs, least, spread)
-    if state is None:
-        return None
+    # Без пробного поиска (_probe_state): он шёл 8-9 с перед каждым поиском на видеокарте, а срок сдвигал
+    # на 0,1-16 с из ~1430. В парных прогонах -t 1800 -mp 8 с CUDA (03.12.2026, поверх 76f2e75) ответы
+    # побайтно те же, время -12...-18 с: axes15 -f 92,8 -> 78,8 с, dense16 -f 123,9 -> 109,9,
+    # 20 x 20 1/1/1/1 -f 234,4 -> 222,4, new18_moderate без -f 184,9 -> 166,9; OpenCL на axes15 - тот же ответ.
     moves = ROUNDS_AUTO_MOVES * max(1, _manhattan(field))
-    budget = (ROUNDS_AUTO_SHARE * (deadline - time.monotonic() - reserve)
-              - ROUNDS_AUTO_REST * moves * state / ROUNDS_AUTO_STATE)
+    budget = ROUNDS_AUTO_SHARE * (deadline - time.monotonic() - reserve) - ROUNDS_AUTO_REST * moves
     return time.monotonic() + max(0.0, budget)
 
 
@@ -3037,7 +3075,7 @@ def _big_variant(kind, field, costs, param, return_prices=None):
         if first not in ([ROUNDS_AUTO], [ROUNDS_AUTO_MORE]):
             try:
                 # на видеокарте луч первого поиска - сразу самый широкий, но уже, если иначе не успеет к сроку
-                late = dict(until=_gpu_until(field, costs, spread), widest=first[0], gpu=True) if gpu else {}
+                late = dict(until=_gpu_until(field), widest=first[0], gpu=True) if gpu else {}
                 found = solve_rounds(field, costs, start, scale, sweeps, ROUNDS_WINDOWS, center, spread, *first,
                                      **late, **extra)
             except Exception as e:  # ошибка видеокарты (память, драйвер) - без этого варианта, остальные идут
