@@ -72,8 +72,9 @@
    с разнообразием лучей (ROUNDS_FIRST_RUNS, ROUNDS_WIDE_FIRST_RUNS; поле до 86 x 86 - со всего поля, больше -
    с области 86 x 86): обычный луч на таком поле застревает, а этот собирает почти всё поле (70 x 70: F 130 664,
    у остальных способов - до 35 806). Они идут, если полная сборка окупается или по сумме расстояний фишек
-   видно, что окупится (до 85 x 85 - 86 x 86). С пределом времени на полях от 12 x 12 до 92 x 92 есть ещё вариант,
-   где первый поиск шире, насколько успевает по замеренной скорости компьютера (ROUNDS_AUTO): ширина его луча
+   видно, что окупится (до 85 x 85 - 86 x 86). С пределом времени на полях от 12 x 12 до 92 x 92 (с -f - до
+   100 x 100) есть ещё вариант, где первый поиск шире, насколько успевает по замеренной скорости компьютера
+   (ROUNDS_AUTO): ширина его луча
    меняется на ходу, чтобы вариант кончился к сроку; если он кончился рано (луч упёрся в предел ширины), он идёт
    ещё раз с первым поиском шире. Если есть видеокарта (gpubeam.py, GPU_BEAM), вариант с широким первым поиском
    идёт ещё и с первым поиском на видеокарте в GPU_FIRST_SCALE раз шире самого широкого из них (70 x 70: F 145 792
@@ -575,7 +576,8 @@ ROUNDS_WIDE_FIRST_ZONES = 16
 # скорости к сроку успевает луч хотя бы в least раз шире обычного (иначе он почти повторил бы те варианты);
 # в начале ширина - какая успевает (до ROUNDS_AUTO_MOST), spread - самый большой у тех вариантов (на 58 x 58
 # и 60 x 60 при first 24 spread 256 дал 135 917 и 136 970, 160 - 134 231 и 135 370, 384 - 135 097 и 134 386);
-# только с пределом времени и на поле до ROUNDS_AUTO_MAX_CELLS клеток, если идут те варианты или
+# только с пределом времени и на поле до ROUNDS_AUTO_MAX_CELLS клеток (с -f - до ROUNDS_AUTO_FORCE_MAX_CELLS), если
+# идут те варианты или
 # K * P - ROUNDS_AUTO_RATIO * (сумма расстояний фишек до мест с ценами ходов) больше ответа
 ROUNDS_AUTO = 'auto'
 ROUNDS_AUTO_PROBE = 512
@@ -587,6 +589,13 @@ ROUNDS_AUTO_REST = 1.4e-3
 ROUNDS_AUTO_STATE = 1.1e-6
 ROUNDS_AUTO_GAIN = 1.25
 ROUNDS_AUTO_MAX_CELLS = 92 * 92
+# С -f вариант идёт и на полях больше 92 x 92: полная сборка там обязательна, а чем шире первый поиск, тем она
+# дешевле. Парные прогоны -t 3540 -mp 8, CUDA, против 595d149 / 76f2e75 (04.12 / 03.12.2026): in100 1/1/1/1
+# F -252 647 -> -115 299 (3 198 -> 3 403 с), dense100 3/9/1/6 -4 992 328 -> -4 271 015 (1 673 -> 2 250 с);
+# лучшим путём плана оба раза был этот вариант. Без -f на in95r он занял видеокарту вместо reach_gpu, и F упала
+# с 76 256 до 72 373, поэтому без -f предел прежний. Близкие к сборке поля 100 x 100 вариант не получают
+# и так (_auto_first: least больше most). С -t 1800 на этих полях не проверялся
+ROUNDS_AUTO_FORCE_MAX_CELLS = 100 * 100
 ROUNDS_AUTO_RATIO = 1.56
 # На полях от ROUNDS_AUTO_MID_MIN_CELLS до ROUNDS_FIRST_MIN_CELLS клеток, где идут варианты ROUNDS_SPREAD_RUNS (ответ
 # в e2e на 20 x 20 - 50 x 50 - всегда вариант с лучом в 6 раз шире), процессы тоже простаивают (здесь на 4 ядрах
@@ -2058,7 +2067,8 @@ def _plan_modes(field, solvable, rounds, force, timed):
     spread = rounds and cells >= ROUNDS_MIN_CELLS and (full or ROUNDS_SPREAD_RATIO * distance < gain)
     first = rounds and cells >= ROUNDS_FIRST_MIN_CELLS and (spread or ROUNDS_FIRST_RATIO * distance < gain)
     auto = rounds and timed and (
-        ROUNDS_FIRST_MIN_CELLS <= cells <= ROUNDS_AUTO_MAX_CELLS and (first or ROUNDS_AUTO_RATIO * distance < gain)
+        ROUNDS_FIRST_MIN_CELLS <= cells <= (ROUNDS_AUTO_FORCE_MAX_CELLS if force else ROUNDS_AUTO_MAX_CELLS)
+        and (first or ROUNDS_AUTO_RATIO * distance < gain)
         or ROUNDS_AUTO_MID_MIN_CELLS <= cells < ROUNDS_FIRST_MIN_CELLS
         and (spread or ROUNDS_AUTO_MID_RATIO * distance < gain))
     return full, edge, spread, first, auto

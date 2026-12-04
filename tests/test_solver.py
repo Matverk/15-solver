@@ -1535,6 +1535,12 @@ class TestBigVariants(unittest.TestCase):
             self.assertFalse(sv._plan_modes(field, False, True, False, True)[4])
             self.assertFalse(sv._plan_modes(field, True, True, False, False)[4])
             self.assertEqual(sv._plan_modes(field, True, False, True, False), (True, False, False, False, False))
+        # больше 92 x 92 вариант по скорости идёт только с -f, до 100 x 100 включительно
+        for rows, cols, forced in ((92, 92, True), (93, 93, True), (100, 100, True), (100, 101, False)):
+            big = random_field(random.Random(7), rows, cols)
+            with self.subTest(shape=(rows, cols)),                     mock.patch.object(sv, 'full_solve_bounds', return_value=(distance, edge + 1)):
+                self.assertEqual(sv._plan_modes(big, True, True, True, True)[4], forced)
+                self.assertEqual(sv._plan_modes(big, True, True, False, True)[4], rows * cols <= 92 * 92)
 
     def test_anytime(self):
         """С пределом времени долгие поиски кончаются к сроку: вариант поисков по очереди с разнообразием лучей
