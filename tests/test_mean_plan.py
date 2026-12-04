@@ -1,4 +1,6 @@
 """Проверяет цены единственного плана, исходную оценку и повтор при отказе пула."""
+from contextlib import redirect_stderr
+import io
 import time
 import unittest
 from unittest import mock
@@ -35,7 +37,11 @@ class MeanPlanTests(unittest.TestCase):
                         mock.patch.object(sv, '_final_polish', side_effect=lambda f, c, m, stages: m) as polish, \
                         mock.patch.object(sv, '_reverse_polish', side_effect=lambda f, c, m: m):
                     search.side_effect = [RuntimeError('Сбой пула'), [(direct, 'Основной')]] if retry else [[(direct, 'Основной')]]
-                    result = sv.solve(field, costs, force=True)
+                    errors = io.StringIO()
+                    with redirect_stderr(errors):
+                        result = sv.solve(field, costs, force=True)
+                    self.assertEqual('Параллельный поиск прерван ошибкой RuntimeError: Сбой пула' in errors.getvalue(),
+                                     retry)
                     checked = ch.check_order(field, costs, result)
                     self.assertEqual(checked.placed, field.size - 1)
                     self.assertLessEqual(checked.cost, ch.check_order(field, costs, initial).cost)
@@ -48,6 +54,33 @@ class MeanPlanTests(unittest.TestCase):
                     np.testing.assert_array_equal(polish.call_args.args[1], costs)
                     self.assertEqual(stop.call_count, int(retry))
                     self.assertEqual(costs.tolist(), prices)
+
+    def test_broken_pool_is_replaced_before_polish(self):
+        """Пул, в котором процесс упал во время плана, заменяется новым без повтора плана: доводке достаётся рабочий
+        пул, и закрывается тоже он."""
+        field = np.arange(1, 21).reshape(4, 5)
+        field[-1, -2:] = [ud.EMPTY_CELL_VALUE, 19]
+        costs = np.array([0, 6, 3, 1], dtype=np.int64)
+        direct = [[19, ud.LEFT_IVAL]]
+        initial = [[14, ud.DOWN_IVAL], [14, ud.UP_IVAL]] + direct
+        broken, fresh = mock.Mock(), mock.Mock()
+        with mock.patch.multiple(sv, workers=2, interrupted=False, deadline=None), \
+                mock.patch.object(sv, '_pool', side_effect=[broken, fresh]) as make, \
+                mock.patch.object(sv, '_pool_broken', side_effect=lambda pool: pool is broken), \
+                mock.patch.object(sv, '_stop') as stop, \
+                mock.patch.object(sv, '_full_cost_proven', return_value=False), \
+                mock.patch.object(sv, '_solve_general', return_value=(initial, 'Начальный', 0)), \
+                mock.patch.object(sv, '_solve_candidates', return_value=[(direct, 'Основной')]) as search, \
+                mock.patch.object(sv, '_final_polish', side_effect=lambda f, c, m, stages: m), \
+                mock.patch.object(sv, '_reverse_polish', side_effect=lambda f, c, m: m):
+            result = sv.solve(field, costs, force=True)
+        self.assertEqual(ch.check_order(field, costs, result).placed, field.size - 1)
+        search.assert_called_once()
+        self.assertIs(search.call_args.args[4], broken)
+        self.assertEqual(make.call_count, 2)
+        stop.assert_called_once_with(broken)
+        broken.shutdown.assert_not_called()
+        fresh.shutdown.assert_called_once_with(cancel_futures=True)
 
     def test_search_prices_depend_on_rounds_in_both_modes(self):
         """В обоих режимах поиск с очередями использует среднюю цену, а без очередей — переданные цены."""

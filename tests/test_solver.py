@@ -1,9 +1,11 @@
 """Тесты решателя. Запуск из корня репозитория: python -m unittest discover tests"""
+from contextlib import redirect_stderr
 import io
 import math
 import multiprocessing
 import os
 import random
+import sys
 import time
 import unittest
 from unittest import mock
@@ -1482,10 +1484,16 @@ class TestBigVariants(unittest.TestCase):
         def fail(*args, **kw):
             raise MemoryError('нет памяти')
 
-        with mock.patch.object(sv, 'solve_rounds', fail), mock.patch.object(sv, '_report'):
+        # Работник CUDA не ведёт журнал хода решения: отказ видеокарты идёт в stderr, а её память освобождается
+        errors = io.StringIO()
+        with mock.patch.object(sv, 'solve_rounds', fail), mock.patch.object(sv, 'progress', None), \
+                mock.patch.object(sv, '_release_gpu') as release, redirect_stderr(errors):
             self.assertEqual(sv._big_variant('rounds', field, costs, gpu[1]), [None] * (1 + len(sv.ROUNDS_WINDOWS)))
+            release.assert_called_once_with()
             with self.assertRaises(MemoryError):
                 sv._big_variant('rounds', field, costs, gpu[1][:-1])
+            release.assert_called_once_with()
+        self.assertEqual(errors.getvalue(), 'CUDA: Видеокарта: MemoryError: нет памяти\n')
 
         # с пределом времени луч первого поиска на видеокарте - к сроку (_gpu_until): самый широкий - тот же
         calls = []
@@ -1516,10 +1524,84 @@ class TestBigVariants(unittest.TestCase):
         def fail(*args, **kw):
             raise MemoryError('нет памяти')
 
-        with mock.patch.object(sv, 'beam', fail), mock.patch.object(sv, '_report'):
+        reports = []
+        with mock.patch.object(sv, 'beam', fail), mock.patch.object(sv, 'progress', lambda *args: reports.append(args)), \
+                mock.patch.object(sv, '_release_gpu') as release:
             self.assertEqual(sv._reach_beam(field, costs, 36, gpu=True), [None, None])
+            release.assert_called_once_with()
             with self.assertRaises(MemoryError):
                 sv._reach_beam(field, costs, 36)
+            release.assert_called_once_with()
+        # В основном процессе с журналом хода решения отказ видеокарты остаётся в журнале
+        self.assertIn(('Видеокарта: MemoryError: нет памяти', True), reports)
+
+    def test_release_gpu_returns_cached_memory(self):
+        """После ошибки видеокарты кэш памяти выбранной реализации луча отдаётся драйверу; без видеокарты - ничего."""
+        backend = mock.Mock()
+        backend.release.return_value = []
+        errors = io.StringIO()
+        with mock.patch.object(sv, 'gpu_backend', return_value=backend), redirect_stderr(errors):
+            sv._release_gpu()
+            backend.release.assert_called_once_with()
+            # Отказы драйвера при освобождении - одна строка в stderr, а не трассировка на каждый блок
+            backend.release.return_value = [RuntimeError('out of memory')] * 3
+            sv._release_gpu()
+        self.assertEqual(errors.getvalue(), 'Видеокарта: после ошибки драйвер не освободил блоков памяти: 3 '
+                                            '(RuntimeError: out of memory)\n')
+        with mock.patch.object(sv, 'gpu_backend', return_value=None):
+            sv._release_gpu()
+        gpu = sv.gpubeam
+        if gpu is None or gpu.SIM or not gpu.available():
+            self.skipTest('нет видеокарты CUDA с CuPy')
+        pool = gpu.xp.get_default_memory_pool()
+        data = gpu.xp.zeros(1 << 20, np.uint8)
+        del data
+        self.assertGreaterEqual(pool.free_bytes(), 1 << 20)     # освобождённый блок остался в кэше CuPy
+        self.assertEqual(gpu.release(), [])
+        self.assertEqual(pool.free_bytes(), 0)
+
+    def test_gpubeam_release_collects_free_errors(self):
+        """Ошибки освобождения из деструкторов CuPy не печатаются, а возвращаются списком; обработчики sys
+        после освобождения прежние."""
+        gpu = sv.gpubeam
+        if gpu is None:
+            self.skipTest('нет модуля луча CUDA')
+
+        class Block:
+            """Блок, драйвер отказывает в его освобождении (как деструктор Python PinnedMemory.__del__)."""
+
+            def __del__(self):
+                raise RuntimeError('cudaErrorMemoryAllocation: out of memory')
+
+        class Pool:
+            """Кэш CuPy, у которого освобождение блоков кончается ошибками деструкторов."""
+
+            def free_all_blocks(self):
+                # Деструктор Cython сначала печатает ошибку через sys.excepthook (PyErr_PrintEx)
+                error = RuntimeError('cudaErrorMemoryAllocation: out of memory')
+                sys.excepthook(RuntimeError, error, None)
+                block = Block()
+                del block
+
+        hooks = sys.excepthook, sys.unraisablehook
+        fake = mock.Mock(get_default_memory_pool=Pool, get_default_pinned_memory_pool=Pool)
+        errors = io.StringIO()
+        with mock.patch.object(gpu, 'xp', fake), redirect_stderr(errors):
+            failures = gpu.release()
+        self.assertEqual(len(failures), 2)
+        self.assertTrue(all('out of memory' in str(failure) for failure in failures))
+        self.assertEqual(errors.getvalue(), '')
+        self.assertEqual((sys.excepthook, sys.unraisablehook), hooks)
+
+    def test_pool_broken_only_for_failed_process_pool(self):
+        """Заменять нужно только отказавший ProcessPoolExecutor, а не подставной пул тестов."""
+        self.assertFalse(sv._pool_broken(None))
+        self.assertFalse(sv._pool_broken(mock.Mock()))
+        pool = sv.ProcessPoolExecutor(1, multiprocessing.get_context('spawn'))
+        self.addCleanup(pool.shutdown)
+        self.assertFalse(sv._pool_broken(pool))
+        pool._broken = 'Процесс завершился аварийно'
+        self.assertTrue(sv._pool_broken(pool))
 
     def test_geometric_rounds_modes(self):
         """Прогнозы пороговых вариантов используют шаги фишек и учитывают достижимое число мест."""
