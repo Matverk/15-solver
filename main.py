@@ -456,7 +456,7 @@ if __name__ == '__main__':
                 print(f'{ud.TIME_LOG_KW} Решение - за {time_solve_end-time_solve_start:f} с')
                 if sv.answer_method:
                     method = sv.answer_method
-                    print(f'{ud.INFO_LOG_KW} Метод: {method[:1].lower()}{method[1:]}')
+                    print(f'{ud.INFO_LOG_KW} Метод: {method.lower()}')
                 if sv.answer_improvements:
                     *first, last = [name[:1].lower() + name[1:] for name in sv.answer_improvements]
                     if first:

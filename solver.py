@@ -1760,7 +1760,7 @@ def _solve(field, costs, rounds=True, improvements=None, finished=None):
     try:
         try:
             found = _solve_candidates(field, costs, full, rounds, pool, edge, spread, first, auto,
-                                      search_costs=plan_costs, long_budget=long_budget, short_winner=True, **options)
+                                      search_costs=plan_costs, long_budget=long_budget, short_winner=False, **options)
         except (Exception, KeyboardInterrupt) as error:
             if pool is None or isinstance(error, KeyboardInterrupt):
                 raise
@@ -1768,7 +1768,7 @@ def _solve(field, costs, rounds=True, improvements=None, finished=None):
             _stop(pool)
             pool = None
             found = _solve_candidates(field, costs, full, rounds, None, edge, spread, first, auto,
-                                      search_costs=plan_costs, long_budget=long_budget, short_winner=True)
+                                      search_costs=plan_costs, long_budget=long_budget)
         top = _score(field, costs, best)
         for moves, name in found:
             if moves is not None:
