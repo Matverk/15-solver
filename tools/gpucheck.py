@@ -146,10 +146,15 @@ def compare_trace(reference, result, name):
 
 
 def compare_devices(args):
-    """Сравнивает CPU, настоящую CUDA и выбранные в args устройства OpenCL на одинаковых полях."""
+    """Сравнивает CPU, настоящую CUDA и выбранные в args устройства OpenCL на одинаковых полях.
+    Без CUDA, например на ПК только с видеокартой AMD, устройства OpenCL сверяются с NumPy и Numba."""
     if not args.opencl:
         raise ValueError('Для сравнения укажите хотя бы одно устройство через --opencl ПЛАТФОРМА:УСТРОЙСТВО')
-    backends = [('NumPy', None), ('Numba', None), ('CUDA', None)]
+    backends = [('NumPy', None), ('Numba', None)]
+    if sv.gpubeam is not None and sv.gpubeam.available():
+        backends.append(('CUDA', None))
+    else:
+        print('CUDA недоступна, OpenCL сверяется с NumPy и Numba', flush=True)
     for selector in dict.fromkeys(args.opencl):
         print(f'{selector}: {sv._opencl_backend(selector).device_name()}', flush=True)
         backends.append(('OpenCL', selector))
