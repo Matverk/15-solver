@@ -1423,8 +1423,9 @@ class TestBigVariants(unittest.TestCase):
     def test_gpu_plan(self):
         """С видеокартой (gpu_ready) в плане есть ещё вариант с самым широким из первых поисков - на видеокарте
         в GPU_FIRST_SCALE раз шире, в конце плана перед жадными установками (начинается первым); без неё его нет.
-        Где из таких вариантов идёт только вариант по скорости (auto), он тоже есть - со всего поля (на 88 x 88 первые
-        поиски - с области ROUNDS_FIRST_MAX_CELLS клеток); где не идут и они, его нет.
+        Где из таких вариантов идёт только вариант по скорости (auto), он тоже есть - со всего поля; на полях больше
+        ROUNDS_FIRST_MAX_CELLS (88 x 88) он со всего поля и рядом с первыми поисками, которые идут с области
+        ROUNDS_FIRST_MAX_CELLS клеток; где не идут ни те, ни другие, его нет.
         Ошибка видеокарты в этом варианте - без его решения (остальные способы идут), в других вариантах - ошибка"""
         rng = random.Random(8)
         costs = np.array([1, 1, 1, 1])
@@ -1458,10 +1459,12 @@ class TestBigVariants(unittest.TestCase):
                 if not (first or auto):     # видеокарта свободна - на ней поиск по близким фишкам
                     self.assertEqual([p for p in plans[1] if p not in plans[0]], [('reach_gpu', max(sv.REACH_STEPS))])
                     continue
-                start = min(big.size, sv.ROUNDS_FIRST_MAX_CELLS) if first else big.size
-                # со всего поля - с самым большим разнообразием
-                k, s, f = max(sv._first_runs(start) + sv._wide_first_runs(start),
-                              key=lambda r: r[2] if first else (r[1], r[2]))
+                start = big.size
+                # со всего поля - с самым большим разнообразием, и при первых поисках с области 86 x 86
+                k, s, f = max(sv._first_runs(start) + sv._wide_first_runs(start), key=lambda r: (r[1], r[2]))
+                if first:   # первые поиски на процессоре - по-прежнему с области ROUNDS_FIRST_MAX_CELLS клеток
+                    self.assertTrue(any(p[0] == 'rounds' and p[1][1] == sv.ROUNDS_FIRST_MAX_CELLS
+                                        and len(p[1]) == 6 for p in plans[1]))
                 added = [p for p in plans[1] if p not in plans[0]]
                 self.assertEqual(added, [('rounds', (k, start, sv.ROUNDS_SWEEPS, True, s, f * sv.GPU_FIRST_SCALE,
                                                       True))])
