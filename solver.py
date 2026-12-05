@@ -125,12 +125,31 @@ try:
     import fastwindow   # удешевление окон по всему пути (тоже нужна numba)
 except ImportError:
     fastwindow = None
-try:
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', UserWarning)
-        import gpubeam      # шаги лучевого поиска на видеокарте (pip install numba-cuda[cu12] cupy-cuda12x)
-except Exception:       # нет пакетов или они не подходят к numpy
-    gpubeam = None
+
+
+def _gpu_module():
+    """Модуль gpubeam (шаги лучевого поиска на видеокарте, pip install numba-cuda[cu12] cupy-cuda12x) или None, если
+    пакетов нет или они не подходят к numpy. Выход запоминается в глобальном имени gpubeam.
+    Прежде gpubeam загружался вместе с solver - и с ним CuPy и numba.cuda в каждом процессе пула. Перенесено сюда:
+    процессу без задач на видеокарте они не нужны, а занимают около 200 МиБ ОЗУ (работник после короткого решения -
+    RSS 480 МиБ против 276 без них, при -mp 8 - 1,2-1,4 ГиБ). Подмена solver.gpubeam (тесты) действует как прежде"""
+    global gpubeam
+    if 'gpubeam' not in globals():
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore', UserWarning)
+                import gpubeam
+        except Exception:       # нет пакетов или они не подходят к numpy
+            gpubeam = None
+    return gpubeam
+
+
+def __getattr__(name):
+    """solver.gpubeam снаружи (тесты, tools) загружает модуль при первом обращении, как прежний импорт с solver"""
+    if name == 'gpubeam':
+        return _gpu_module()
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
 
 EMPTY = ud.EMPTY_CELL_VALUE
 
@@ -3149,7 +3168,7 @@ def _opencl_backend(selector):
 
 def gpu_backend():
     """Возвращает модуль луча для текущего процесса, либо None при недоступной поддержке CUDA."""
-    return gpubeam if opencl_device is None else _opencl_backend(opencl_device)
+    return _gpu_module() if opencl_device is None else _opencl_backend(opencl_device)
 
 
 def _report_gpu_error(error):

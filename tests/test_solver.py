@@ -5,6 +5,7 @@ import math
 import multiprocessing
 import os
 import random
+import subprocess
 import sys
 import time
 import unittest
@@ -1559,6 +1560,22 @@ class TestBigVariants(unittest.TestCase):
         self.assertGreaterEqual(pool.free_bytes(), 1 << 20)     # освобождённый блок остался в кэше CuPy
         self.assertEqual(gpu.release(), [])
         self.assertEqual(pool.free_bytes(), 0)
+
+    def test_import_keeps_gpu_and_blas_out(self):
+        """import solver не загружает gpubeam (CuPy, numba.cuda): их грузит первая задача на видеокарте или обращение
+        к solver.gpubeam. main.py и solver ставят один поток OpenBLAS, не меняя значение пользователя."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        code = ('import os, sys; import solver; '
+                'before = [m in sys.modules for m in ("gpubeam", "cupy", "numba.cuda")]; '
+                'g = solver.gpubeam; import main; '
+                'print(*before, g is sys.modules.get("gpubeam"), os.environ["OPENBLAS_NUM_THREADS"])')
+        env = {k: v for k, v in os.environ.items() if k != 'OPENBLAS_NUM_THREADS'}
+        for value, expected in ((None, '1'), ('4', '4')):
+            run_env = dict(env, PYTHONWARNINGS='ignore', **({} if value is None else {'OPENBLAS_NUM_THREADS': value}))
+            out = subprocess.run([sys.executable, '-c', code], cwd=root, env=run_env, capture_output=True, text=True,
+                                 timeout=300)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(out.stdout.split(), ['False', 'False', 'False', 'True', expected])
 
     def test_gpubeam_limits_memory_pool(self):
         """Кэш CuPy ограничен всей памятью видеокарты (а не свободной), один раз в процессе."""
