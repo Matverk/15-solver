@@ -1561,6 +1561,22 @@ class TestBigVariants(unittest.TestCase):
         self.assertEqual(gpu.release(), [])
         self.assertEqual(pool.free_bytes(), 0)
 
+    def test_task_returns_gpu_memory(self):
+        """Задача пула в процессе, загрузившем gpubeam, отдаёт кэш видеопамяти драйверу и после успеха: иначе второй
+        вариант пары GPU в другом процессе занимает память сверху. Процесс без gpubeam и OpenCL не освобождают."""
+        field, costs = random_field(random.Random(5), 3, 3), np.array([1, 1, 1, 1])
+
+        def func(f, c, extra):
+            return extra
+
+        for loaded, device, calls in ((mock.Mock(), None, 1), (None, None, 0), (mock.Mock(), '0:0', 0)):
+            with self.subTest(loaded=loaded is not None, device=device), \
+                    mock.patch.multiple(sv, gpubeam=loaded, opencl_device=device, deadline=None, reserve=0.0,
+                                        interrupted=False), \
+                    mock.patch.object(sv, '_release_gpu') as release:
+                self.assertEqual(sv._task(None, 0.0, 0.0, func, field, costs, 'путь'), ('путь', False))
+                self.assertEqual(release.call_count, calls)
+
     def test_import_keeps_gpu_and_blas_out(self):
         """import solver не загружает gpubeam (CuPy, numba.cuda): их грузит первая задача на видеокарте или обращение
         к solver.gpubeam. main.py и solver ставят один поток OpenBLAS, не меняя значение пользователя."""
