@@ -102,6 +102,7 @@ from collections import deque
 from concurrent.futures import BrokenExecutor, ProcessPoolExecutor, as_completed, wait
 from functools import lru_cache, partial
 from itertools import combinations
+from colorama import Fore
 import numpy as np
 import defines as ud
 import checker as ch
@@ -780,7 +781,7 @@ def _report(text, stage=False):
 def _warn(text):
     """Пишет в stderr сообщение text об отказе задачи, пула или видеокарты. Журнал хода решения (progress)
     ведётся не всегда (малые поля, процессы-работники), а отказ должен попасть в журнал замера."""
-    print(text, file=sys.stderr, flush=True)
+    print(f'\n{ud.WARN_LOG_KW} {text}{Fore.RESET}', file=sys.stderr, flush=True)
 
 
 class Board:
@@ -1789,10 +1790,8 @@ def _solve(field, costs, rounds=True, improvements=None, finished=None):
         except (Exception, KeyboardInterrupt) as error:
             if pool is None or isinstance(error, KeyboardInterrupt):
                 raise
-            _warn(f'Параллельный поиск прерван ошибкой {type(error).__name__}: {error}; '
-                  f'способы решения повторяются в основном процессе')
-            # Освобождаем GPU перед штатным последовательным повтором при отказе пула.
-            _stop(pool)
+            _warn(f'Параллельный поиск прерван ошибкой {type(error).__name__}: {error}; способы решения повторяются в основном процессе')
+            _stop(pool)     # Освобождаем GPU перед штатным последовательным повтором при отказе пула
             pool = None
             found = _solve_candidates(field, costs, full, rounds, None, edge, spread, first, auto,
                                       search_costs=plan_costs, long_budget=long_budget, short_winner=False)
@@ -3156,13 +3155,13 @@ def _report_gpu_error(error):
     """Сообщает о пропуске варианта по ошибке error, в том числе из тихого работника OpenCL или CUDA."""
     text = f'Видеокарта: {type(error).__name__}: {error}'
     if opencl_device is not None:
-        # Отдельный работник не ведёт журнал прогресса: его отказ должен попасть в журнал замера.
-        print(f'OpenCL {opencl_device}: {text}', file=sys.stderr, flush=True)
+        # Отдельный работник не ведёт журнал прогресса: его отказ должен попасть в журнал замера
+        _warn(f'OpenCL {opencl_device}: {text}')
     elif progress is None:
         # Работник CUDA (_quiet) тоже не ведёт журнал: иначе отказ виден только по задаче без решения
         _warn(f'CUDA: {text}')
     else:
-        _report(text, True)
+        _report(f'{ud.WARN_LOG_KW} {text}{Fore.RESET}', True)
 
 
 def _release_gpu():
@@ -3365,8 +3364,7 @@ def _run(field, costs, tasks, pool=None, on_result=None, gpu_pair=None, heading=
                 on_result(k, result)
             del result
         else:
-            _warn(f'Задача «{tasks[k][0]}» завершилась ошибкой {type(error).__name__}: {error}; '
-                  f'остальные задачи продолжаются')
+            _warn(f'Задача "{tasks[k][0]}" завершилась ошибкой {type(error).__name__}: {error}; остальные задачи продолжаются')
             errors.append(error)
         done += 1
         _report(f'готово {done} из {total}')
