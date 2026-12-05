@@ -128,13 +128,13 @@ def board_gpu_beams(path):
 
 def need_bytes(board, settings, limit):
     """Видеопамять запуска поля board (описание с gpu_beams) на ПК с настройками settings и лимитом limit;
-    None - на процессоре или без оценки. CuPy держит освобождённую память в кэше процесса до его конца, а второй
-    вариант пары может пойти в другом процессе, поэтому для CUDA поиски складываются; OpenCL освобождает буферы,
-    и нужен самый большой из них."""
+    None - на процессоре или без оценки. Поиски плана на видеокарте идут по очереди (пара - второй после первого),
+    а память луча освобождается после каждой задачи (CUDA - solver._task отдаёт кэш CuPy драйверу, OpenCL - вместе
+    с буферами), поэтому нужен самый большой из них."""
     beams = (board.get('gpu_beams') or {}).get(plan_key(settings['workers'], limit))
     if settings['backend'] == 'cpu' or not beams:
         return None
-    return sum(beams) if settings['backend'] == 'cuda' else max(beams)
+    return max(beams)
 
 
 def fits(profile, board, limit):

@@ -355,14 +355,14 @@ print(json.dumps({'same': same, 'found': found}))
         self.assertEqual(solver._run_candidate_plan.__name__, '_run_candidate_plan')
 
     def test_need_by_backend_and_limit(self):
-        """CUDA складывает поиски (кэш CuPy держит память первого), OpenCL берёт самый большой; процессор
-        видеопамяти не требует. Долгий план - от лимита больше ROUNDS_FORCE_MIN_SECONDS."""
+        """Поиски идут по очереди, память освобождается после каждой задачи: и CUDA, и OpenCL берут самый большой;
+        процессор видеопамяти не требует. Долгий план - от лимита больше ROUNDS_FORCE_MIN_SECONDS."""
         from tools.exam import vram
         import solver
         board = {'gpu_beams': {'parallel_long': [3, 5], 'parallel_short': [5], 'single_long': [], 'single_short': []}}
         long, short = solver.ROUNDS_FORCE_MIN_SECONDS + 1, solver.ROUNDS_FORCE_MIN_SECONDS
         settings = {'backend': 'cuda', 'workers': 8}
-        self.assertEqual(vram.need_bytes(board, settings, long), 8)
+        self.assertEqual(vram.need_bytes(board, settings, long), 5)
         self.assertEqual(vram.need_bytes(board, dict(settings, backend='opencl'), long), 5)
         self.assertEqual(vram.need_bytes(board, settings, short), 5)
         self.assertIsNone(vram.need_bytes(board, dict(settings, backend='cpu'), long))
