@@ -92,8 +92,9 @@ class Choice:
     gpu: bool
 
 
-def choices_for(name, board, machines, best, history, allow_skip):
-    """Формирует одиночные попытки для поля с учётом подтверждённой F и прежних лимитов."""
+def choices_for(name, board, machines, best, history, allow_skip, direct=False):
+    """Формирует одиночные попытки для поля с учётом подтверждённой F и прежних лимитов. При direct первый
+    ответ не ограничен самым быстрым вариантом: подбор сразу берёт выгодный лимит, сохраняя покрытие полей."""
     if (best and best['optimal']) or (allow_skip and board['upper_f'] <= 0):
         return []
     choices = []
@@ -109,8 +110,9 @@ def choices_for(name, board, machines, best, history, allow_skip):
             base = measured if measured is not None else min(board['upper_f'], original.score + median_low(offsets))
             estimates = model.predict(board, known_short=base)
         estimates = [p for p in estimates if (host, p.limit) not in history]
-        if best is None and not allow_skip and estimates:
+        if best is None and not allow_skip and not direct and estimates:
             # Сначала получаем страховочный ORDER. Отсечённый короткий замер может оставить лишь длинный.
+            # С --direct страховки нет: длинная попытка без ответа оставит поле пустым до пересчёта.
             estimates = [min(estimates, key=lambda p: (p.seconds, -p.score))]
         incumbent = 0 if best is None else best['F']
         for p in estimates:
@@ -179,15 +181,17 @@ def measured_rows(groups, offsets, remaining, allow_skip, scarcity):
     return rows, limited
 
 
-def make_schedule(boards, machines, results, history, active, remaining, allow_skip):
-    """Строит очереди, учитывая незавершённые запуски и уже проверенные ответы."""
+def make_schedule(boards, machines, results, history, active, remaining, allow_skip, direct=False):
+    """Строит очереди, учитывая незавершённые запуски и уже проверенные ответы. direct - первый ответ сразу
+    с выгодным лимитом, без короткой страховочной попытки (choices_for)."""
     offsets = {h: min(remaining, active.get(h, ('', 0))[1]) for h in machines}
     busy_fields = {name for name, _ in active.values()}
     groups, scarcity, unknown = [], {}, {}
     for name, board in boards.items():
         if name in busy_fields:
             continue
-        options = [opt for opt in choices_for(name, board, machines, results.get(name), history[name], allow_skip)
+        options = [opt for opt in choices_for(name, board, machines, results.get(name), history[name], allow_skip,
+                                              direct)
                    if offsets[opt.host] + opt.prediction.seconds <= remaining]
         if options:
             scarcity[name] = len({opt.host for opt in options})
@@ -326,7 +330,9 @@ def plan_exam(args, start=None):
         spent = ceil(time.monotonic() - start)
         remaining = max(0, args.remaining - spent)
         busy = {h: (n, max(0, s - spent)) for h, (n, s) in active.items()}
-        rows, limited = make_schedule(boards, machines, best, history, busy, remaining, args.allow_skip)
+        # Namespace из docs/exam/compare.py и тестов может не содержать нового ключа
+        direct = getattr(args, 'direct', False)
+        rows, limited = make_schedule(boards, machines, best, history, busy, remaining, args.allow_skip, direct)
         # На больших пакетах подбор очередей сам расходует часть оставшихся секунд.
         spent = ceil(time.monotonic() - start)
         remaining = max(0, args.remaining - spent)
@@ -374,7 +380,7 @@ def plan_exam(args, start=None):
             else:
                 missed[n] = 'Нет выбранного запуска в оставшемся бюджете'
         report = {'version': VERSION, 'profiles': {h: str(p.resolve()) for h, p in zip(machines, args.profiles)},
-                  'remaining_s': remaining, 'allow_skip': args.allow_skip, 'busy': busy,
+                  'remaining_s': remaining, 'allow_skip': args.allow_skip, 'direct': direct, 'busy': busy,
                   'best': best, 'best_dir': str(state / 'best'),
                   'score': sum(max(0, r['F']) if args.allow_skip else r['F'] for r in best.values()),
                   'boards': boards, 'errors': errors, 'warnings': warnings, 'unassigned': missed, 'rows': rows,

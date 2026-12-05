@@ -160,6 +160,22 @@ class ExamModelTests(unittest.TestCase):
         self.assertLess(rows[0]['expected_f'], 0)
         self.assertEqual(make_schedule(boards, models, best, hist, active, 200, True)[0], [])
 
+    def test_direct_first_answer_takes_profitable_limit(self):
+        """С --direct первый ответ сразу берёт выгодный лимит, а без него - самый быстрый; покрытие всех полей
+        по-прежнему важнее суммы F."""
+        m = MachineModel(profile())
+        boards = {k: m.cases[k] for k in ('dense48', 'dense100')}
+        one = {'dense48': boards['dense48']}
+        rows, _ = make_schedule(one, {'ПК': m}, {}, {'dense48': {}}, {}, 1600, False)
+        self.assertEqual([(r['kind'], r['limit']) for r in rows], [('first', 60)])
+        rows, _ = make_schedule(one, {'ПК': m}, {}, {'dense48': {}}, {}, 1600, False, direct=True)
+        self.assertEqual([(r['kind'], r['limit']) for r in rows], [('first', 1140)])
+        # Два длинных запуска не помещаются: оба поля получают ответ, один из них - длинный
+        rows, _ = make_schedule(boards, {'ПК': m}, {}, {k: {} for k in boards}, {}, 1300, False, direct=True)
+        self.assertEqual(sorted(r['field'] for r in rows), ['dense100', 'dense48'])
+        self.assertEqual({r['kind'] for r in rows}, {'first'})
+        self.assertIn(1140, [r['limit'] for r in rows])
+
     def test_negative_incumbent_can_win_and_explore_is_unpriced(self):
         """Отрицательный ответ при положительной U допускает измеренный выигрыш или неизвестный хвост."""
         m = MachineModel(profile())
