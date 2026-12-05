@@ -5,6 +5,7 @@ import math
 import multiprocessing
 import os
 import random
+import subprocess
 import sys
 import time
 import unittest
@@ -1559,6 +1560,53 @@ class TestBigVariants(unittest.TestCase):
         self.assertGreaterEqual(pool.free_bytes(), 1 << 20)     # освобождённый блок остался в кэше CuPy
         self.assertEqual(gpu.release(), [])
         self.assertEqual(pool.free_bytes(), 0)
+
+    def test_task_returns_gpu_memory(self):
+        """Задача пула в процессе, загрузившем gpubeam, отдаёт кэш видеопамяти драйверу и после успеха: иначе второй
+        вариант пары GPU в другом процессе занимает память сверху. Процесс без gpubeam и OpenCL не освобождают."""
+        field, costs = random_field(random.Random(5), 3, 3), np.array([1, 1, 1, 1])
+
+        def func(f, c, extra):
+            return extra
+
+        for loaded, device, calls in ((mock.Mock(), None, 1), (None, None, 0), (mock.Mock(), '0:0', 0)):
+            with self.subTest(loaded=loaded is not None, device=device), \
+                    mock.patch.multiple(sv, gpubeam=loaded, opencl_device=device, deadline=None, reserve=0.0,
+                                        interrupted=False), \
+                    mock.patch.object(sv, '_release_gpu') as release:
+                self.assertEqual(sv._task(None, 0.0, 0.0, func, field, costs, 'путь'), ('путь', False))
+                self.assertEqual(release.call_count, calls)
+
+    def test_import_keeps_gpu_and_blas_out(self):
+        """import solver не загружает gpubeam (CuPy, numba.cuda): их грузит первая задача на видеокарте или обращение
+        к solver.gpubeam. main.py и solver ставят один поток OpenBLAS, не меняя значение пользователя."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        code = ('import os, sys; import solver; '
+                'before = [m in sys.modules for m in ("gpubeam", "cupy", "numba.cuda")]; '
+                'g = solver.gpubeam; import main; '
+                'print(*before, g is sys.modules.get("gpubeam"), os.environ["OPENBLAS_NUM_THREADS"])')
+        env = {k: v for k, v in os.environ.items() if k != 'OPENBLAS_NUM_THREADS'}
+        for value, expected in ((None, '1'), ('4', '4')):
+            run_env = dict(env, PYTHONWARNINGS='ignore', **({} if value is None else {'OPENBLAS_NUM_THREADS': value}))
+            out = subprocess.run([sys.executable, '-c', code], cwd=root, env=run_env, capture_output=True, text=True,
+                                 timeout=300)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(out.stdout.split(), ['False', 'False', 'False', 'True', expected])
+
+    def test_gpubeam_limits_memory_pool(self):
+        """Кэш CuPy ограничен всей памятью видеокарты (а не свободной), один раз в процессе."""
+        gpu = sv.gpubeam
+        if gpu is None:
+            self.skipTest('нет модуля луча CUDA')
+        total = 16 * 1024**3
+        fake = mock.Mock()
+        fake.cuda.Device.return_value.mem_info = (total // 2, total)
+        pool = fake.get_default_memory_pool.return_value
+        with mock.patch.object(gpu, 'xp', fake), mock.patch.object(gpu, '_limited', False), \
+                mock.patch.object(gpu, 'SIM', False):
+            gpu._limit_memory()
+            gpu._limit_memory()
+        pool.set_limit.assert_called_once_with(size=total)
 
     def test_gpubeam_release_collects_free_errors(self):
         """Ошибки освобождения из деструкторов CuPy не печатаются, а возвращаются списком; обработчики sys

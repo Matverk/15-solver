@@ -66,6 +66,8 @@ def main():
     plan.add_argument('--failed', nargs=3, action='append', default=[], metavar=('ПК', 'ПОЛЕ', 'ЛИМИТ'),
                       help='Запомнить завершённую попытку без своевременного ответа')
     plan.add_argument('--allow-skip', action='store_true', help='Пропуск поля приносит ноль очков')
+    plan.add_argument('--direct', action='store_true',
+                      help='Первый ответ сразу с самым выгодным лимитом, без короткой страховочной попытки')
     plan.add_argument('--output', type=Path, help='Путь плана JSON, по умолчанию queue.json в каталоге сессии')
     args = parser.parse_args()
     try:

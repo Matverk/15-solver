@@ -103,6 +103,9 @@ from concurrent.futures import BrokenExecutor, ProcessPoolExecutor, as_completed
 from functools import lru_cache, partial
 from itertools import combinations
 from colorama import Fore
+# Один поток OpenBLAS, как в main.py, - и когда solver загружают без main.py (tools, тесты): процессы пула наследуют
+# переменную, а в этом процессе она действует, если numpy ещё не загружен
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 import numpy as np
 import defines as ud
 import checker as ch
@@ -123,12 +126,31 @@ try:
     import fastwindow   # удешевление окон по всему пути (тоже нужна numba)
 except ImportError:
     fastwindow = None
-try:
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', UserWarning)
-        import gpubeam      # шаги лучевого поиска на видеокарте (pip install numba-cuda[cu12] cupy-cuda12x)
-except Exception:       # нет пакетов или они не подходят к numpy
-    gpubeam = None
+
+
+def _gpu_module():
+    """Модуль gpubeam (шаги лучевого поиска на видеокарте, pip install numba-cuda[cu12] cupy-cuda12x) или None, если
+    пакетов нет или они не подходят к numpy. Выход запоминается в глобальном имени gpubeam.
+    Прежде gpubeam загружался вместе с solver - и с ним CuPy и numba.cuda в каждом процессе пула. Перенесено сюда:
+    процессу без задач на видеокарте они не нужны, а занимают около 200 МиБ ОЗУ (работник после короткого решения -
+    RSS 480 МиБ против 276 без них, при -mp 8 - 1,2-1,4 ГиБ). Подмена solver.gpubeam (тесты) действует как прежде"""
+    global gpubeam
+    if 'gpubeam' not in globals():
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore', UserWarning)
+                import gpubeam
+        except Exception:       # нет пакетов или они не подходят к numpy
+            gpubeam = None
+    return gpubeam
+
+
+def __getattr__(name):
+    """solver.gpubeam снаружи (тесты, tools) загружает модуль при первом обращении, как прежний импорт с solver"""
+    if name == 'gpubeam':
+        return _gpu_module()
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
 
 EMPTY = ud.EMPTY_CELL_VALUE
 
@@ -3148,7 +3170,7 @@ def _opencl_backend(selector):
 
 def gpu_backend():
     """Возвращает модуль луча для текущего процесса, либо None при недоступной поддержке CUDA."""
-    return gpubeam if opencl_device is None else _opencl_backend(opencl_device)
+    return _gpu_module() if opencl_device is None else _opencl_backend(opencl_device)
 
 
 def _report_gpu_error(error):
@@ -3167,7 +3189,8 @@ def _report_gpu_error(error):
 def _release_gpu():
     """Возвращает драйверу память видеокарты после её ошибки. Вызывается вне блока except: до его конца трассировка
     ошибки держит массивы луча. Без этого CuPy хранит освобождённые блоки в своём кэше до конца процесса, а при
-    подкачке видеопамяти драйвером (Windows, Sysmem Fallback) - и ОЗУ соседних задач: cross72 на MX350 занял 9,7 ГБ."""
+    подкачке видеопамяти драйвером (Windows, Sysmem Fallback) - и ОЗУ соседних задач: cross72 на MX350 занял 9,7 ГБ.
+    Вызывается и после каждой задачи процесса, загрузившего gpubeam (_task)."""
     backend = gpu_backend()
     if backend is not None:
         gc.collect()    # массивы могут остаться в циклах ссылок
@@ -3447,7 +3470,14 @@ def _task(until, share, start, func, field, costs, *args):
     reserve, interrupted = share, False
     if _late(start):
         return None, True
-    return func(field, costs, *args), interrupted
+    result = func(field, costs, *args), interrupted
+    if opencl_device is None and globals().get('gpubeam') is not None:
+        # Изменено ради памяти видеокарты: прежде задача сразу возвращала результат, а кэш CuPy освобождался только
+        # после ошибки. Тогда освобождённые блоки луча оставались в процессе до его конца, и второй вариант пары GPU
+        # в другом процессе занимал память сверху (20 x 20 -f: 4,7 ГиБ вместо 3,2). Процессы, не загружавшие
+        # gpubeam (задачи только на CPU), сюда не заходят; OpenCL освобождает буферы вместе с лучом
+        _release_gpu()
+    return result
 
 
 def _late(share=1.0):

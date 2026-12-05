@@ -17,7 +17,7 @@ from unittest import mock
 import numpy as np
 from main import writeout_result
 from tools.exam.__main__ import seconds_until_endclock
-from tools.exam.calibration import STAGES, calibrate, watched
+from tools.exam.calibration import CALIBRATION_SECONDS, STAGES, calibrate, watched
 from tools.exam.common import CASES, INPUTS, ROOT, SHORT, VERSION, describe, solver_args, solver_digest, write_json
 from tools.exam.model import MachineModel, Prediction
 from tools.exam.planning import Choice, allocate, load_models, make_schedule, plan_exam, print_plan_table
@@ -160,6 +160,22 @@ class ExamModelTests(unittest.TestCase):
         self.assertLess(rows[0]['expected_f'], 0)
         self.assertEqual(make_schedule(boards, models, best, hist, active, 200, True)[0], [])
 
+    def test_direct_first_answer_takes_profitable_limit(self):
+        """С --direct первый ответ сразу берёт выгодный лимит, а без него - самый быстрый; покрытие всех полей
+        по-прежнему важнее суммы F."""
+        m = MachineModel(profile())
+        boards = {k: m.cases[k] for k in ('dense48', 'dense100')}
+        one = {'dense48': boards['dense48']}
+        rows, _ = make_schedule(one, {'ПК': m}, {}, {'dense48': {}}, {}, 1600, False)
+        self.assertEqual([(r['kind'], r['limit']) for r in rows], [('first', 60)])
+        rows, _ = make_schedule(one, {'ПК': m}, {}, {'dense48': {}}, {}, 1600, False, direct=True)
+        self.assertEqual([(r['kind'], r['limit']) for r in rows], [('first', 1140)])
+        # Два длинных запуска не помещаются: оба поля получают ответ, один из них - длинный
+        rows, _ = make_schedule(boards, {'ПК': m}, {}, {k: {} for k in boards}, {}, 1300, False, direct=True)
+        self.assertEqual(sorted(r['field'] for r in rows), ['dense100', 'dense48'])
+        self.assertEqual({r['kind'] for r in rows}, {'first'})
+        self.assertIn(1140, [r['limit'] for r in rows])
+
     def test_negative_incumbent_can_win_and_explore_is_unpriced(self):
         """Отрицательный ответ при положительной U допускает измеренный выигрыш или неизвестный хвост."""
         m = MachineModel(profile())
@@ -241,6 +257,149 @@ class ExamModelTests(unittest.TestCase):
         self.assertEqual(predicted[240].anchors, predicted[1140].anchors)
         model.runs['a', 1140]['F'] = upper - 600
         self.assertLess(model.predict(target)[-1].score, predicted[240].score)
+
+
+class ExamMemoryTests(unittest.TestCase):
+    """Оценка видеопамяти поисков на видеокарте и отбор ПК, которым её хватает."""
+
+    def test_formula_matches_gpubeam_allocation(self):
+        """beam_bytes совпадает с суммой массивов, которые выделяет gpubeam.Beam (симулятор CUDA, в отдельном
+        процессе: режим симулятора задаётся до импорта numba), а повторённые числа - с gpubeam."""
+        script = r'''
+import json, os, sys
+import numpy as np
+try:
+    import gpubeam
+except ImportError:
+    print(json.dumps(None)); sys.exit()
+import checker, defines, solver
+from tools.exam import vram
+
+class Stop(Exception):
+    pass
+
+def allocated(obj):
+    seen, size = set(), 0
+    def walk(v):
+        nonlocal size
+        if isinstance(v, np.ndarray):
+            while isinstance(v.base, np.ndarray):
+                v = v.base
+            if id(v) not in seen:
+                seen.add(id(v))
+                size += v.nbytes
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                walk(x)
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+    walk(vars(obj))
+    return size
+
+class Probe(gpubeam.Beam):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        raise Stop(allocated(self), self.width)
+
+gpubeam.Beam = Probe
+solver.GPU_BEAM = True
+same = [getattr(vram, k) == getattr(gpubeam, k) for k in ('NSI', 'NWI', 'NCI', 'INFO', 'PRM', 'MEMO_BITS',
+                                                         'ZONE_SEGMENT', 'ZONE_BINS')]
+same.append(vram.MAX_LINE == gpubeam.MAXLINE)
+rng = np.random.default_rng(5)
+found = []
+for rows, cols, width, spread in ((12, 12, 5000, 64), (9, 23, 4100, 0), (20, 20, 9000, 32)):
+    while True:
+        perm = rng.permutation(rows * cols)
+        field = np.where(perm == 0, defines.EMPTY_CELL_VALUE, perm).reshape(rows, cols)
+        if checker.is_solvable(field):
+            break
+    try:
+        solver.beam(solver.Board(field, np.ones(4, np.int64)), states=width * (2 * solver._manhattan(field) + 10),
+                    max_width=width, even=True, spread=spread, gpu=True)
+    except Stop as stop:
+        real, used = stop.args
+        zones = -(-rows // solver.BEAM_ZONE) * -(-cols // solver.BEAM_ZONE) if spread else None
+        found.append((real, vram.beam_bytes(rows * cols, rows, cols, used, zones), used))
+print(json.dumps({'same': same, 'found': found}))
+'''
+        env = {**os.environ, 'NUMBA_ENABLE_CUDASIM': '1', 'PYTHONIOENCODING': 'utf-8'}
+        done = subprocess.run([sys.executable, '-c', script], cwd=ROOT, env=env, capture_output=True, text=True,
+                              encoding='utf-8', timeout=300)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout.strip().splitlines()[-1])
+        if result is None:
+            self.skipTest('gpubeam не импортируется: нет numba-cuda')
+        self.assertTrue(all(result['same']))
+        self.assertEqual(len(result['found']), 3)
+        for real, estimate, width in result['found']:
+            self.assertGreaterEqual(width, 4096)
+            self.assertEqual(estimate, real)
+
+    def test_board_beams_follow_solver_plan(self):
+        """Набор поисков на видеокарте берётся из настоящего плана -f: он зависит от размера поля, долгого предела
+        и числа процессов. На patch100_02 оценка - около 13,9 ГиБ, как у процесса решателя на RTX 5070 Ti."""
+        from tools.exam import vram
+        beams = vram.board_gpu_beams(INPUTS / 'patch100_02.txt')
+        self.assertEqual({k: len(v) for k, v in beams.items()}, dict.fromkeys(vram.PLAN_KEYS, 1))
+        self.assertTrue(13.5 * vram.GIB < beams['parallel_long'][0] < 14.2 * vram.GIB)
+        # Пара GPU_MID на 20 x 20 - только в долгом параллельном плане
+        beams = vram.board_gpu_beams(ROOT / 'benchmarks/cases/20x20_seed17_1-1-1-1.txt')
+        self.assertEqual({k: len(v) for k, v in beams.items()},
+                         {'parallel_long': 2, 'parallel_short': 0, 'single_long': 0, 'single_short': 0})
+        self.assertEqual(vram.board_gpu_beams(INPUTS / 'square10.txt'), {k: [] for k in vram.PLAN_KEYS})
+        # Подмена глобальных имён решателя снимается после оценки
+        import solver
+        self.assertFalse(solver._force)
+        self.assertEqual(solver._run_candidate_plan.__name__, '_run_candidate_plan')
+
+    def test_need_by_backend_and_limit(self):
+        """Поиски идут по очереди, память освобождается после каждой задачи: и CUDA, и OpenCL берут самый большой;
+        процессор видеопамяти не требует. Долгий план - от лимита больше ROUNDS_FORCE_MIN_SECONDS."""
+        from tools.exam import vram
+        import solver
+        board = {'gpu_beams': {'parallel_long': [3, 5], 'parallel_short': [5], 'single_long': [], 'single_short': []}}
+        long, short = solver.ROUNDS_FORCE_MIN_SECONDS + 1, solver.ROUNDS_FORCE_MIN_SECONDS
+        settings = {'backend': 'cuda', 'workers': 8}
+        self.assertEqual(vram.need_bytes(board, settings, long), 5)
+        self.assertEqual(vram.need_bytes(board, dict(settings, backend='opencl'), long), 5)
+        self.assertEqual(vram.need_bytes(board, settings, short), 5)
+        self.assertIsNone(vram.need_bytes(board, dict(settings, backend='cpu'), long))
+        self.assertIsNone(vram.need_bytes(board, dict(settings, workers=1), long))
+        self.assertIsNone(vram.need_bytes({}, settings, long))
+
+    def test_small_gpu_does_not_get_the_field(self):
+        """Поле, которому не хватит видеопамяти одного ПК, получает другой; если не хватает всем, поле всё равно
+        выдаётся, а вывод предупреждает. Процессор видеопамяти не требует."""
+        from tools.exam import vram
+        board = dict(describe(INPUTS / 'patch100_02.txt'), gpu_beams=vram.board_gpu_beams(INPUTS / 'patch100_02.txt'))
+
+        def card(name, gib, backend='cuda'):
+            p = profile(name, backend)
+            p['hardware'] = {'gpu_memory_bytes': gib * vram.GIB if backend != 'cpu' else None}
+            return MachineModel(p)
+
+        def hosts(models):
+            rows, _ = make_schedule({'p': board}, models, {}, {'p': {}}, {}, 1600, False, direct=True)
+            return {r['host'] for r in rows}
+
+        small, big = card('MX', 4), card('RTX', 16)
+        self.assertEqual(hosts({'MX': small, 'RTX': big}), {'RTX'})
+        # Выбор - по памяти, а не по имени ПК при равных профилях
+        self.assertEqual(hosts({'MX': card('MX', 16), 'RTX': card('RTX', 4)}), {'MX'})
+        self.assertEqual(hosts({'MX': small, 'CPU': card('CPU', 0, 'cpu')}), {'CPU'})
+        notes = vram.shortage_notes({'p': board}, {'MX': small, 'RTX': big})
+        self.assertEqual(len(notes), 1)
+        self.assertIn('ПК MX не получает', notes[0])
+        # Ни одному ПК не хватает: без ответа поле не остаётся
+        self.assertEqual(hosts({'MX': small}), {'MX'})
+        self.assertIn('ни на одном ПК', vram.shortage_notes({'p': board}, {'MX': small})[0])
+        # Без объёма видеопамяти в профиле ограничения нет
+        unknown = card('X', 0)
+        unknown.profile['hardware'] = {}
+        self.assertEqual(hosts({'X': unknown}), {'X'})
+        self.assertEqual(vram.shortage_notes({'p': board}, {'X': unknown}), [])
 
 
 class ExamFilesTests(unittest.TestCase):
@@ -414,7 +573,7 @@ class ExamFilesTests(unittest.TestCase):
             with mock.patch('solver.gpubeam', None), self.assertRaisesRegex(ValueError, 'CUDA'):
                 calibrate(Namespace(**{**vars(args), 'cpu': False, 'cuda': True, 'output': self.root / 'gpu.json'}))
         m = load_models([output])[self.host]
-        self.assertEqual(len(m.profile['runs']), 13)
+        self.assertEqual(len(m.profile['runs']), sum(len(tasks) for _, _, tasks in STAGES))     # 16 замеров
         self.assertEqual(m.predict(self.board), [])
         self.assertFalse(any('F' in row for row in m.profile['runs']))
         rows, _ = make_schedule({'a': self.board}, {self.host: m}, {}, {'a': {}}, {}, 100, False)
@@ -422,8 +581,11 @@ class ExamFilesTests(unittest.TestCase):
         self.assertEqual(make_schedule({'a': self.board}, {self.host: m}, {}, {'a': {}}, {}, 3, False)[0], [])
 
     def test_watchdog_and_stage_budgets(self):
-        """Ждущий процесс прерывается по часам, сумма окон оставляет две минуты резерва."""
-        self.assertEqual(3600 - sum(seconds for _, seconds, _ in STAGES), 120)
+        """Ждущий процесс прерывается по часам, сумма окон оставляет две минуты резерва до двух часов."""
+        self.assertEqual(CALIBRATION_SECONDS, sum(seconds for _, seconds, _ in STAGES))
+        self.assertEqual(2 * 3600 - CALIBRATION_SECONDS, 120)
+        self.assertEqual({key for stage, _, tasks in STAGES if stage == 'long' for key, _ in tasks},
+                         {'dense48', 'dense100', 'cross72', 'walk84', 'patch32'})
         self.assertEqual(len(SHORT), 8)
         start = time.monotonic()
         code, _, cut = watched([sys.executable, '-c', 'import time; time.sleep(30)'],

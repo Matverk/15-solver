@@ -11,6 +11,7 @@ from defines import TILE_REWARD
 from tools.solve_all import tests_in
 from solver import MAX_WORKERS
 from .common import CASES, SHORT, VERSION, describe, exclusive, solver_args, solver_digest, write_json
+from . import vram
 from .model import MachineModel, Prediction
 from .results import attempt_path, collect
 
@@ -63,7 +64,8 @@ def load_models(paths):
                         or row['cost'] < b['lower_cost'] or row['F'] != TILE_REWARD * row['placed'] - row['cost']):
                     raise ValueError('Некорректное измерение полного ответа')
             required = {('short', k, t) for k, t in SHORT.items()}
-            required.update([('medium', 'dense48', 240), ('long', 'dense48', 1140), ('long', 'dense100', 1140)])
+            required.update([('medium', 'dense48', 240), ('long', 'dense48', 1140), ('long', 'dense100', 1140),
+                             ('long', 'cross72', 1140), ('long', 'walk84', 1140), ('long', 'patch32', 1140)])
             if seen != required:
                 raise ValueError('Пропущены или добавлены измерения')
             hosts[host] = identity
@@ -92,14 +94,16 @@ class Choice:
     gpu: bool
 
 
-def choices_for(name, board, machines, best, history, allow_skip):
-    """Формирует одиночные попытки для поля с учётом подтверждённой F и прежних лимитов."""
+def choices_for(name, board, machines, best, history, allow_skip, direct=False):
+    """Формирует одиночные попытки для поля с учётом подтверждённой F и прежних лимитов. При direct первый
+    ответ не ограничен самым быстрым вариантом: подбор сразу берёт выгодный лимит, сохраняя покрытие полей."""
     if (best and best['optimal']) or (allow_skip and board['upper_f'] <= 0):
         return []
     choices = []
     estimates_by_host = {host: model.predict(board) for host, model in machines.items()}
     short = {h: p for h, estimates in estimates_by_host.items() for p in estimates if p.short}
     offsets = [history[h, p.limit] - p.score for h, p in short.items() if history.get((h, p.limit)) is not None]
+    prepared = {}
     for host, estimates in estimates_by_host.items():
         model = machines[host]
         if offsets and host in short:
@@ -108,9 +112,19 @@ def choices_for(name, board, machines, best, history, allow_skip):
             # Поправка от реального короткого ORDER сохраняет разницу между профилями двух ПК.
             base = measured if measured is not None else min(board['upper_f'], original.score + median_low(offsets))
             estimates = model.predict(board, known_short=base)
-        estimates = [p for p in estimates if (host, p.limit) not in history]
-        if best is None and not allow_skip and estimates:
+        prepared[host] = [p for p in estimates if (host, p.limit) not in history]
+    # Без видеопамяти на поиск поля решатель пропустит вариант на видеокарте, и прогноз профиля не сбудется
+    # (vram.fits). Такие запуски остаются, только если поле не помещается ни на один ПК: иначе оно осталось бы
+    # без ответа. Отбор - до выбора страховочной попытки, чтобы ею стал самый быстрый подходящий запуск
+    suitable = {host: [p for p in estimates if vram.fits(machines[host].profile, board, p.limit)]
+                for host, estimates in prepared.items()}
+    if any(suitable.values()):
+        prepared = suitable
+    for host, estimates in prepared.items():
+        model = machines[host]
+        if best is None and not allow_skip and not direct and estimates:
             # Сначала получаем страховочный ORDER. Отсечённый короткий замер может оставить лишь длинный.
+            # С --direct страховки нет: длинная попытка без ответа оставит поле пустым до пересчёта.
             estimates = [min(estimates, key=lambda p: (p.seconds, -p.score))]
         incumbent = 0 if best is None else best['F']
         for p in estimates:
@@ -179,15 +193,17 @@ def measured_rows(groups, offsets, remaining, allow_skip, scarcity):
     return rows, limited
 
 
-def make_schedule(boards, machines, results, history, active, remaining, allow_skip):
-    """Строит очереди, учитывая незавершённые запуски и уже проверенные ответы."""
+def make_schedule(boards, machines, results, history, active, remaining, allow_skip, direct=False):
+    """Строит очереди, учитывая незавершённые запуски и уже проверенные ответы. direct - первый ответ сразу
+    с выгодным лимитом, без короткой страховочной попытки (choices_for)."""
     offsets = {h: min(remaining, active.get(h, ('', 0))[1]) for h in machines}
     busy_fields = {name for name, _ in active.values()}
     groups, scarcity, unknown = [], {}, {}
     for name, board in boards.items():
         if name in busy_fields:
             continue
-        options = [opt for opt in choices_for(name, board, machines, results.get(name), history[name], allow_skip)
+        options = [opt for opt in choices_for(name, board, machines, results.get(name), history[name], allow_skip,
+                                              direct)
                    if offsets[opt.host] + opt.prediction.seconds <= remaining]
         if options:
             scarcity[name] = len({opt.host for opt in options})
@@ -198,6 +214,9 @@ def make_schedule(boards, machines, results, history, active, remaining, allow_s
                 trial = model.censored_short(board)
                 if trial and (host, trial[0]) not in history[name] and offsets[host] + trial[1] < remaining:
                     trials.append((host, *trial))
+            # Видеопамять - как в choices_for: ПК без неё получает попытку, только если подходящего нет
+            fitting = [t for t in trials if vram.fits(machines[t[0]].profile, board, t[1])]
+            trials = fitting or trials
             if trials:
                 unknown[name] = trials
     groups.sort(key=lambda g: (not g[0].first, scarcity[g[0].field], min(o.prediction.seconds for o in g), g[0].field))
@@ -241,7 +260,9 @@ def make_schedule(boards, machines, results, history, active, remaining, allow_s
                     continue
                 prior = [t for (h, t) in history[name] if h == host]
                 predicted = model.predict(board)
-                if limit > max([0, *prior, *(p.limit for p in predicted)]) and predicted:
+                # Дополнительный запуск необязателен: ПК без видеопамяти на поиск поля его не получает
+                if (limit > max([0, *prior, *(p.limit for p in predicted)]) and predicted
+                        and vram.fits(model.profile, board, limit)):
                     score = result['F'] if result else 0
                     eligible.append((board['upper_f'] - (max(0, score) if allow_skip else score), name))
             if eligible:
@@ -285,7 +306,7 @@ def plan_exam(args, start=None):
     if not sources:
         raise ValueError('В каталоге заданий нет входных файлов *.txt')
     machines = load_models(args.profiles)
-    boards, errors = {}, {}
+    boards, errors, memory_notes = {}, {}, []
     for name, source in sources.items():
         try:
             b = describe(source)
@@ -295,6 +316,12 @@ def plan_exam(args, start=None):
                 errors[name] = 'Из этого расположения нельзя собрать поле полностью'
         except (ValueError, IndexError, OverflowError, OSError) as exc:
             errors[name] = str(exc)
+            continue
+        if name in boards:
+            try:
+                b['gpu_beams'] = vram.board_gpu_beams(source)
+            except Exception as exc:    # без оценки поле выдаётся любому ПК, а сбой не должен сорвать план зачёта
+                memory_notes.append(f'{name}: видеопамять не оценена ({type(exc).__name__}: {exc})')
     active, failures = {}, {n: [] for n in boards}
     for kind, entries in [('busy', args.busy), ('failed', args.failed)]:
         for host, name, value in entries:
@@ -326,7 +353,9 @@ def plan_exam(args, start=None):
         spent = ceil(time.monotonic() - start)
         remaining = max(0, args.remaining - spent)
         busy = {h: (n, max(0, s - spent)) for h, (n, s) in active.items()}
-        rows, limited = make_schedule(boards, machines, best, history, busy, remaining, args.allow_skip)
+        # Namespace из docs/exam/compare.py и тестов может не содержать нового ключа
+        direct = getattr(args, 'direct', False)
+        rows, limited = make_schedule(boards, machines, best, history, busy, remaining, args.allow_skip, direct)
         # На больших пакетах подбор очередей сам расходует часть оставшихся секунд.
         spent = ceil(time.monotonic() - start)
         remaining = max(0, args.remaining - spent)
@@ -373,12 +402,13 @@ def plan_exam(args, start=None):
                 missed[n] = 'На похожих полях ни один ПК не дал проверенного ответа в измеренных окнах'
             else:
                 missed[n] = 'Нет выбранного запуска в оставшемся бюджете'
+        memory_notes += vram.shortage_notes(boards, machines)
         report = {'version': VERSION, 'profiles': {h: str(p.resolve()) for h, p in zip(machines, args.profiles)},
-                  'remaining_s': remaining, 'allow_skip': args.allow_skip, 'busy': busy,
+                  'remaining_s': remaining, 'allow_skip': args.allow_skip, 'direct': direct, 'busy': busy,
                   'best': best, 'best_dir': str(state / 'best'),
                   'score': sum(max(0, r['F']) if args.allow_skip else r['F'] for r in best.values()),
                   'boards': boards, 'errors': errors, 'warnings': warnings, 'unassigned': missed, 'rows': rows,
-                  'bounded_search': limited}
+                  'bounded_search': limited, 'vram_warnings': memory_notes}
         write_json(output, report)
     print(f'Проверено полных ответов {len(best)} из {len(boards)}, сумма F {report["score"]}. Остаток {remaining} с.')
     print_plan_table(busy, rows)
@@ -388,6 +418,8 @@ def plan_exam(args, start=None):
         print(f'{name}: {message}')
     for warning in warnings:
         print(f'Ответ не принят: {warning}')
+    for note in memory_notes:
+        print(f'Видеопамять: {note}')
     if limited:
         print('Число сочетаний превысило ширину перебора. Расписание приближённое.')
     print(f'Очереди и аргументы запуска записаны в {output}')
