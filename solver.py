@@ -102,6 +102,9 @@ from collections import deque
 from concurrent.futures import BrokenExecutor, ProcessPoolExecutor, as_completed, wait
 from functools import lru_cache, partial
 from itertools import combinations
+# Один поток OpenBLAS, как в main.py, - и когда solver загружают без main.py (tools, тесты): процессы пула наследуют
+# переменную, а в этом процессе она действует, если numpy ещё не загружен
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 import numpy as np
 import defines as ud
 import checker as ch

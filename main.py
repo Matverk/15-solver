@@ -1,10 +1,15 @@
 import math
+import os
 import shutil
 import sys
 import threading
 import time
 from contextlib import contextmanager
 from multiprocessing import get_context
+# Один поток OpenBLAS, до импорта numpy: решатель не вызывает BLAS, а numpy заводит поток на каждый логический
+# процессор и резервирует под них около 485 МиБ памяти (commit в Windows) в каждом процессе, при -mp 8 - около 4,3 ГиБ.
+# Процессы пула наследуют переменную. Значение, заданное пользователем, не меняется
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 import numpy as np
 from colorama import init
 import defines as ud    # константы и типы хранить здесь
