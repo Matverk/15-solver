@@ -1560,6 +1560,21 @@ class TestBigVariants(unittest.TestCase):
         self.assertEqual(gpu.release(), [])
         self.assertEqual(pool.free_bytes(), 0)
 
+    def test_gpubeam_limits_memory_pool(self):
+        """Кэш CuPy ограничен всей памятью видеокарты (а не свободной), один раз в процессе."""
+        gpu = sv.gpubeam
+        if gpu is None:
+            self.skipTest('нет модуля луча CUDA')
+        total = 16 * 1024**3
+        fake = mock.Mock()
+        fake.cuda.Device.return_value.mem_info = (total // 2, total)
+        pool = fake.get_default_memory_pool.return_value
+        with mock.patch.object(gpu, 'xp', fake), mock.patch.object(gpu, '_limited', False), \
+                mock.patch.object(gpu, 'SIM', False):
+            gpu._limit_memory()
+            gpu._limit_memory()
+        pool.set_limit.assert_called_once_with(size=total)
+
     def test_gpubeam_release_collects_free_errors(self):
         """Ошибки освобождения из деструкторов CuPy не печатаются, а возвращаются списком; обработчики sys
         после освобождения прежние."""

@@ -101,6 +101,22 @@ def _blocking_sync():
 _blocking_done = False
 
 
+def _limit_memory():
+    """Ограничивает кэш памяти CuPy выделенной памятью видеокарты: сверх неё выделение даёт OutOfMemoryError,
+    и вариант пропускается, как в OpenCL (openclbeam не выделяет больше global_mem_size), а не идёт медленно через
+    ОЗУ. Без предела драйвер NVIDIA в Windows подкачивает лишнее в ОЗУ (Sysmem Fallback): на MX350 с 2 ГБ поиск
+    cross72 занял 9,7 ГБ, и задачам процессора не хватило памяти даже на 26 МиБ. Упираясь в предел, CuPy сначала сам
+    очищает кэш освобождённых блоков. Один раз в процессе, до первого выделения луча"""
+    global _limited
+    if _limited or SIM or xp is None:
+        return
+    _limited = True
+    xp.get_default_memory_pool().set_limit(size=xp.cuda.Device().mem_info[1])
+
+
+_limited = False
+
+
 def available():
     """Можно ли искать на видеокарте"""
     if SIM:
@@ -708,6 +724,7 @@ class Beam:
                  cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even, stall, generation, best,
                  table_bits, batch_max, reach=0, prefix_mode=0, goal_hashes=None, divert=(0, 0)):
         _blocking_sync()
+        _limit_memory()
         n, rows, cols = len(start), len(LR0), len(LC0)
         self.width, self.cap, self.stall, self.generation = width, cap, stall, generation
         self.divert_depth, self.group_size = divert

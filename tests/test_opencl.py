@@ -1,5 +1,6 @@
 """Аппаратная проверка OpenCL."""
 import inspect
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +12,23 @@ try:
     import pyopencl as cl
 except ImportError:
     oc = None
+
+
+@unittest.skipUnless(oc is not None, 'нет PyOpenCL')
+class OpenCLMemoryLimit(unittest.TestCase):
+    """Луч OpenCL занимает не больше памяти устройства - тот же предел, что у кэша CuPy в gpubeam."""
+
+    def test_buffers_fit_device_memory(self):
+        """Буферы луча помещаются в память устройства целиком, следующий байт - уже ошибка памяти."""
+        gib = 1024**3
+        dev = SimpleNamespace(name='Тестовая карта', max_mem_alloc_size=4 * gib, global_mem_size=4 * gib)
+        beam = SimpleNamespace(dev=dev, ctx=None, allocated_bytes=3 * gib)
+        with patch.object(oc.cl, 'Buffer', return_value='буфер') as buffer:
+            self.assertEqual(oc.Beam._buffer(beam, gib), 'буфер')
+            self.assertEqual(beam.allocated_bytes, 4 * gib)
+            with self.assertRaisesRegex(MemoryError, 'Недостаточно памяти OpenCL на Тестовая карта'):
+                oc.Beam._buffer(beam, 1)
+        buffer.assert_called_once()
 
 
 @unittest.skipUnless(oc is not None and oc.available(), 'нет подходящего устройства OpenCL')
