@@ -259,6 +259,149 @@ class ExamModelTests(unittest.TestCase):
         self.assertLess(model.predict(target)[-1].score, predicted[240].score)
 
 
+class ExamMemoryTests(unittest.TestCase):
+    """Оценка видеопамяти поисков на видеокарте и отбор ПК, которым её хватает."""
+
+    def test_formula_matches_gpubeam_allocation(self):
+        """beam_bytes совпадает с суммой массивов, которые выделяет gpubeam.Beam (симулятор CUDA, в отдельном
+        процессе: режим симулятора задаётся до импорта numba), а повторённые числа - с gpubeam."""
+        script = r'''
+import json, os, sys
+import numpy as np
+try:
+    import gpubeam
+except ImportError:
+    print(json.dumps(None)); sys.exit()
+import checker, defines, solver
+from tools.exam import vram
+
+class Stop(Exception):
+    pass
+
+def allocated(obj):
+    seen, size = set(), 0
+    def walk(v):
+        nonlocal size
+        if isinstance(v, np.ndarray):
+            while isinstance(v.base, np.ndarray):
+                v = v.base
+            if id(v) not in seen:
+                seen.add(id(v))
+                size += v.nbytes
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                walk(x)
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+    walk(vars(obj))
+    return size
+
+class Probe(gpubeam.Beam):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        raise Stop(allocated(self), self.width)
+
+gpubeam.Beam = Probe
+solver.GPU_BEAM = True
+same = [getattr(vram, k) == getattr(gpubeam, k) for k in ('NSI', 'NWI', 'NCI', 'INFO', 'PRM', 'MEMO_BITS',
+                                                         'ZONE_SEGMENT', 'ZONE_BINS')]
+same.append(vram.MAX_LINE == gpubeam.MAXLINE)
+rng = np.random.default_rng(5)
+found = []
+for rows, cols, width, spread in ((12, 12, 5000, 64), (9, 23, 4100, 0), (20, 20, 9000, 32)):
+    while True:
+        perm = rng.permutation(rows * cols)
+        field = np.where(perm == 0, defines.EMPTY_CELL_VALUE, perm).reshape(rows, cols)
+        if checker.is_solvable(field):
+            break
+    try:
+        solver.beam(solver.Board(field, np.ones(4, np.int64)), states=width * (2 * solver._manhattan(field) + 10),
+                    max_width=width, even=True, spread=spread, gpu=True)
+    except Stop as stop:
+        real, used = stop.args
+        zones = -(-rows // solver.BEAM_ZONE) * -(-cols // solver.BEAM_ZONE) if spread else None
+        found.append((real, vram.beam_bytes(rows * cols, rows, cols, used, zones), used))
+print(json.dumps({'same': same, 'found': found}))
+'''
+        env = {**os.environ, 'NUMBA_ENABLE_CUDASIM': '1', 'PYTHONIOENCODING': 'utf-8'}
+        done = subprocess.run([sys.executable, '-c', script], cwd=ROOT, env=env, capture_output=True, text=True,
+                              encoding='utf-8', timeout=300)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout.strip().splitlines()[-1])
+        if result is None:
+            self.skipTest('gpubeam не импортируется: нет numba-cuda')
+        self.assertTrue(all(result['same']))
+        self.assertEqual(len(result['found']), 3)
+        for real, estimate, width in result['found']:
+            self.assertGreaterEqual(width, 4096)
+            self.assertEqual(estimate, real)
+
+    def test_board_beams_follow_solver_plan(self):
+        """Набор поисков на видеокарте берётся из настоящего плана -f: он зависит от размера поля, долгого предела
+        и числа процессов. На patch100_02 оценка - около 13,9 ГиБ, как у процесса решателя на RTX 5070 Ti."""
+        from tools.exam import vram
+        beams = vram.board_gpu_beams(INPUTS / 'patch100_02.txt')
+        self.assertEqual({k: len(v) for k, v in beams.items()}, dict.fromkeys(vram.PLAN_KEYS, 1))
+        self.assertTrue(13.5 * vram.GIB < beams['parallel_long'][0] < 14.2 * vram.GIB)
+        # Пара GPU_MID на 20 x 20 - только в долгом параллельном плане
+        beams = vram.board_gpu_beams(ROOT / 'benchmarks/cases/20x20_seed17_1-1-1-1.txt')
+        self.assertEqual({k: len(v) for k, v in beams.items()},
+                         {'parallel_long': 2, 'parallel_short': 0, 'single_long': 0, 'single_short': 0})
+        self.assertEqual(vram.board_gpu_beams(INPUTS / 'square10.txt'), {k: [] for k in vram.PLAN_KEYS})
+        # Подмена глобальных имён решателя снимается после оценки
+        import solver
+        self.assertFalse(solver._force)
+        self.assertEqual(solver._run_candidate_plan.__name__, '_run_candidate_plan')
+
+    def test_need_by_backend_and_limit(self):
+        """CUDA складывает поиски (кэш CuPy держит память первого), OpenCL берёт самый большой; процессор
+        видеопамяти не требует. Долгий план - от лимита больше ROUNDS_FORCE_MIN_SECONDS."""
+        from tools.exam import vram
+        import solver
+        board = {'gpu_beams': {'parallel_long': [3, 5], 'parallel_short': [5], 'single_long': [], 'single_short': []}}
+        long, short = solver.ROUNDS_FORCE_MIN_SECONDS + 1, solver.ROUNDS_FORCE_MIN_SECONDS
+        settings = {'backend': 'cuda', 'workers': 8}
+        self.assertEqual(vram.need_bytes(board, settings, long), 8)
+        self.assertEqual(vram.need_bytes(board, dict(settings, backend='opencl'), long), 5)
+        self.assertEqual(vram.need_bytes(board, settings, short), 5)
+        self.assertIsNone(vram.need_bytes(board, dict(settings, backend='cpu'), long))
+        self.assertIsNone(vram.need_bytes(board, dict(settings, workers=1), long))
+        self.assertIsNone(vram.need_bytes({}, settings, long))
+
+    def test_small_gpu_does_not_get_the_field(self):
+        """Поле, которому не хватит видеопамяти одного ПК, получает другой; если не хватает всем, поле всё равно
+        выдаётся, а вывод предупреждает. Процессор видеопамяти не требует."""
+        from tools.exam import vram
+        board = dict(describe(INPUTS / 'patch100_02.txt'), gpu_beams=vram.board_gpu_beams(INPUTS / 'patch100_02.txt'))
+
+        def card(name, gib, backend='cuda'):
+            p = profile(name, backend)
+            p['hardware'] = {'gpu_memory_bytes': gib * vram.GIB if backend != 'cpu' else None}
+            return MachineModel(p)
+
+        def hosts(models):
+            rows, _ = make_schedule({'p': board}, models, {}, {'p': {}}, {}, 1600, False, direct=True)
+            return {r['host'] for r in rows}
+
+        small, big = card('MX', 4), card('RTX', 16)
+        self.assertEqual(hosts({'MX': small, 'RTX': big}), {'RTX'})
+        # Выбор - по памяти, а не по имени ПК при равных профилях
+        self.assertEqual(hosts({'MX': card('MX', 16), 'RTX': card('RTX', 4)}), {'MX'})
+        self.assertEqual(hosts({'MX': small, 'CPU': card('CPU', 0, 'cpu')}), {'CPU'})
+        notes = vram.shortage_notes({'p': board}, {'MX': small, 'RTX': big})
+        self.assertEqual(len(notes), 1)
+        self.assertIn('ПК MX не получает', notes[0])
+        # Ни одному ПК не хватает: без ответа поле не остаётся
+        self.assertEqual(hosts({'MX': small}), {'MX'})
+        self.assertIn('ни на одном ПК', vram.shortage_notes({'p': board}, {'MX': small})[0])
+        # Без объёма видеопамяти в профиле ограничения нет
+        unknown = card('X', 0)
+        unknown.profile['hardware'] = {}
+        self.assertEqual(hosts({'X': unknown}), {'X'})
+        self.assertEqual(vram.shortage_notes({'p': board}, {'X': unknown}), [])
+
+
 class ExamFilesTests(unittest.TestCase):
     """Проверки двух команд на реальных файлах и жёсткой отсечки процесса."""
 
