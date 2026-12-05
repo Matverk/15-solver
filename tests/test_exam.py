@@ -17,7 +17,7 @@ from unittest import mock
 import numpy as np
 from main import writeout_result
 from tools.exam.__main__ import seconds_until_endclock
-from tools.exam.calibration import STAGES, calibrate, watched
+from tools.exam.calibration import CALIBRATION_SECONDS, STAGES, calibrate, watched
 from tools.exam.common import CASES, INPUTS, ROOT, SHORT, VERSION, describe, solver_args, solver_digest, write_json
 from tools.exam.model import MachineModel, Prediction
 from tools.exam.planning import Choice, allocate, load_models, make_schedule, plan_exam, print_plan_table
@@ -430,7 +430,7 @@ class ExamFilesTests(unittest.TestCase):
             with mock.patch('solver.gpubeam', None), self.assertRaisesRegex(ValueError, 'CUDA'):
                 calibrate(Namespace(**{**vars(args), 'cpu': False, 'cuda': True, 'output': self.root / 'gpu.json'}))
         m = load_models([output])[self.host]
-        self.assertEqual(len(m.profile['runs']), 13)
+        self.assertEqual(len(m.profile['runs']), sum(len(tasks) for _, _, tasks in STAGES))     # 16 замеров
         self.assertEqual(m.predict(self.board), [])
         self.assertFalse(any('F' in row for row in m.profile['runs']))
         rows, _ = make_schedule({'a': self.board}, {self.host: m}, {}, {'a': {}}, {}, 100, False)
@@ -438,8 +438,11 @@ class ExamFilesTests(unittest.TestCase):
         self.assertEqual(make_schedule({'a': self.board}, {self.host: m}, {}, {'a': {}}, {}, 3, False)[0], [])
 
     def test_watchdog_and_stage_budgets(self):
-        """Ждущий процесс прерывается по часам, сумма окон оставляет две минуты резерва."""
-        self.assertEqual(3600 - sum(seconds for _, seconds, _ in STAGES), 120)
+        """Ждущий процесс прерывается по часам, сумма окон оставляет две минуты резерва до двух часов."""
+        self.assertEqual(CALIBRATION_SECONDS, sum(seconds for _, seconds, _ in STAGES))
+        self.assertEqual(2 * 3600 - CALIBRATION_SECONDS, 120)
+        self.assertEqual({key for stage, _, tasks in STAGES if stage == 'long' for key, _ in tasks},
+                         {'dense48', 'dense100', 'cross72', 'walk84', 'patch32'})
         self.assertEqual(len(SHORT), 8)
         start = time.monotonic()
         code, _, cut = watched([sys.executable, '-c', 'import time; time.sleep(30)'],

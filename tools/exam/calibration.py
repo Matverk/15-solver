@@ -22,7 +22,14 @@ STAGES = (
     ('medium', 300, [('dense48', 240)]),
     ('long', 1200, [('dense48', 1140)]),
     ('long', 1200, [('dense100', 1140)]),
+    # Длинные опоры других видов полей: без них длинный прогноз (и plan --direct) был только у полей,
+    # похожих на плотные случайные dense48 и dense100
+    ('long', 1200, [('cross72', 1140)]),
+    ('long', 1200, [('walk84', 1140)]),
+    ('long', 1200, [('patch32', 1140)]),
 )
+# Общий срок калибровки - сумма окон этапов; ещё две минуты - на завершение и запись профиля
+CALIBRATION_SECONDS = sum(budget for _, budget, _ in STAGES)
 
 
 def processor_name():
@@ -153,7 +160,7 @@ def calibrate(args, start=None):
                    'artifacts': folder.name, 'runs': [], 'complete': False}
         write_json(output, profile)
         for stage, budget, tasks in STAGES:
-            deadline = min(start + 3480, time.monotonic() + budget)
+            deadline = min(start + CALIBRATION_SECONDS, time.monotonic() + budget)
             for index, (key, limit) in enumerate(tasks):
                 left = deadline - time.monotonic()
                 pending = sum(seconds for _, seconds in tasks[index:])

@@ -63,7 +63,8 @@ def load_models(paths):
                         or row['cost'] < b['lower_cost'] or row['F'] != TILE_REWARD * row['placed'] - row['cost']):
                     raise ValueError('Некорректное измерение полного ответа')
             required = {('short', k, t) for k, t in SHORT.items()}
-            required.update([('medium', 'dense48', 240), ('long', 'dense48', 1140), ('long', 'dense100', 1140)])
+            required.update([('medium', 'dense48', 240), ('long', 'dense48', 1140), ('long', 'dense100', 1140),
+                             ('long', 'cross72', 1140), ('long', 'walk84', 1140), ('long', 'patch32', 1140)])
             if seen != required:
                 raise ValueError('Пропущены или добавлены измерения')
             hosts[host] = identity
