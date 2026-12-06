@@ -118,7 +118,7 @@ def process_input_data(in_fpath):
     def raise_invalid_input(idx, l, msg=''):
         """Вызывает исключение о неправильной строке и может вывести дополнительное непустое сообщение"""
         str_msg = f'. \"{msg}\"' if len(msg) > 0 else ''
-        raise ValueError(f'Неверный формат входа в строке {idx+1}: \'{' '.join(l)}\'{str_msg}')
+        raise ValueError(f'Неверный формат входа в строке {idx + 1}: \'{' '.join(l)}\'{str_msg}')
 
     processed_blocks = []   # список уже обработанных блоков
     # utf-8-sig: файл из Блокнота может начинаться с метки BOM; errors='replace': русские комментарии
@@ -145,7 +145,7 @@ def process_input_data(in_fpath):
                         state = ud.parser_state.SIZE
 
                 elif state == ud.parser_state.SIZE:  # читаем размер поля
-                    int_val_cnt = word_idx-1
+                    int_val_cnt = word_idx - 1
                     if int_val_cnt == 0:    # всего может быть ровно 2 размерности после ключевого слова
                         try:
                             rows = int(word)
@@ -165,7 +165,7 @@ def process_input_data(in_fpath):
                     if not word_idx:
                         # кол-во целых неотриц. чисел или пустых
                         numbers_cnt = [i for i in map(lambda s: s.isdigit() or s in ud.EMPTY_CELL_KW, line)].count(1)
-                        if (len(line) < cols or abs(numbers_cnt-len(line)) > 1) and word != ud.BLOCK_END:  # слишком мало чисел в строке
+                        if (len(line) < cols or abs(numbers_cnt - len(line)) > 1) and word != ud.BLOCK_END:  # слишком мало чисел в строке
                             raise_invalid_input(l_idx, line)
                     if word.isdigit():
                         try:
@@ -209,8 +209,8 @@ def process_input_data(in_fpath):
         # проверки на правильность исходных данных
         if state != ud.parser_state.BLOCK_AWAIT:
             raise ValueError(f'Неожиданный конец файла')
-        if rows*cols != len(init_field):
-            raise ValueError(f'Неправильный размер поля или формат клеток. Считано {len(init_field)}, задано {rows*cols}')
+        if rows * cols != len(init_field):
+            raise ValueError(f'Неправильный размер поля или формат клеток. Считано {len(init_field)}, задано {rows * cols}')
         else:
             init_field = np.array(init_field, dtype=int).reshape(rows, cols)    # приводим 1-мерный список к 2-мерному массиву
         if init_field.size != np.unique(init_field).size:
@@ -235,12 +235,12 @@ def writeout_result(out_fpath, target_val, field_data, costs, res_order):
         fout.write(f'{ud.DATA_BLOCK_KW}\n{ud.SIZE_LINE_KW} {rows} {cols}\n')    # запись размера в блоке data
         for field_row in field_data:        # выгрузка строк поля
             # все числа, кроме пустой клетки
-            fout.write(' '.join(list(map(lambda i: ud.EMPTY_CELL_KW[-1] if i == ud.EMPTY_CELL_VALUE else str(i), field_row)))+'\n')
+            fout.write(' '.join(list(map(lambda i: ud.EMPTY_CELL_KW[-1] if i == ud.EMPTY_CELL_VALUE else str(i), field_row))) + '\n')
         fout.write(f'{ud.BLOCK_END}\n{ud.COST_BLOCK_KW}\n')  # запись начала блока стоимости
         fout.write(f'{' '.join(map(str, costs))}\n{ud.BLOCK_END}\n')    # строка стоимостей
         fout.write(f'{ud.ORDER_BLOCK_KW}\n')    # начало блока порядка перемещений
         for ord_row in res_order:           # выгрузка порядка
-            fout.write(' '.join([str(ord_row[0]), ud.intdir2str[ord_row[-1]]])+'\n')    # первое значение - число, второе превращаем в ключевое слово
+            fout.write(' '.join([str(ord_row[0]), ud.intdir2str[ord_row[-1]]]) + '\n')    # первое значение - число, второе превращаем в ключевое слово
         fout.write(f'{ud.BLOCK_END}')
 
 
@@ -253,8 +253,8 @@ def pop_time_limit(args):
             if '=' in arg:
                 value, count = arg.partition('=')[2], 1
             else:
-                value, count = (args[k+1] if k + 1 < len(args) else ''), 2
-            del args[k:k+count]
+                value, count = (args[k + 1] if k + 1 < len(args) else ''), 2
+            del args[k:k + count]
             try:
                 seconds = float(value)
             except ValueError:
@@ -280,8 +280,8 @@ def pop_workers_num(args):
             if '=' in arg:
                 value, count = arg.partition('=')[2], 1
             else:
-                value, count = (args[k+1] if k + 1 < len(args) else ''), 2
-            del args[k:k+count]
+                value, count = (args[k + 1] if k + 1 < len(args) else ''), 2
+            del args[k:k + count]
             try:
                 workers = int(value)
             except ValueError:
@@ -340,7 +340,7 @@ help_msg = f"\nИспользование: <входной файл> [<выхо�
 
 def print_start_msg(version='WIP', show_logo=True):
     """Выводит красивое название программы и версию в терминал"""
-    
+
     def remove_ansi_colors(text):
         """Удаляет ANSI escape-последовательности, отвечающие за цвет и стиль текста"""
         pattern = re.compile(r'\x1b\[[0-9;]*m')
@@ -407,7 +407,7 @@ if __name__ == '__main__':
             field, costs, order = process_input_data(input_fpath)
             ch.validate_field(field)
             time_validate_end = time.perf_counter()
-            print(f'{ud.TIME_LOG_KW} Чтение входного файла и валидация - за {time_validate_end-time_input_read_start:f} с')
+            print(f'{ud.TIME_LOG_KW} Чтение входного файла и валидация - за {time_validate_end - time_input_read_start:f} с')
             if not ch.is_solvable(field):
                 not_slvbl_msg = 'Из этого расположения нельзя собрать поле полностью'
                 if force:
@@ -420,7 +420,7 @@ if __name__ == '__main__':
                     if force and result.placed != field.size - 1:
                         raise ch.OrderError('ORDER не собирает поле полностью')
                     time_chk_end = time.perf_counter()
-                    print(f'{ud.TIME_LOG_KW} Проверка решения - за {time_chk_end-time_solve_end:f} с')
+                    print(f'{ud.TIME_LOG_KW} Проверка решения - за {time_chk_end - time_solve_end:f} с')
                 except ch.OrderError as e:
                     print(f'{ud.ERROR_LOG_KW} ORDER некорректен. {e}')
                     sys.exit(1)
@@ -454,14 +454,14 @@ if __name__ == '__main__':
                     print(f'{ud.WARN_LOG_KW} Видеокарта недоступна (нужны NVIDIA CUDA и pip install -r requirements-cuda.txt) => все способы решения на процессоре')
                 time_solve_start = time.perf_counter()
                 with report_gpu_usage(gpu_available):
-                    order = np.array(sv.solve(field, costs, force=force), dtype=int).reshape(-1, 2)
+                    order = np.array(sv.solve(field, costs, force=force), dtype=int).reshape(-1, 2)  # решение запускается тут
                 time_solve_end = time.perf_counter()
                 if sv.progress is not None:
                     sv.progress.done()
-                print(f'{ud.TIME_LOG_KW} Решение - за {time_solve_end-time_solve_start:f} с')
+                print(f'{ud.TIME_LOG_KW} Решение - за {time_solve_end - time_solve_start:f} с')
                 if sv.answer_method:
                     method = sv.answer_method
-                    print(f'{ud.INFO_LOG_KW} Метод: {method.lower()}')
+                    print(f'{ud.INFO_LOG_KW} Метод: {method[:1].lower()}{method[1:]}')  # делает маленькой только первую букву
                 if sv.answer_improvements:
                     *first, last = [name[:1].lower() + name[1:] for name in sv.answer_improvements]
                     if first:
@@ -474,16 +474,16 @@ if __name__ == '__main__':
                 if force and result.placed != field.size - 1:
                     raise RuntimeError('Полное решение не найдено')
                 time_chk_end = time.perf_counter()
-                print(f'{ud.TIME_LOG_KW} Проверка решения - за {time_chk_end-time_solve_end:f} с')
+                print(f'{ud.TIME_LOG_KW} Проверка решения - за {time_chk_end - time_solve_end:f} с')
                 print(f'{ud.INFO_LOG_KW} ORDER построен')
                 time_write_start = time.perf_counter()
                 writeout_result(output_fpath, result.target, field, costs, order)
                 time_write_end = time.perf_counter()
-                print(f'{ud.TIME_LOG_KW} Выгрузка решения в {output_fpath} - за {time_write_end-time_write_start:f} с')
+                print(f'{ud.TIME_LOG_KW} Выгрузка решения в {output_fpath} - за {time_write_end - time_write_start:f} с')
 
             moves_str = ', '.join(f'{kw}: {n}' for kw, n in zip(ud.DIRS_ORDER_KWS, result.moves_count))
             print(f'\n{ud.INFO_LOG_KW} Перемещений: {result.moves_count.sum()} ({moves_str}), стоимость: {result.cost}')
-            print(f'{ud.INFO_LOG_KW} Фишек на своих местах: {result.placed} из {field.size-1}')
+            print(f'{ud.INFO_LOG_KW} Фишек на своих местах: {result.placed} из {field.size - 1}')
             print(f'{ud.INFO_LOG_KW} Целевая функция F = {ud.TILE_REWARD} * {result.placed} - {result.cost} = {result.target}')
         else:
             raise ValueError(help_msg)

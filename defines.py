@@ -108,7 +108,7 @@ ERROR_LOG_KW = Fore.RED + '[ОШИБКА]'
 ROOT = Path(__file__).resolve().parents[0]  # директория со всеми исходниками решателя
 
 
-def solver_digest(str_len=7):
+def solver_digest(str_len=None):
     """Возвращает отпечаток кода штатного решателя, одинаковый для LF и CRLF"""
     digest = hashlib.sha256(usedforsecurity=False)
     for name in SOLVER_FILES:
