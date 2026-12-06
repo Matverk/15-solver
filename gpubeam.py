@@ -138,6 +138,16 @@ def available():
         return False
 
 
+def memory_bytes():
+    """Объём памяти видеокарты в байтах - тот же, что предел кэша CuPy (_limit_memory); по нему solver сужает луч,
+    который не помещается (_gpu_fit_width). В симуляторе и без CuPy - None. Флаг ожидания без занятого ядра
+    (_blocking_sync) ставится до первого обращения к контексту, как при создании луча"""
+    if SIM or xp is None:
+        return None
+    _blocking_sync()
+    return int(xp.cuda.Device().mem_info[1])
+
+
 def release():
     """Возвращает драйверу свободные блоки кэша памяти CuPy (после ошибки видеокарты, solver._release_gpu).
     Занятые массивы не трогаются. В симуляторе кэша нет. Возвращает список ошибок освобождения блоков.

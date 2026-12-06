@@ -1,5 +1,6 @@
 """Тесты решателя. Запуск из корня репозитория: python -m unittest discover tests"""
 from contextlib import redirect_stderr
+import inspect
 import io
 import math
 import multiprocessing
@@ -641,6 +642,60 @@ class TestBeam(unittest.TestCase):
                     runs.append(board.moves)
                 self.assertGreater(len(runs[0]), 0)
                 self.assertEqual(runs[1], runs[0])
+
+    def test_gpu_fit_width(self):
+        """Луч на видеокарте, который не помещается в её память за вычетом GPU_MEMORY_RESERVE, сужается до наибольшей
+        ширины, которая помещается. Если помещается - ширина та же; если объём неизвестен (симулятор, подменённый
+        бэкенд, отказ драйвера) или не помещается даже ширина 1 - тоже: выделение откажет, как без подбора"""
+        rows = cols = 20
+        cells, zones = rows * cols, -(-rows // sv.BEAM_ZONE) * -(-cols // sv.BEAM_ZONE)
+        card = 2 * 2**30
+        backend = mock.Mock()
+        backend.memory_bytes.return_value = card
+        budget = card - sv.GPU_MEMORY_RESERVE
+        with mock.patch.object(sv, 'gpu_backend', return_value=backend):
+            fit, memory = sv._gpu_fit_width(1_000_000, cells, rows, cols, zones)
+            self.assertEqual(memory, card)
+            self.assertLess(fit, 1_000_000)
+            self.assertLessEqual(sv.gpu_beam_bytes(cells, rows, cols, fit, zones), budget)
+            self.assertGreater(sv.gpu_beam_bytes(cells, rows, cols, fit + 1, zones), budget)
+            self.assertEqual(sv._gpu_fit_width(fit, cells, rows, cols, zones), (fit, card))
+            backend.memory_bytes.return_value = 2**20
+            self.assertEqual(sv._gpu_fit_width(1_000_000, cells, rows, cols, zones), (1_000_000, 2**20))
+            for memory in (None, mock.Mock()):
+                backend.memory_bytes.return_value = memory
+                self.assertEqual(sv._gpu_fit_width(1_000_000, cells, rows, cols, zones), (1_000_000, None))
+            backend.memory_bytes.side_effect = RuntimeError('отказ драйвера')
+            self.assertEqual(sv._gpu_fit_width(1_000_000, cells, rows, cols, zones), (1_000_000, None))
+
+    def test_gpu_beam_narrowed_to_memory(self):
+        """beam(..., gpu=True) передаёт лучу на видеокарте суженную ширину: квота зоны и ширина к сроку (until) -
+        от неё, а о сужении сообщается (из работника без журнала хода решения - в stderr)"""
+        field = random_field(random.Random(5), 20, 20)
+        rows, cols = field.shape
+        zones = -(-rows // sv.BEAM_ZONE) * -(-cols // sv.BEAM_ZONE)
+        backend = mock.Mock(MAXLINE=128)
+        backend.memory_bytes.return_value = sv.GPU_MEMORY_RESERVE + sv.gpu_beam_bytes(rows * cols, rows, cols, 6000,
+                                                                                       zones)
+        seen, signature = {}, inspect.signature(sv._gpu_levels)     # до подмены _gpu_levels
+
+        def levels(*args, **kw):
+            bound = signature.bind(*args, **kw)
+            seen.update(width=bound.arguments['width'], cap=bound.arguments['cap'], adapt=bound.arguments['adapt'])
+            return bound.arguments['best']
+
+        errors = io.StringIO()
+        with mock.patch.object(sv, 'gpu_ready', return_value=True), \
+                mock.patch.object(sv, 'gpu_backend', return_value=backend), \
+                mock.patch.object(sv, '_gpu_levels', levels), mock.patch.object(sv, 'progress', None), \
+                redirect_stderr(errors):
+            sv.beam(sv.Board(field, np.array([1, 1, 1, 1])), states=10**12, max_width=20_000, spread=32, gpu=True,
+                    until=(time.monotonic() + 10**6, 20_000, 10_000))
+        self.assertEqual(seen['width'], 6000)
+        self.assertEqual(seen['cap'], 6000 // 32)
+        self.assertEqual(seen['adapt'][1:3], (6000, 6000))
+        self.assertIn('луч сужен под память карты', errors.getvalue())
+        self.assertIn('ширина 20000 -> 6000', errors.getvalue())
 
     def test_beam_commit(self):
         """Общее начало путей beam, записанное ходами (_commit_parents, здесь - после каждой пачки ходов: по
