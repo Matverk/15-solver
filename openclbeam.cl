@@ -394,46 +394,53 @@ __kernel void k_used(__global long *WI, __global const long *SI, __global const 
     }
 }
 
-/* Одна группа распределяет свободные строки между запросами копий в порядке
-   номеров потомков. Массив W_FREE читают потоки, отличные от записавших его. */
-__kernel void k_rows(__global long *WI, __global const long *SI, __global long *info, int width) {
-    __local int used_before[GROUP_CAP], copy_before[GROUP_CAP];
-    int tid = get_local_id(0), threads = get_local_size(0);
-    int chunk = (width + threads - 1) / threads, lo = tid * chunk, hi = min(lo + chunk, width);
-    int u = 0, c = 0;
-    for (int r = lo; r < hi; ++r) {
-        u += STATE(WI, W_USED, r);
-        c += STATE(WI, W_COPY, r);
-    }
-    used_before[tid] = u;
-    copy_before[tid] = c;
+/* Раздача строк потомкам, как в gpubeam: в каждой группе - включающие суммы W_USED и W_COPY (в строках C_OK
+   и C_CUM: после отбора они свободны до следующего хода), суммы групп - в used_totals и copy_totals.
+   Прежний k_rows шёл одной группой и занимал до четверти хода. */
+__kernel void k_rows_scan(__global const long *WI, __global long *CI, __global int *used_totals,
+                          __global int *copy_totals, int width) {
+    __local int used[GROUP_CAP], copies[GROUP_CAP];
+    int lane = get_local_id(0), r = get_global_id(0), group_size = get_local_size(0);
+    used[lane] = r < width ? (int)STATE(WI, W_USED, r) : 0;
+    copies[lane] = r < width ? (int)STATE(WI, W_COPY, r) : 0;
     barrier(CLK_LOCAL_MEM_FENCE);
-    if (tid == 0) {
-        int used = 0, copies = 0;
-        for (int t = 0; t < threads; ++t) {
-            int a = used_before[t], b = copy_before[t];
-            used_before[t] = used;
-            copy_before[t] = copies;
-            used += a;
-            copies += b;
-        }
-        info[NCOPY] = copies;
+    for (int gap = 1; gap < group_size; gap *= 2) {
+        int u = lane >= gap ? used[lane-gap] : 0, c = lane >= gap ? copies[lane-gap] : 0;
+        barrier(CLK_LOCAL_MEM_FENCE);
+        used[lane] += u;
+        copies[lane] += c;
+        barrier(CLK_LOCAL_MEM_FENCE);
     }
-    barrier(CLK_LOCAL_MEM_FENCE);
-    u = used_before[tid];
-    for (int r = lo; r < hi; ++r) {
-        if (STATE(WI, W_USED, r)) ++u;
-        else STATE(WI, W_FREE, r - u) = r;
+    if (r < width) {
+        CAND(CI, C_OK, r) = used[lane];
+        CAND(CI, C_CUM, r) = copies[lane];
     }
-    barrier(CLK_GLOBAL_MEM_FENCE);
-    c = copy_before[tid];
-    for (int s = lo; s < min(hi, (int)info[TAKEN]); ++s) {
-        if (STATE(WI, W_COPY, s)) {
-            STATE(WI, W_NEW_ROW, s) = STATE(WI, W_FREE, c);
-            STATE(WI, W_CL, c++) = s;
-        } else {
-            STATE(WI, W_NEW_ROW, s) = STATE(SI, S_ROW, STATE(WI, W_LINK, s) >> 2);
-        }
+    if (lane == group_size - 1) {
+        used_totals[get_group_id(0)] = used[lane];
+        copy_totals[get_group_id(0)] = copies[lane];
+    }
+}
+
+/* Строки, не занятые первыми потомками, - по порядку в W_FREE (used_totals - начала групп после scan_totals). */
+__kernel void k_free(__global long *WI, __global const long *CI, __global const int *used_totals, int width) {
+    int r = get_global_id(0);
+    if (r < width && !STATE(WI, W_USED, r))
+        STATE(WI, W_FREE, r - (CAND(CI, C_OK, r) + used_totals[get_group_id(0)])) = r;
+}
+
+/* Потомкам с копией строки - свободные строки по порядку (W_NEW_ROW; эти потомки подряд - в W_CL, их число -
+   info[NCOPY]), остальным - строка родителя (copy_totals - начала групп после scan_totals). */
+__kernel void k_assign(__global long *WI, __global const long *SI, __global const long *CI,
+                       __global const int *copy_totals, __global long *info, int width) {
+    int s = get_global_id(0);
+    if (s == width - 1) info[NCOPY] = CAND(CI, C_CUM, s) + copy_totals[get_group_id(0)];
+    if (s >= info[TAKEN]) return;
+    if (STATE(WI, W_COPY, s)) {
+        int c = (int)(CAND(CI, C_CUM, s) + copy_totals[get_group_id(0)]) - 1;
+        STATE(WI, W_NEW_ROW, s) = STATE(WI, W_FREE, c);
+        STATE(WI, W_CL, c) = s;
+    } else {
+        STATE(WI, W_NEW_ROW, s) = STATE(SI, S_ROW, STATE(WI, W_LINK, s) >> 2);
     }
 }
 

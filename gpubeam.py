@@ -543,50 +543,30 @@ def k_used(WI, SI, info):
 
 
 @cuda.jit(cache=not SIM)
-def k_rows(WI, SI, info):
-    """Один блок: свободные строки (не занятые первыми потомками) по порядку - потомкам, которым нужна копия строки
-    родителя (W_NEW_ROW; эти потомки подряд - в W_CL, их число - info[NCOPY]), остальным - строка родителя"""
-    tid = cuda.threadIdx.x
-    T = cuda.blockDim.x
-    W = WI.shape[1]
-    used_before = cuda.shared.array(1024, np.int64)
-    copy_before = cuda.shared.array(1024, np.int64)
-    chunk = (W + T - 1) // T
-    lo = tid * chunk
-    hi = min(lo + chunk, W)
-    u = 0
-    c = 0
-    for r in range(lo, hi):
-        u += WI[W_USED, r]
-        c += WI[W_COPY, r]
-    used_before[tid] = u
-    copy_before[tid] = c
-    cuda.syncthreads()
-    if tid == 0:
-        su = 0
-        sc = 0
-        for t in range(T):
-            a, b = used_before[t], copy_before[t]
-            used_before[t], copy_before[t] = su, sc
-            su += a
-            sc += b
-        info[NCOPY] = sc
-    cuda.syncthreads()
-    u = used_before[tid]
-    for r in range(lo, hi):
-        if WI[W_USED, r] == 0:
-            WI[W_FREE, r - u] = r
-        else:
-            u += 1
-    cuda.syncthreads()
-    c = copy_before[tid]
-    for s in range(lo, min(hi, info[TAKEN])):
-        if WI[W_COPY, s] != 0:
-            WI[W_NEW_ROW, s] = WI[W_FREE, c]
-            WI[W_CL, c] = s
-            c += 1
-        else:
-            WI[W_NEW_ROW, s] = SI[S_ROW, WI[W_LINK, s] >> 2]
+def k_free(WI, CI):
+    """Строки, не занятые первыми потомками, - по порядку в W_FREE. CI[C_OK, r] - сколько строк до r включительно
+    заняты (Beam._level: префиксная сумма W_USED)"""
+    r = cuda.grid(1)
+    if r < WI.shape[1] and WI[W_USED, r] == 0:
+        WI[W_FREE, r - CI[C_OK, r]] = r
+
+
+@cuda.jit(cache=not SIM)
+def k_assign(WI, SI, CI, info):
+    """Потомкам, которым нужна копия строки родителя, - свободные строки по порядку (W_NEW_ROW; эти потомки подряд -
+    в W_CL, их число - info[NCOPY]), остальным - строка родителя. CI[C_CUM, s] - сколько потомков до s включительно
+    с копией (Beam._level: префиксная сумма W_COPY)"""
+    s = cuda.grid(1)
+    if s == 0:
+        info[NCOPY] = CI[C_CUM, WI.shape[1] - 1]
+    if s >= info[TAKEN]:
+        return
+    if WI[W_COPY, s] != 0:
+        c = CI[C_CUM, s] - 1
+        WI[W_NEW_ROW, s] = WI[W_FREE, c]
+        WI[W_CL, c] = s
+    else:
+        WI[W_NEW_ROW, s] = SI[S_ROW, WI[W_LINK, s] >> 2]
 
 
 @cuda.jit(cache=not SIM)
@@ -791,6 +771,8 @@ class Beam:
         self.TKU = self.TKI.view(np.uint64)
         self.IDX = xp.zeros(L, np.int64)
         self.WI = xp.zeros((NWI, W), np.int64)
+        # префиксные суммы раздачи строк (_level) - в строках C_OK и C_CUM: после отбора они свободны до следующего хода
+        self.row_sums = ((self.WI[W_USED], self.CI[C_OK, :W]), (self.WI[W_COPY], self.CI[C_CUM, :W]))
         self.par = xp.zeros((batch_max, W), np.uint32)
         self.plen = xp.zeros(batch_max, np.int64)
         self.mark = None
@@ -891,7 +873,12 @@ class Beam:
         # строки потомков: первый берёт строку родителя, остальные - копии в свободных строках
         k_used[_grid(W), TPB](WI, SI, info)
         if mark: mark('used')
-        k_rows[1, BEST_TPB](WI, SI, info)
+        # Раздача строк - префиксные суммы W_USED и W_COPY по всей карте и два ядра. Прежний k_rows шёл одним блоком
+        # (на одном мультипроцессоре) и занимал до четверти хода: axes15 - 536 мкс из 2 010, 20 x 20 - 1 792 из 7 153
+        for flags, sums in self.row_sums:
+            xp.cumsum(flags, out=sums)
+        k_free[_grid(W), TPB](WI, CI)
+        k_assign[_grid(W), TPB](WI, SI, CI, info)
         if mark: mark('rows')
         lines = self.S64.shape[1] + self.LR.shape[1] + self.LC.shape[1]
         k_copy[(_grid(lines), min(W, COPY_BLOCKS)), (TPB, 1)](WI, SI, d['S64'], d['LR'], d['LC'], d['RK'], d['CK'],
