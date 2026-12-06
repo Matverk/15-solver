@@ -1472,9 +1472,17 @@ class TestBigVariants(unittest.TestCase):
     def test_normal_gpu_mid_plan(self):
         """В обычном режиме на плотном поле, где полная сборка окупается, при пуле и сроке больше 15 минут идут те же
         широкие поиски на видеокарте, что и с -f (до 25 x 25 - пара, дальше один), вместо варианта по скорости.
-        Остальной план прежний. От REACH_MIN_CELLS клеток - только если полная сборка окупается и в ценах из файла
+        Остальной план прежний, только поиска по близким фишкам на процессоре на полях до REACH_CPU_GPU_MAX_CELLS
+        клеток нет. От REACH_MIN_CELLS клеток - только если полная сборка окупается и в ценах из файла
         (_full_pays), иначе на видеокарте остаётся поиск по близким фишкам."""
         rng = random.Random(21226)
+
+        def gpu_side(field, cpu_plan):
+            """План без видеокарты, каким он остаётся с ней: без reach на процессоре до REACH_CPU_GPU_MAX_CELLS"""
+            if field.size > sv.REACH_CPU_GPU_MAX_CELLS:
+                return cpu_plan
+            return [t for t in cpu_plan if t[0] != 'reach']
+
         for rows, cols in ((12, 12), (15, 15), (12, 19), (19, 21), (20, 20), (30, 30), (40, 40)):
             field = next(f for f in (random_field(rng, rows, cols) for _ in range(20)) if ch.is_solvable(f))
             for prices in ((1, 1, 1, 1), (0, 6, 1, 3), (3, 7, 11, 2)):
@@ -1491,7 +1499,8 @@ class TestBigVariants(unittest.TestCase):
                     auto = [t for t in cpu if t[0] == 'rounds' and t[1][5:6] in ((sv.ROUNDS_AUTO,), (sv.ROUNDS_AUTO_MORE,))]
                     self.assertEqual(len(auto), 2)
                     self.assertEqual([t for t in plan if t not in cpu], forced)
-                    self.assertEqual([t for t in plan if t not in forced], [t for t in cpu if t not in auto])
+                    self.assertEqual([t for t in plan if t not in forced],
+                                     [t for t in gpu_side(field, cpu) if t not in auto])
                     if field.size > sv.GPU_MID_PAIR_MAX_CELLS:
                         self.assertEqual(len(forced), 1)
                         self.assertIsNone(pair)
@@ -1505,7 +1514,8 @@ class TestBigVariants(unittest.TestCase):
                     for options in ({'parallel': False}, {'seconds': 900}, {'seconds': None}, {'full': False}):
                         self.assertEqual([t for t in self.large_plan(field, force=False, prices=prices, **options)
                                           if t[0] != 'reach_gpu'],
-                                         self.large_plan(field, force=False, gpu=False, prices=prices, **options))
+                                         gpu_side(field, self.large_plan(field, force=False, gpu=False,
+                                                                         prices=prices, **options)))
 
     def test_widest_mid_beam_fits_one_opencl_buffer(self):
         """Таблица бывших расположений самого широкого луча занимает 2 ГиБ: 4 ГиБ не поместились бы в буфер."""
@@ -1638,6 +1648,28 @@ class TestBigVariants(unittest.TestCase):
         self.assertTrue(calls[1][1]['gpu'])
         self.assertLess(time.monotonic(), calls[1][1]['until'])
         self.assertLess(abs(calls[1][1]['until'] - until), 5)
+
+    def test_reach_cpu_with_gpu(self):
+        """Поиск по близким фишкам на процессоре при работающей видеокарте (REACH_CPU_GPU_MAX_CELLS): без -f на поле
+        30 x 30 его нет, на 88 x 88 - есть, с -f на 88 x 88 - нет; без видеокарты он везде, где шёл"""
+        rng = random.Random(9)
+        costs = np.array([1, 1, 1, 1])
+        reach = []
+
+        def capture(field, costs, tasks, pool=None, on_result=None):
+            reach.append([args for _, _, args in tasks if args[0] == 'reach'])
+            return [[None] for _ in tasks]
+
+        by_steps = [('reach', steps) for steps in sv.REACH_STEPS[::-1]]
+        mid, big = random_field(rng, 30, 30), random_field(rng, 88, 88)
+        for ready in (False, True):
+            for field, force, kept in ((mid, False, not ready), (big, False, True), (big, True, not ready)):
+                del reach[:]
+                with self.subTest(ready=ready, cells=field.size, force=force), \
+                        mock.patch.object(sv, '_run', side_effect=capture), \
+                        mock.patch.object(sv, 'gpu_ready', lambda: ready), mock.patch.object(sv, '_force', force):
+                    sv._solve_candidates(field, costs, force, True, None)
+                    self.assertEqual([r for r in reach if r], [by_steps] if kept else [])
 
     def test_gpu_reach(self):
         """Поиск по близким фишкам на видеокарте: название, а ошибка видеокарты - без его решений"""

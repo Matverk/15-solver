@@ -273,6 +273,18 @@ REACH_SHARE = 0.85
 # на видеокарте (если она не занята вариантом поисков по очереди) - ещё вариант с самым дальним reach, луч -
 # до GPU_REACH_STATES / клеток (память видеокарты: 100 x 100 - 64 000 строк по 20 КБ, около 1,3 ГБ)
 GPU_REACH_STATES = 640_000_000
+# При работающей видеокарте (gpu_ready) поиск по близким фишкам на процессоре не идёт с -f (там он только от
+# REACH_FULL_MIN_CELLS клеток) и без -f на полях до REACH_CPU_GPU_MAX_CELLS клеток. В записях прогонов -t 1800/3540
+# -mp 8 с RTX 5070 Ti (01-05.12.2026) он там ни разу не дал лучшего пути: с -f на in90, in100, dense100, patch100_02,
+# new100 (18 прогонов) был хуже и остальных задач процессора, без -f на 20 x 20, r25x25, in30, split22, dense20_skew
+# и patch32 - хуже лучшего пути. А шёл до доли REACH_SHARE оставшегося времени и кончался последним: in30 без -f -
+# к 1504 с при лучшем пути к 688 с, in100 -f - к 3252 с при 2121 с. Без него (CUDA, 06.12.2026, поверх e3d0d24):
+# in30 без -f - тот же ответ, 1468 -> 630 с; 20 x 20 1/1/1/1 без -f - тот же, 972 -> 264 с (OpenCL - тот же);
+# r25x25 без -f - тот же, 1544 -> 493 с; patch100_02 -f - тот же, 186 -> 169 с; in100 -f - 3534 -> 2819 с, F -52 617
+# -> -54 929 (победил тот же вариант с поиском на видеокарте к сроку, иначе шедшим по времени; пользователь решил
+# это падение не учитывать). Без -f на in90 и in95r он выигрывал (71-76 тыс. против 30-73 тыс.), там он остаётся,
+# как и без видеокарты
+REACH_CPU_GPU_MAX_CELLS = 32 * 32
 # распутывание почти собранного поля (unwind): оно пробуется, если фишки смещены от мест в среднем не больше
 # чем на UNWIND_MAX_SHIFT клеток (у поля, перемешанного случайными ходами от собранного, - 1-2 клетки,
 # у случайного поля 10 x 10 - около 6,6) и не больше доли UNWIND_REL_SHIFT от среднего смещения
@@ -2335,7 +2347,9 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     if field.size >= REACH_MIN_CELLS and (partial or field.size >= REACH_FULL_MIN_CELLS):
         if gpu_ready() and not any(p[1] == 'rounds' and p[2][-1] is True for p in plan):
             plan.append(('Лучевой поиск по близким фишкам', 'reach_gpu', max(REACH_STEPS)))
-        plan += [('Лучевой поиск по близким фишкам', 'reach', steps) for steps in REACH_STEPS[::-1]]
+        # Изменено ради времени прогона: с видеокартой на процессоре - не везде (REACH_CPU_GPU_MAX_CELLS)
+        if not (gpu_ready() and (_force or field.size <= REACH_CPU_GPU_MAX_CELLS)):
+            plan += [('Лучевой поиск по близким фишкам', 'reach', steps) for steps in REACH_STEPS[::-1]]
     if all_methods or partial and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
     if (keep > 1 and pool is not None and search_costs is not None and field.size <= BEAM_MAX_CELLS
