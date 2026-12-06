@@ -854,6 +854,72 @@ class TestBeam(unittest.TestCase):
             self.assertFalse(tables.any())
             self.assertIs(sv._CodeSet(2000).tables, tables)
 
+    @unittest.skipIf(sv.fastbeam is None, 'нет numba')
+    def test_code_set_fit(self):
+        """Таблицы под большую ширину (fit): хеши обоих поколений находятся и после роста, других нет, новые
+        добавляются как обычно, поколения сменяются как прежде; под ширину, которая уже помещается, - те же таблицы"""
+        rng = np.random.default_rng(8)
+        codes = np.unique(rng.integers(1, 2**63, 30_000, dtype=np.int64).astype(np.uint64))
+        other = np.setdiff1d(rng.integers(1, 2**63, 1000, dtype=np.int64).astype(np.uint64), codes)
+        old, new, more = np.array_split(codes, 3)
+        with mock.patch.object(sv, 'BEAM_SEEN_GENERATION', 4), mock.patch.object(sv._CodeSet, 'spare', None):
+            seen = sv._CodeSet(100)
+            seen.add(old)
+            seen.level(4)       # новое поколение: old - в прошлом
+            seen.add(new)
+            tables = seen.tables
+            self.assertFalse(seen.fit(100))
+            self.assertIs(seen.tables, tables)
+            self.assertTrue(seen.fit(20_000))
+            self.assertGreaterEqual(seen.tables.shape[1] * seen.LOAD, 5 * 20_000)
+            self.assertTrue(seen.contains(old).all())
+            self.assertTrue(seen.contains(new).all())
+            self.assertFalse(seen.contains(other).any())
+            seen.add(more)
+            self.assertTrue(seen.contains(more).all())
+            seen.level(8)       # позапрошлое поколение (old) забывается
+            self.assertFalse(seen.contains(old).any())
+            self.assertTrue(seen.contains(new).all() and seen.contains(more).all())
+
+    @unittest.skipIf(sv.fastbeam is None, 'нет numba')
+    def test_beam_until_tables_grow(self):
+        """Луч с шириной к сроку: таблицы бывших расположений сначала - под начальную ширину и растут вместе с ней
+        (_CodeSet.fit), а ходы те же, что с таблицами сразу под все строки S. Ширина - по числу ходов (100, потом
+        3000), по ходу за вызов fastbeam - чтобы не зависеть от замеров времени"""
+        rng = random.Random(8)
+        field, costs = random_field(rng, 12, 12), np.array([1, 1, 1, 1])
+        fit, grown = sv._CodeSet.fit, []
+
+        def spy(seen, width):
+            out = fit(seen, width)
+            grown.append(out)
+            return out
+
+        def step(adapt, done, states):
+            adapt.limit = 100 if done < 20 else 3000
+            return adapt.limit
+
+        class Whole(sv._CodeSet):
+            """Таблицы сразу под наибольшую ширину луча, как до fit"""
+            def __init__(self, width):
+                super().__init__(3000)
+
+        def moves(code_set):
+            board = sv.Board(field, costs)
+            with mock.patch.object(sv._CodeSet, 'spare', None), mock.patch.object(sv, '_CodeSet', code_set), \
+                    mock.patch.object(code_set, 'fit', spy), mock.patch.object(sv, 'FAST_BEAM_BATCH', 1), \
+                    mock.patch.object(sv._WidthAdapt, 'step', step):
+                sv.beam(board, states=10**9, max_width=3000, far=0.1, pull=1.0, even=True,
+                        until=(time.monotonic() + 86400, 100, 50))
+            return board.moves
+
+        whole = moves(Whole)
+        self.assertNotIn(True, grown)
+        grown.clear()
+        self.assertEqual(moves(sv._CodeSet), whole)
+        self.assertIn(True, grown)
+        self.assertGreater(len(whole), 20)
+
 
 class TestMiddle(unittest.TestCase):
     def test_middle(self):

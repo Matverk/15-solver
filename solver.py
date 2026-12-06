@@ -3858,14 +3858,36 @@ class _CodeSet:
     spare = None        # обнулённые таблицы прошлого поиска
 
     def __init__(self, width):
-        bits = 16
-        while (1 << bits) * self.LOAD < (BEAM_SEEN_GENERATION + 1) * width:
-            bits += 1
+        # Изменено ради интеграции fit: размер таблиц считает _table_bits (то же правило, вынесено из __init__)
+        bits = self._table_bits(width)
         tables, _CodeSet.spare = _CodeSet.spare, None
         if tables is None or tables.shape[1] != 1 << bits:
             tables = None
             tables = np.zeros((2, 1 << bits), np.uint64)
         self.tables, self.bits, self.cur = tables, bits, 0
+
+    @classmethod
+    def _table_bits(cls, width):
+        """Двоичный логарифм числа мест в каждой таблице под width хешей на ход: BEAM_SEEN_GENERATION + 1 ходов
+        заполняют её не больше чем на LOAD (не меньше 2^16 мест)"""
+        bits = 16
+        while (1 << bits) * cls.LOAD < (BEAM_SEEN_GENERATION + 1) * width:
+            bits += 1
+        return bits
+
+    def fit(self, width):
+        """Таблицы - не меньше, чем под width хешей на ход. У луча с шириной к сроку (_fast_levels) таблицы
+        сначала - под начальную ширину, а не под все строки S, и растут вместе с шириной: иначе при ширине около
+        6 тыс. (reach на 30 x 30) они занимали 1 ГиБ и не помещались ни в какой кэш. Хеши обоих поколений
+        переносятся в новые таблицы (fastbeam.regrow), множество то же. Выход: True, если таблицы стали больше
+        (тогда решето fastbeam нужно построить заново)"""
+        bits = self._table_bits(width)
+        if bits <= self.bits:
+            return False
+        tables = np.zeros((2, 1 << bits), np.uint64)
+        fastbeam.regrow(self.tables, tables, np.uint64(64 - bits))
+        self.tables, self.bits = tables, bits
+        return True
 
     def release(self):
         """Множество больше не нужно: таблицы, снова из нулей, - следующему"""
@@ -4294,7 +4316,8 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     np.bitwise_xor.at(CK[0], cell_c[a], zs[a])
     memo = _LineMemo()
     BACK = np.array([-1], np.int64)
-    seen = _CodeSet(width) if not gpu else None     # на видеокарте - свои таблицы
+    # на видеокарте - свои таблицы; с шириной к сроку (adapt) - сначала под начальную ширину (_CodeSet.fit)
+    seen = _CodeSet(width if adapt is None else adapt[1]) if not gpu else None
     if seen:
         seen.add(C)
     parents = []    # по ходам: номер родителя в прошлом уровне * 4 + направление хода свободной клетки
@@ -4566,7 +4589,8 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
     """Ходы beam в машинном коде (fastbeam.levels) пачками, между пачками - проверка предела времени (_late) и числа
     ходов levels (None - без него); пачка растёт, пока идёт меньше 5 мс. Родители и направления ходов добавляются
     в parents (общее начало путей - в common, _commit_parents), расположения - в множество seen (поколения
-    сменяются, как в _CodeSet.level, в fastbeam). Ширина луча - строк S, а если adapt (beam(..., until)) - меняется:
+    сменяются, как в _CodeSet.level, в fastbeam; с adapt таблицы растут вместе с шириной, _CodeSet.fit).
+    Ширина луча - строк S, а если adapt (beam(..., until)) - меняется:
     через каждые BEAM_ADAPT_SECONDS секунд - столько, чтобы оставшиеся по плану ходы при замеренных секундах
     на расположение (_adapt_speed) кончились к сроку (с ней и наибольшее число расположений в зоне cap -
     ширина / spread), а срок прошёл - наименьшая.
@@ -4607,6 +4631,10 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
             batch = min(batch, levels - len(parents))
         if adapt:
             cap = adapt.cap(cap)
+            if seen.fit(limit):     # ширина выросла: таблицы бывших расположений больше, решето - заново
+                info[fastbeam.SHIFT] = 64 - seen.bits
+                sieve = np.zeros((2, seen.tables.shape[1] // 8), np.uint64)
+                fastbeam.sift(seen.tables, sieve)
         par, plen = np.empty((batch, width), np.uint32), np.zeros(batch, np.int64)
         t = time.perf_counter()
         fastbeam.levels(

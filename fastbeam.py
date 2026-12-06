@@ -107,6 +107,17 @@ def sift(tables, sieve):
 
 
 @njit(cache=True)
+def regrow(old, new, shift):
+    """Перенос хешей обоих поколений из таблиц old в таблицы new больше (место - старшие биты хеша, сдвиг shift),
+    как _put. Множество то же: хеш ищется по нему самому, а не по месту (solver._CodeSet.fit). Вход: таблицы old
+    и пустые new (2 x 2^k, uint64), shift = 64 - k. Выход: заполненные new"""
+    for g in range(2):
+        for i in range(old.shape[1]):
+            if old[g, i] != 0:
+                _put(new, g, shift, old[g, i])
+
+
+@njit(cache=True)
 def _settle(tables, sieve, g, shift, mixed, sel, taken):
     """В множество (поколение g) и его решето - хеши взятых на уровне потомков sel[:taken], как _CodeSet.add"""
     for s in range(taken):
@@ -311,7 +322,12 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PF
     blank = n - 1
     shift = np.uint64(info[SHIFT])
     v_pen, h_pen = cu + cd, cl + cr
-    big = 4 * width
+    # Изменено ради скорости: рабочие массивы хода были на все строки S (width). У луча с шириной к сроку (reach,
+    # ROUNDS_AUTO) строк S в десятки раз больше, чем расположений в уровне (reach на 30 x 30: 177 777 строк,
+    # ширина около 6 тыс.), и каждый вызов обнулял и заново занимал десятки МБ. Здесь хватает размера уровня
+    # в начале вызова (родители первого хода) и ширины lim: потомков не больше 4 на родителя, взятых - не больше lim
+    room = max(info[SIZE], lim)
+    big = 4 * room
     NP = np.empty(big, np.int64)
     ND = np.empty(big, np.int64)
     NZ = np.empty(big, np.int64)
@@ -333,18 +349,18 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PF
     spare_keys = np.empty(big, np.uint64)
     count = np.empty(2049, np.int64)
     merged = np.empty(big, np.int64)
-    sel = np.empty(width, np.int64)
-    new_row = np.empty(width, np.int64)
-    base = np.empty(width, np.int64)
-    fj = np.empty(width, np.int64)
-    fk = np.empty(width, np.int64)
+    sel = np.empty(room, np.int64)
+    new_row = np.empty(room, np.int64)
+    base = np.empty(room, np.int64)
+    fj = np.empty(room, np.int64)
+    fk = np.empty(room, np.int64)
     swap = np.full(6, -1, np.int64)
-    first = np.full(width, -1, np.int64)
-    used = np.zeros(width, np.bool_)
+    first = np.full(room, -1, np.int64)
+    used = np.zeros(width, np.bool_)    # по строкам S: занятая строка может быть любой из них
     zone_cnt = np.zeros(zone_of.max() + 1 if cap > 0 else 0, np.int64)
     tails = np.empty(max(rows, cols), np.int64)
     bits = 4
-    while (1 << bits) < 2 * width:
+    while (1 << bits) < 2 * room:
         bits += 1
     level_keys = np.zeros(1 << bits, np.uint64)     # хеши, взятые на уровне: с отметкой уровня mark
     level_marks = np.zeros(1 << bits, np.int64)
@@ -568,7 +584,10 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PF
             fj[s], fk[s] = NJ[sel[f]], NK[sel[f]]
         for p in range(m):
             first[p] = -1
-        used[:] = False
+        # Изменено ради скорости (как room выше): вместо обнуления всех строк S - только занятых первыми потомками
+        for s in range(taken):
+            if base[s] < 0:
+                used[new_row[s]] = False
         for s in range(taken):
             i = sel[s]
             rw = new_row[s]
