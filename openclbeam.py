@@ -25,7 +25,7 @@ _SCALARS = {
     'k_zone_hist': 3, 'k_zone_allow': 3, 'k_zone_filter': 3,
     'k_begin': 2, 'k_expand': 2, 'k_group_first': 2, 'k_ok': 3,
     'k_zone_start': 2, 'k_zone_cap': 3, 'k_select': 2, 'k_settle': 2,
-    'k_used': 1, 'k_rows': 1, 'k_copy': 3, 'k_best': 3,
+    'k_used': 1, 'k_rows_scan': 1, 'k_free': 1, 'k_assign': 1, 'k_copy': 3, 'k_best': 3,
     'sort_chunks': 3, 'merge_chunks': 4, 'scan_flags': 2, 'scan_totals': 1, 'add_totals': 2,
 }
 # На сколько частей для ядра разделены S и таблица посещённых. Для каждой из них в конце аргументов идут все части,
@@ -160,6 +160,7 @@ class Beam:
 
         self.n, self.rows, self.cols = len(start), len(LR0), len(LC0)
         self.width = self.limit = self.span = int(width)
+        self.zone_bound = self.width     # не больше расположений уровня по квотам зон (как в gpubeam)
         self.divert_depth, self.group_size = divert
         self.capacity = max(4, 3 * self.width)
         self.cap, self.stall, self.generation = int(cap), int(stall), int(generation)
@@ -233,6 +234,7 @@ class Beam:
         self.wi = self._buffer(8*w*8)
         self.orders = [self._buffer(l*8) for _ in range(3)]
         self.totals = self._buffer(_rounded(l, self.group)//self.group*4)
+        self.copy_totals = self._buffer(_rounded(w, self.group)//self.group*4)   # суммы групп W_COPY (_level)
         self.parents = self._buffer(self.batch_max*w*4)
         self.lengths = self._buffer(self.batch_max*8)
         self.queue.finish()
@@ -300,7 +302,8 @@ class Beam:
     def _level(self, slot, upper):
         """Запускает уровень с не более upper родителями; возвращает верхнюю границу размера нового уровня."""
         width, group = self.width, self.group
-        n = 3 * min(self.span, upper) if self.level_no else 4
+        # Кандидатов - не больше трёх на расположение, которое допускают ширина и квоты зон (gpubeam.Beam._level)
+        n = 3 * min(self.span, upper, self.zone_bound) if self.level_no else 4
         self.span = self.limit
         possible = min(self.limit, n)
         # k_rows выдаёт копиям наименьшие свободные номера. Даже если некоторые
@@ -340,10 +343,17 @@ class Beam:
         launch('k_select', max(width, n), order, self.ci, self.wi, self.info, n, width)
         if self.level_no + 1 == self.divert_depth:
             launch('k_divert', 1, order, self.ci, self.cb, self.wi, self.info, self.cap, self.group_size, n, width)
+        self.zone_bound = self.zone_count * self.cap if self.cap > 0 else width
         launch('k_settle', possible, self.wi, self.cu, self.tables[0], self.info, self.shift, width,
                *self.table_args)
         launch('k_used', width, self.wi, si, self.info, width)
-        launch('k_rows', group, self.wi, si, self.info, width)
+        # Раздача строк: суммы W_USED и W_COPY по группам, начала групп и два ядра (как в gpubeam.Beam._level)
+        launch('k_rows_scan', width, self.wi, self.ci, self.totals, self.copy_totals, width)
+        groups = _rounded(width, group) // group
+        launch('scan_totals', group, self.totals, groups)
+        launch('scan_totals', group, self.copy_totals, groups)
+        launch('k_free', width, self.wi, self.ci, self.totals, width)
+        launch('k_assign', width, self.wi, si, self.ci, self.copy_totals, self.info, width)
         row_threads = _rounded((self.n+3)//4 + self.rows + self.cols, group)
         # Ограничиваем пустые группы копирования, особенно на встроенном GPU с общей памятью.
         copy_rows = min(possible, max(1, self.copy_groups // (row_threads//group)))
