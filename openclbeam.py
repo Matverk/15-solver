@@ -160,6 +160,7 @@ class Beam:
 
         self.n, self.rows, self.cols = len(start), len(LR0), len(LC0)
         self.width = self.limit = self.span = int(width)
+        self.zone_bound = self.width     # не больше расположений уровня по квотам зон (как в gpubeam)
         self.divert_depth, self.group_size = divert
         self.capacity = max(4, 3 * self.width)
         self.cap, self.stall, self.generation = int(cap), int(stall), int(generation)
@@ -300,7 +301,8 @@ class Beam:
     def _level(self, slot, upper):
         """Запускает уровень с не более upper родителями; возвращает верхнюю границу размера нового уровня."""
         width, group = self.width, self.group
-        n = 3 * min(self.span, upper) if self.level_no else 4
+        # Кандидатов - не больше трёх на расположение, которое допускают ширина и квоты зон (gpubeam.Beam._level)
+        n = 3 * min(self.span, upper, self.zone_bound) if self.level_no else 4
         self.span = self.limit
         possible = min(self.limit, n)
         # k_rows выдаёт копиям наименьшие свободные номера. Даже если некоторые
@@ -340,6 +342,7 @@ class Beam:
         launch('k_select', max(width, n), order, self.ci, self.wi, self.info, n, width)
         if self.level_no + 1 == self.divert_depth:
             launch('k_divert', 1, order, self.ci, self.cb, self.wi, self.info, self.cap, self.group_size, n, width)
+        self.zone_bound = self.zone_count * self.cap if self.cap > 0 else width
         launch('k_settle', possible, self.wi, self.cu, self.tables[0], self.info, self.shift, width,
                *self.table_args)
         launch('k_used', width, self.wi, si, self.info, width)

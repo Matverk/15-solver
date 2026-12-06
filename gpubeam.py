@@ -757,6 +757,9 @@ class Beam:
         self.info[LIMIT] = width
         # ширина луча сейчас; до какой ширины бывает нынешний уровень (по ней - сколько кандидатов)
         self.limit = self.span = width
+        # сколько расположений может быть в нынешнем уровне по квотам зон (число зон * квота при отборе прошлого
+        # хода): уровень бывает намного уже луча, и кандидатов (L) тогда меньше (_level)
+        self.zone_bound = width
         self.info[BEST_H], self.info[BEST_G], self.info[BEST_LEVEL], self.info[BEST_I] = best
         cu, cd, cl, cr = costs
         prm = np.zeros(PRM, np.int64)
@@ -823,7 +826,10 @@ class Beam:
         return v
 
     def _level(self, slot):
-        W, L, d = self.width, 3 * self.span if self.level_no else 4, self.d
+        # Кандидатов - по три на расположение уровня: не больше нынешней ширины и квот зон. Места сверх 3 * размера
+        # уровня пустые (k_expand) и порядок остальных не меняют, а сортировки и ядра по ним шли зря: на axes15
+        # уровень - 25 зон * квота 3 992 = 99 800 при ширине 255 499, и две трети мест были пустыми
+        W, L, d = self.width, 3 * min(self.span, self.zone_bound) if self.level_no else 4, self.d
         self.span = self.limit
         mark = self.mark     # замер по шагам (tools/gpuprofile.py), обычно None
         A, B = self.level_no % 2, 1 - self.level_no % 2
@@ -878,6 +884,7 @@ class Beam:
         k_select[_grid(max(L, W)), TPB](order, CI, WI, info, L)
         if self.level_no + 1 == self.divert_depth:
             k_divert[1, 1](order, CI, CB, WI, info, self.cap, self.group_size, L)
+        self.zone_bound = len(self.zstart) * self.cap if self.cap > 0 else W
         if mark: mark('select')
         k_settle[_grid(W), TPB](WI, CU, d['tables'], info, self.shift)
         if mark: mark('settle')
