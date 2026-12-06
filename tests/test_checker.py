@@ -181,6 +181,22 @@ class TestFiles(unittest.TestCase):
                 os.remove(f.name)
             self.assertEqual(ch.check_order(field, costs, order).target, 499)
 
+    def test_digit_signs_not_numbers(self):
+        """Знак, который str.isdigit() считает цифрой, а int() не принимает (например, ²), в поле, ценах и ORDER -
+        ошибка формата с номером строки, а не сбой разбора"""
+        cases = [('DATA\nSIZE 2 3\n1 2 3\n4 = 5²\n/\n', 4),
+                 ('DATA\nSIZE 2 3\n1 2 3\n4 = 5\n/\nCOST\n1 1 1 1²\n/\n', 7),
+                 ('DATA\nSIZE 2 3\n1 2 3\n4 = 5\n/\nORDER\n5² L\n/\n', 7)]
+        for text, line in cases:
+            with self.subTest(line=line, text=text):
+                with tempfile.NamedTemporaryFile('wt', suffix='.txt', delete=False, encoding='utf-8') as f:
+                    f.write(text)
+                try:
+                    with self.assertRaisesRegex(ValueError, f'Неверный формат входа в строке {line}:'):
+                        process_input_data(f.name)
+                finally:
+                    os.remove(f.name)
+
 
 if __name__ == '__main__':
     unittest.main()

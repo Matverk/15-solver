@@ -192,7 +192,7 @@ def process_input_data(in_fpath):
                     if word_idx == 0 and word.isdigit():    # сначала идёт неотр. целое число (номер фишки)
                         try:
                             init_order.append([int(word), -1])
-                        except ValueError:
+                        except ValueError as e:
                             raise_invalid_input(l_idx, line, str(e))
                     elif word_idx == 1 and word in ud.DIRS_ORDER_KWS:   # потом ключевое слово направления
                         init_order[-1][1] = ud.strdir2int[word]
