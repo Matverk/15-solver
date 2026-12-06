@@ -12,12 +12,18 @@
 Видеокарта нужна с CUDA, пакеты: pip install numba-cuda[cu12] cupy-cuda12x. Без них available() - False, и solver
 ищет на процессоре. Для проверки без видеокарты: NUMBA_ENABLE_CUDASIM=1 - ядра идут в симуляторе numba на процессоре
 (медленно, только малые поля), вместо CuPy - numpy"""
+import ctypes
 import math
 import sys
 import numpy as np
 from numba import config, cuda
 
 import beamprefix
+
+try:
+    from cuda.bindings import driver as _driver     # прямой запуск ядер (_Launcher), ставится с numba-cuda[cu12]
+except ImportError:
+    _driver = None
 
 _mark_edge = cuda.jit(device=True, inline=True)(beamprefix.mark_edge)
 _mark_goal = cuda.jit(device=True, inline=True)(beamprefix.mark_goal)
@@ -780,6 +786,81 @@ def _host(a):
     return np.array(a) if SIM else xp.asnumpy(a)
 
 
+def _dim3(d):
+    """Размер сетки или блока ядра (число или кортеж до трёх чисел) - три числа для cuLaunchKernel"""
+    d = (d,) if isinstance(d, (int, np.integer)) else tuple(d)
+    return tuple(int(x) for x in d) + (1,) * (3 - len(d))
+
+
+class _Direct:
+    """Ядро с разобранными один раз аргументами - для запуска cuLaunchKernel. Массивы те же, что при разборе (ссылки
+    держатся здесь, адреса не меняются), числа подставляются при каждом запуске"""
+
+    def __init__(self, kernel, args):
+        """kernel - ядро numba, уже запущенное обычным путём с такими же аргументами args (так выбрана
+        и скомпилирована его версия). Ошибка (другая версия numba-cuda, неизвестный вид аргумента) - исключение,
+        тогда _Launcher запускает это ядро обычным путём"""
+        compiled = kernel.overloads[tuple(kernel.typeof_pyval(a) for a in args)]
+        self.handle = compiled._codelibrary.get_cufunc().handle
+        self.args = args
+        self.values, self.numbers = [], []
+        for i, (kind, value) in enumerate(zip(compiled.argument_types, args)):
+            flat = []
+            compiled._prepare_args(kind, value, 0, [], flat)    # как numba: у массива - 5 + 2 * ndim значений
+            if isinstance(value, (int, float, np.number)):
+                if len(flat) != 1 or not isinstance(flat[0], ctypes._SimpleCData):
+                    raise TypeError(f'число {value!r} разобрано как {flat!r}')
+                self.numbers.append((i, flat[0]))
+            else:
+                # у массива - указатели и размеры (meminfo, parent, size, itemsize, data, shape, strides) по 8 байт
+                flat = [x if isinstance(x, ctypes._SimpleCData) else
+                        (ctypes.c_int64 if x < 0 else ctypes.c_uint64)(x) for x in flat]
+            self.values += flat
+        self.params = (ctypes.c_void_p * len(self.values))(*map(ctypes.addressof, self.values))
+        self.address = ctypes.addressof(self.params)
+
+    def __call__(self, grid, block, args):
+        """Ставит ядро в очередь потока по умолчанию (как numba с stream=0). Выход - удалось ли"""
+        for i, value in self.numbers:
+            value.value = args[i]
+        (gx, gy, gz), (bx, by, bz) = _dim3(grid), _dim3(block)
+        err, = _driver.cuLaunchKernel(self.handle, gx, gy, gz, bx, by, bz, 0, 0, self.address, 0)
+        return err == _driver.CUresult.CUDA_SUCCESS
+
+
+class _Launcher:
+    """Запуск ядер луча: ядро(сетка, блок, *аргументы) вместо ядро[сетка, блок](*аргументы).
+    Обычный вызов numba каждый раз заново определяет типы аргументов, выбирает версию ядра и разбирает массивы:
+    около 22 мкс на запуск, а за ход их около двадцати. После синхронных сортировок thrust (и чтения разброса
+    рангов) очередь видеокарты пуста, и короткие ядра ждут процессор: на axes15 и dense48 время, освобождённое
+    правкой k_zone_filter, ушло в ожидание запусков. Прямой запуск через драйвер (cuLaunchKernel) с аргументами,
+    разобранными один раз (_Direct), - около 6 мкс: ход при разных ценах ходов короче на 6-21 % (axes15, dense48,
+    20 x 20), на остальных - на 1 %. Первый запуск ядра с данным набором массивов идёт обычным путём
+    (он же компилирует ядро), следующие - напрямую. Если разбор не удался или драйвер отказал в запуске, ядро и дальше
+    запускается обычным путём: numba сама сообщит об ошибке. В симуляторе и без cuda.bindings - всегда обычный путь.
+    Хранит ссылки на массивы, поэтому у каждого луча свой"""
+
+    def __init__(self):
+        self.ready = {}
+
+    def __call__(self, kernel, grid, block, *args):
+        key = (kernel,) + tuple(type(a) if isinstance(a, (int, float, np.number)) else id(a) for a in args)
+        direct = self.ready.get(key)
+        if direct:
+            try:
+                if direct(grid, block, args):
+                    return
+            except Exception:   # отказ до запуска (вид аргумента): ядро не поставлено в очередь
+                pass
+            self.ready[key] = False     # дальше - обычным путём
+        kernel[grid, block](*args)
+        if direct is None:
+            try:
+                self.ready[key] = _Direct(kernel, args) if not SIM and _driver is not None else False
+            except Exception:
+                self.ready[key] = False
+
+
 def _mix_host(c):
     with np.errstate(over='ignore'):
         k = c ^ (c >> _S33)
@@ -881,6 +962,7 @@ class Beam:
             ('ORD', self.CI[C_ORD]), ('BYZ', self.CI[C_BYZ]), ('O1', self.CI[C_O1]))}
         self.dSI = [_dev(x) for x in self.SI]
         self.dSC = [_dev(x) for x in self.SC]
+        self._go = _Launcher()     # запуск ядер луча (своих массивов у каждого луча)
 
     def set_limit(self, limit, cap):
         """Ширина луча со следующего хода - limit (не больше той, на которую отведена память), в зоне - не больше cap
@@ -910,15 +992,15 @@ class Beam:
         A, B = self.level_no % 2, 1 - self.level_no % 2
         SI, SI2, SC, SC2 = self.dSI[A], self.dSI[B], self.dSC[A], self.dSC[B]
         info, CI, CU, CB, WI = d['info'], d['CI'], d['CU'], d['CB'], d['WI']
-        k_begin[1, 1](info, self.stall, self.generation)
+        self._go(k_begin, 1, 1, info, self.stall, self.generation)
         if mark: mark('begin')
         if self.level_no > 0 and self.level_no % self.generation == 0:
             # новое поколение (k_begin): то же, что info[CUR], пока поиск не кончился
             self.cur = 1 - self.cur
             self.tables[self.cur].fill(0)
             if mark: mark('generation')
-        k_expand[_grid(L), TPB](d['S'], d['LR'], d['LC'], d['RK'], d['CK'], SI, SC, d['tables'], d['memo'], info,
-                                d['valid'], d['geo'], d['zob_blank'], d['prm'], d['fprm'], CI, CU, CB, L)
+        self._go(k_expand, _grid(L), TPB, d['S'], d['LR'], d['LC'], d['RK'], d['CK'], SI, SC, d['tables'], d['memo'],
+                 info, d['valid'], d['geo'], d['zob_blank'], d['prm'], d['fprm'], CI, CU, CB, L)
         if mark: mark('expand')
         # порядок отбора - по (оценка, стоимость, хеш, номер); до него - по (хеш, стоимость, номер): первые
         # из одинаковых хешей. Если стоимость у всех одна, по ней не сортируется
@@ -926,7 +1008,7 @@ class Beam:
         if self.same_g:
             self._sort('C', None, 'O1', L)
             if mark: mark('sort C')
-            k_group_first[_grid(L), TPB](rw['O1'][1], CU, CB, L)
+            self._go(k_group_first, _grid(L), TPB, rw['O1'][1], CU, CB, L)
             if mark: mark('group_first')
             self._sort('R', 'O1', 'ORD', L)
             if mark: mark('sort R')
@@ -936,54 +1018,54 @@ class Beam:
             # было четыре сортировки (стоимость, хеш, стоимость, ранг), а каждая стоит thrust не меньше 130-150 мкс
             self._sort('C', None, 'O1', L)
             if mark: mark('sort C')
-            k_group_min[_grid(L), TPB](rw['O1'][1], CI, CU, CB, L)
+            self._go(k_group_min, _grid(L), TPB, rw['O1'][1], CI, CU, CB, L)
             if mark: mark('group_first')
             if not self._rank_cost_order(L):
                 self._sort('G', 'O1', 'BYZ', L)
                 self._sort('R', 'BYZ', 'ORD', L)
             if mark: mark('sort R')
         order = rw['ORD'][1]
-        k_ok[_grid(L), TPB](order, CI, CB, d['geo'], L)
+        self._go(k_ok, _grid(L), TPB, order, CI, CB, d['geo'], L)
         if mark: mark('ok')
         if self.cap > 0:
             if self.zone_hist is None:
                 self._sort('ZK', None, 'BYZ', L)
-                k_zone_start[_grid(L), TPB](rw['BYZ'][1], CI, d['zstart'], L)
-                k_zone_cap[_grid(L), TPB](rw['BYZ'][1], CI, d['zstart'], self.cap, L)
+                self._go(k_zone_start, _grid(L), TPB, rw['BYZ'][1], CI, d['zstart'], L)
+                self._go(k_zone_cap, _grid(L), TPB, rw['BYZ'][1], CI, d['zstart'], self.cap, L)
             else:
                 segments = (L + ZONE_SEGMENT - 1) // ZONE_SEGMENT
-                k_zone_hist[segments, TPB](CI, self.zone_hist, L)
-                k_zone_allow[_grid(len(self.zstart)), TPB](self.zone_hist, segments, self.cap)
-                k_zone_filter[segments, TPB](CI, self.zone_hist, L)
+                self._go(k_zone_hist, segments, TPB, CI, self.zone_hist, L)
+                self._go(k_zone_allow, _grid(len(self.zstart)), TPB, self.zone_hist, segments, self.cap)
+                self._go(k_zone_filter, segments, TPB, CI, self.zone_hist, L)
             if mark: mark('zones')
         ok, cum = self._views(L)
         xp.cumsum(ok, out=cum)
         if mark: mark('cumsum ok')
-        k_select[_grid(max(L, W)), TPB](order, CI, WI, info, L)
+        self._go(k_select, _grid(max(L, W)), TPB, order, CI, WI, info, L)
         if self.level_no + 1 == self.divert_depth:
-            k_divert[1, 1](order, CI, CB, WI, info, self.cap, self.group_size, L)
+            self._go(k_divert, 1, 1, order, CI, CB, WI, info, self.cap, self.group_size, L)
         self.zone_bound = len(self.zstart) * self.cap if self.cap > 0 else W
         if mark: mark('select')
-        k_settle[_grid(W), TPB](WI, CU, d['tables'], info, self.shift)
+        self._go(k_settle, _grid(W), TPB, WI, CU, d['tables'], info, self.shift)
         if mark: mark('settle')
         # строки потомков: первый берёт строку родителя, остальные - копии в свободных строках
-        k_used[_grid(W), TPB](WI, SI, info)
+        self._go(k_used, _grid(W), TPB, WI, SI, info)
         if mark: mark('used')
         # Раздача строк - префиксные суммы W_USED и W_COPY по всей карте и два ядра. Прежний k_rows шёл одним блоком
         # (на одном мультипроцессоре) и занимал до четверти хода: axes15 - 536 мкс из 2 010, 20 x 20 - 1 792 из 7 153
         for flags, sums in self.row_sums:
             xp.cumsum(flags, out=sums)
-        k_free[_grid(W), TPB](WI, CI)
-        k_assign[_grid(W), TPB](WI, SI, CI, info)
+        self._go(k_free, _grid(W), TPB, WI, CI)
+        self._go(k_assign, _grid(W), TPB, WI, SI, CI, info)
         if mark: mark('rows')
         lines = self.S64.shape[1] + self.LR.shape[1] + self.LC.shape[1]
-        k_copy[(_grid(lines), min(W, COPY_BLOCKS)), (TPB, 1)](WI, SI, d['S64'], d['LR'], d['LC'], d['RK'], d['CK'],
-                                                              info)
+        self._go(k_copy, (_grid(lines), min(W, COPY_BLOCKS)), (TPB, 1), WI, SI, d['S64'], d['LR'], d['LC'], d['RK'],
+                 d['CK'], info)
         if mark: mark('copy')
-        k_apply[_grid(W), TPB](WI, d['S'], d['LR'], d['LC'], d['RK'], d['CK'], CI, CU, d['geo'], d['prm'], SI2, SC2,
-                               d['par'], slot, info, self.goal_hashes)
+        self._go(k_apply, _grid(W), TPB, WI, d['S'], d['LR'], d['LC'], d['RK'], d['CK'], CI, CU, d['geo'], d['prm'],
+                 SI2, SC2, d['par'], slot, info, self.goal_hashes)
         if mark: mark('apply')
-        k_best[1, BEST_TPB](SI2, info, d['plen'], slot, self.pull)
+        self._go(k_best, 1, BEST_TPB, SI2, info, d['plen'], slot, self.pull)
         if mark: mark('best')
         self.level_no += 1
 
@@ -994,7 +1076,7 @@ class Beam:
         не умещается в 63 бита (тогда - две сортировки). На dense48 ранги - около 7e11 с разбросом 2^29, стоимости -
         тоже 2^29: ключ - 58 бит"""
         blocks = min(_grid(L), 4 if SIM else RANGE_BLOCKS)
-        k_rank_range[blocks, TPB](self.d['CI'], self.d['CB'], self.d['RNG'], L)
+        self._go(k_rank_range, blocks, TPB, self.d['CI'], self.d['CB'], self.d['RNG'], L)
         part = _host(self.RNG[:, :blocks])
         rmin, rmax, gmin, gmax = int(part[0].min()), int(part[1].max()), int(part[2].min()), int(part[3].max())
         if rmin > rmax:     # новых кандидатов нет: порядок не важен
@@ -1003,12 +1085,12 @@ class Beam:
         if rshift + (rmax - rmin).bit_length() > 63:
             return False
         o1, ordr = self.rows['O1'], self.rows['ORD']
-        k_rank_key[_grid(L), TPB](o1[1], self.d['CI'], self.d['CB'], self.d['TKU'], L, rmin, gmin, rshift)
+        self._go(k_rank_key, _grid(L), TPB, o1[1], self.d['CI'], self.d['CB'], self.d['TKU'], L, rmin, gmin, rshift)
         if SIM:
             ordr[0][:L] = o1[0][:L][np.argsort(self.TKU[:L], kind='stable')]
         else:
             thrust.argsort(np.uint64, self.IDX.data.ptr, self.TKU.data.ptr, 0, [L])
-            k_compose[_grid(L), TPB](o1[1], self.d['IDX'], ordr[1], L)
+            self._go(k_compose, _grid(L), TPB, o1[1], self.d['IDX'], ordr[1], L)
         return True
 
     def _sort(self, key, order, out, L):
@@ -1023,12 +1105,12 @@ class Beam:
             return
         tmp, dtmp = (self.TKU, self.d['TKU']) if k.dtype == np.uint64 else (self.TKI, self.d['TKI'])
         if order is None:
-            k_copy_key[_grid(L), TPB](dk, dtmp, L)
+            self._go(k_copy_key, _grid(L), TPB, dk, dtmp, L)
             thrust.argsort(tmp.dtype, o.data.ptr, tmp.data.ptr, 0, [L])
         else:
-            k_gather[_grid(L), TPB](dk, self.rows[order][1], dtmp, L)
+            self._go(k_gather, _grid(L), TPB, dk, self.rows[order][1], dtmp, L)
             thrust.argsort(tmp.dtype, self.IDX.data.ptr, tmp.data.ptr, 0, [L])
-            k_compose[_grid(L), TPB](self.rows[order][1], self.d['IDX'], do, L)
+            self._go(k_compose, _grid(L), TPB, self.rows[order][1], self.d['IDX'], do, L)
 
     def run(self, batch):
         """До batch ходов (не больше batch_max). Возвращает (сделано ходов, поиск кончился, родители * 4 + ходы
