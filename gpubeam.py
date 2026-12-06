@@ -485,27 +485,44 @@ def k_zone_allow(hist, segments, cap):
 
 @cuda.jit(cache=not SIM)
 def k_zone_filter(CI, hist, n):
-    """В отрезке, где заканчивается квота, оставляет первые годные места зоны в исходном порядке."""
+    """В отрезке, где заканчивается квота, оставляет первые годные места зоны в исходном порядке. Места идут частями
+    по числу потоков блока: сколько мест зоны было в прошлых частях - в counts, внутри части - перебором. Прежде
+    каждое место перебирало все прошлые места отрезка (квадратичная работа: 103-125 мкс за ход на axes15 и in90)"""
     zones = cuda.shared.array(ZONE_SEGMENT, np.int32)
-    lane, segment = cuda.threadIdx.x, cuda.blockIdx.x
+    counts = cuda.shared.array(ZONE_BINS, np.int32)
+    lane, segment, T = cuda.threadIdx.x, cuda.blockIdx.x, cuda.blockDim.x
     start = segment * ZONE_SEGMENT
     length = min(ZONE_SEGMENT, n - start)
-    for pos in range(lane, length, cuda.blockDim.x):
+    for pos in range(lane, length, T):
         z = CI[C_ZK, start + pos]
         zones[pos] = -1 if z == BIG else z
+    for z in range(lane, hist.shape[1], T):
+        counts[z] = 0
     cuda.syncthreads()
-    for pos in range(lane, length, cuda.blockDim.x):
-        z = zones[pos]
-        if z >= 0:
-            left = hist[segment, z]
-            if left > 0:
-                for j in range(pos):
-                    if zones[j] == z:
-                        left -= 1
-                        if left == 0:
-                            break
-            if left == 0:
+    for first in range(0, length, T):
+        pos = first + lane
+        z = zones[pos] if pos < length else -1
+        left = hist[segment, z] if z >= 0 else -1
+        mine = 0       # у последнего места зоны в части - сколько их в части (иначе 0)
+        if left > 0:
+            before = counts[z]
+            mine = 1
+            for j in range(first, min(first + T, length)):
+                if zones[j] == z:
+                    if j < pos:
+                        before += 1
+                        mine += 1
+                    elif j > pos:
+                        mine = 0
+                        break
+            if before >= left:
                 CI[C_OK, start + pos] = 0
+        elif left == 0:
+            CI[C_OK, start + pos] = 0
+        cuda.syncthreads()
+        if mine:
+            counts[z] += mine
+        cuda.syncthreads()
 
 
 @cuda.jit(cache=not SIM)

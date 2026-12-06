@@ -280,24 +280,43 @@ __kernel void k_zone_allow(__global int *hist, int bins, int segments, int cap) 
     }
 }
 
-/* Только в граничном для зоны отрезке важен порядок отдельных мест. */
+/* Только в граничном для зоны отрезке важен порядок отдельных мест. Места идут частями по размеру группы:
+   сколько мест зоны было в прошлых частях - в counts, внутри части - перебором (как в gpubeam; прежде каждое
+   место перебирало все прошлые места отрезка). */
 __kernel void k_zone_filter(__global long *CI, __global const int *hist, int bins, int n, int width) {
-    __local int zones[ZONE_SEGMENT];
+    __local int zones[ZONE_SEGMENT], counts[ZONE_BINS];
     int lane = get_local_id(0), step = get_local_size(0), segment = get_group_id(0);
     int start = segment * ZONE_SEGMENT, length = min(ZONE_SEGMENT, n - start);
     for (int p = lane; p < length; p += step) {
         long z = CAND(CI, C_ZK, start + p);
         zones[p] = z == LONG_MAX ? -1 : (int)z;
     }
+    for (int z = lane; z < bins; z += step) counts[z] = 0;
     barrier(CLK_LOCAL_MEM_FENCE);
-    for (int p = lane; p < length; p += step) {
-        int z = zones[p];
-        if (z < 0) continue;
-        int left = hist[(size_t)segment * bins + z];
-        if (left > 0)
-            for (int j = 0; j < p; ++j)
-                if (zones[j] == z && --left == 0) break;
-        if (left == 0) CAND(CI, C_OK, start + p) = 0;
+    for (int first = 0; first < length; first += step) {
+        int p = first + lane, z = p < length ? zones[p] : -1;
+        int left = z >= 0 ? hist[(size_t)segment * bins + z] : -1;
+        int mine = 0;   /* у последнего места зоны в части - сколько их в части */
+        if (left > 0) {
+            int before = counts[z];
+            mine = 1;
+            for (int j = first; j < min(first + step, length); ++j) {
+                if (zones[j] != z) continue;
+                if (j < p) {
+                    ++before;
+                    ++mine;
+                } else if (j > p) {
+                    mine = 0;
+                    break;
+                }
+            }
+            if (before >= left) CAND(CI, C_OK, start + p) = 0;
+        } else if (left == 0) {
+            CAND(CI, C_OK, start + p) = 0;
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (mine) counts[z] += mine;
+        barrier(CLK_LOCAL_MEM_FENCE);
     }
 }
 
