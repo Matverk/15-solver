@@ -305,7 +305,7 @@ class Probe(gpubeam.Beam):
 gpubeam.Beam = Probe
 solver.GPU_BEAM = True
 same = [getattr(vram, k) == getattr(gpubeam, k) for k in ('NSI', 'NWI', 'NCI', 'INFO', 'PRM', 'MEMO_BITS',
-                                                         'ZONE_SEGMENT', 'ZONE_BINS')]
+                                                         'ZONE_SEGMENT', 'ZONE_BINS', 'RANGE_BLOCKS')]
 same.append(vram.MAX_LINE == gpubeam.MAXLINE)
 rng = np.random.default_rng(5)
 found = []

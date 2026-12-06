@@ -25,6 +25,7 @@ INFO, PRM = 12, 24
 MEMO_BITS = 20
 ZONE_SEGMENT, ZONE_BINS = 1024, 2048
 MAX_LINE = 128      # gpubeam.MAXLINE и openclbeam.MAXLINE: поле с более длинной линией ищется на процессоре
+RANGE_BLOCKS = 128  # gpubeam.RANGE_BLOCKS: разброс рангов и стоимостей по блокам (RNG)
 
 
 def plan_key(workers, limit):
@@ -55,6 +56,7 @@ def beam_bytes(cells, rows, cols, width, zones=None):
     total += cells * (5 * 8 + 4 + 8)                # geo, valid, zob_blank
     total += (INFO + PRM + 3 + solver.GPU_BEAM_BATCH) * 8      # info, prm, fprm, plen
     total += (zones or 1) * 8                       # zstart (без spread - одна зона)
+    total += 4 * RANGE_BLOCKS * 8                   # RNG
     if zones is not None and zones <= ZONE_BINS:
         total += (L + ZONE_SEGMENT - 1) // ZONE_SEGMENT * zones * 4    # zone_hist
     return total

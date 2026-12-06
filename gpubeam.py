@@ -69,6 +69,9 @@ NWI = 8
 MAXLINE = 128       # самая длинная линия (строка или столбец) поля
 MEMO_BITS = 20      # память числа выходящих из линии фишек: 2^20 мест (8 МБ, в кэше видеокарты)
 BIG = np.iinfo(np.int64).max
+SMALL = np.iinfo(np.int64).min
+_ALL64 = np.uint64(0xFFFFFFFFFFFFFFFF)
+RANGE_BLOCKS = 128      # мест для разброса рангов и стоимостей по блокам k_rank_range (в симуляторе блоков - 4)
 ZONE_SEGMENT = 1024
 ZONE_BINS = 2048
 TPB = 16 if SIM else 256    # потоков в блоке (симулятор заводит поток Python на каждый)
@@ -364,6 +367,78 @@ def k_group_first(order, CU, CB, n):
     if i < n:
         c = order[i]
         CB[B_KEEP, c] = 1 if i == 0 or CU[U_C, c] != CU[U_C, order[i - 1]] else 0
+
+
+@cuda.jit(cache=not SIM)
+def k_group_min(order, CI, CU, CB, n):
+    """order - по (хеш, номер): из новых кандидатов с одинаковым хешем годится (B_KEEP) тот, у кого наименьшие
+    (стоимость, номер), - как первый по (хеш, стоимость, номер) у k_group_first. Одинаковые расположения - соседи
+    в order, и их обычно нет или единицы. У кандидатов без хода и бывших B_KEEP не читается (k_ok, k_divert)"""
+    i = cuda.grid(1)
+    if i >= n:
+        return
+    c = order[i]
+    if CB[B_FLAG, c] != 1:
+        CB[B_KEEP, c] = 0
+        return
+    h, g = CU[U_C, c], CI[C_G, c]
+    keep = 1
+    j = i - 1
+    while keep and j >= 0 and CU[U_C, order[j]] == h:
+        o = order[j]
+        if CB[B_FLAG, o] == 1 and (CI[C_G, o] < g or (CI[C_G, o] == g and o < c)):
+            keep = 0
+        j -= 1
+    j = i + 1
+    while keep and j < n and CU[U_C, order[j]] == h:
+        o = order[j]
+        if CB[B_FLAG, o] == 1 and (CI[C_G, o] < g or (CI[C_G, o] == g and o < c)):
+            keep = 0
+        j += 1
+    CB[B_KEEP, c] = keep
+
+
+@cuda.jit(cache=not SIM)
+def k_rank_range(CI, CB, RNG, n):
+    """Наименьшие и наибольшие ранг и стоимость новых кандидатов (B_FLAG = 1) из первых n - по блокам в RNG[:, блок]
+    (ранг: строки 0 и 1, стоимость: 2 и 3; без новых - BIG и SMALL)"""
+    tid = cuda.threadIdx.x
+    rlo = cuda.shared.array(1024, np.int64)
+    rhi = cuda.shared.array(1024, np.int64)
+    glo = cuda.shared.array(1024, np.int64)
+    ghi = cuda.shared.array(1024, np.int64)
+    a, b, c, d = BIG, SMALL, BIG, SMALL
+    i = cuda.grid(1)
+    while i < n:
+        if CB[B_FLAG, i] == 1:
+            r, g = CI[C_R, i], CI[C_G, i]
+            a, b, c, d = min(a, r), max(b, r), min(c, g), max(d, g)
+        i += cuda.gridsize(1)
+    rlo[tid], rhi[tid], glo[tid], ghi[tid] = a, b, c, d
+    cuda.syncthreads()
+    w = cuda.blockDim.x // 2
+    while w > 0:
+        if tid < w:
+            rlo[tid], rhi[tid] = min(rlo[tid], rlo[tid + w]), max(rhi[tid], rhi[tid + w])
+            glo[tid], ghi[tid] = min(glo[tid], glo[tid + w]), max(ghi[tid], ghi[tid + w])
+        cuda.syncthreads()
+        w >>= 1
+    if tid == 0:
+        k = cuda.blockIdx.x
+        RNG[0, k], RNG[1, k], RNG[2, k], RNG[3, k] = rlo[0], rhi[0], glo[0], ghi[0]
+
+
+@cuda.jit(cache=not SIM)
+def k_rank_key(order, CI, CB, keys, n, rmin, gmin, rshift):
+    """Ключ сортировки места p в order: (ранг - rmin, стоимость - gmin) в одном числе (Beam._rank_cost_order);
+    у кандидатов без хода и бывших - наибольший"""
+    p = cuda.grid(1)
+    if p < n:
+        c = order[p]
+        if CB[B_FLAG, c] == 1:
+            keys[p] = (np.uint64(CI[C_R, c] - rmin) << np.uint64(rshift)) | np.uint64(CI[C_G, c] - gmin)
+        else:
+            keys[p] = _ALL64
 
 
 @cuda.jit(cache=not SIM)
@@ -770,6 +845,7 @@ class Beam:
         self.TKI = xp.zeros(L, np.int64)     # ключи сортировки (её портит thrust) и её перестановка
         self.TKU = self.TKI.view(np.uint64)
         self.IDX = xp.zeros(L, np.int64)
+        self.RNG = xp.zeros((4, RANGE_BLOCKS), np.int64)     # разброс рангов и стоимостей (_rank_cost_order)
         self.WI = xp.zeros((NWI, W), np.int64)
         # префиксные суммы раздачи строк (_level) - в строках C_OK и C_CUM: после отбора они свободны до следующего хода
         self.row_sums = ((self.WI[W_USED], self.CI[C_OK, :W]), (self.WI[W_COPY], self.CI[C_CUM, :W]))
@@ -781,7 +857,7 @@ class Beam:
         self.cur = 0
         self.d = {name: _dev(getattr(self, name)) for name in (
             'S', 'S64', 'LR', 'LC', 'RK', 'CK', 'tables', 'memo', 'info', 'prm', 'fprm', 'geo', 'valid', 'zob_blank',
-            'zstart', 'CI', 'CU', 'CB', 'WI', 'par', 'plen', 'TKI', 'TKU', 'IDX')}
+            'zstart', 'CI', 'CU', 'CB', 'WI', 'par', 'plen', 'TKI', 'TKU', 'IDX', 'RNG')}
         # строки таблиц кандидатов для сортировок: (массив, вид для ядер)
         self.rows = {name: (x, _dev(x)) for name, x in (
             ('C', self.CU[U_C]), ('G', self.CI[C_G]), ('R', self.CI[C_R]), ('ZK', self.CI[C_ZK]),
@@ -838,14 +914,17 @@ class Beam:
             self._sort('R', 'O1', 'ORD', L)
             if mark: mark('sort R')
         else:
-            self._sort('G', None, 'O1', L)
-            self._sort('C', 'O1', 'ORD', L)
-            if mark: mark('sort G, C')
-            k_group_first[_grid(L), TPB](rw['ORD'][1], CU, CB, L)
+            # Стоимости разные: порядок по (хешу, номеру), из одинаковых хешей - наименьшие (стоимость, номер), затем
+            # по (рангу, стоимости) - одной сортировкой составного ключа, если он умещается в 63 бита. Прежде здесь
+            # было четыре сортировки (стоимость, хеш, стоимость, ранг), а каждая стоит thrust не меньше 130-150 мкс
+            self._sort('C', None, 'O1', L)
+            if mark: mark('sort C')
+            k_group_min[_grid(L), TPB](rw['O1'][1], CI, CU, CB, L)
             if mark: mark('group_first')
-            self._sort('G', 'ORD', 'O1', L)
-            self._sort('R', 'O1', 'ORD', L)
-            if mark: mark('sort G, R')
+            if not self._rank_cost_order(L):
+                self._sort('G', 'O1', 'BYZ', L)
+                self._sort('R', 'BYZ', 'ORD', L)
+            if mark: mark('sort R')
         order = rw['ORD'][1]
         k_ok[_grid(L), TPB](order, CI, CB, d['geo'], L)
         if mark: mark('ok')
@@ -890,6 +969,30 @@ class Beam:
         k_best[1, BEST_TPB](SI2, info, d['plen'], slot, self.pull)
         if mark: mark('best')
         self.level_no += 1
+
+    def _rank_cost_order(self, L):
+        """Порядок отбора (ранг, стоимость, хеш, номер) первых L кандидатов в строке ORD одной устойчивой сортировкой
+        порядка O1 (по хешу, номеру) по ключу из ранга и стоимости за вычетом наименьших у новых кандидатов. У
+        кандидатов без хода и бывших место в порядке не важно (k_ok, k_divert). Выход: True - готово, False - разброс
+        не умещается в 63 бита (тогда - две сортировки). На dense48 ранги - около 7e11 с разбросом 2^29, стоимости -
+        тоже 2^29: ключ - 58 бит"""
+        blocks = min(_grid(L), 4 if SIM else RANGE_BLOCKS)
+        k_rank_range[blocks, TPB](self.d['CI'], self.d['CB'], self.d['RNG'], L)
+        part = _host(self.RNG[:, :blocks])
+        rmin, rmax, gmin, gmax = int(part[0].min()), int(part[1].max()), int(part[2].min()), int(part[3].max())
+        if rmin > rmax:     # новых кандидатов нет: порядок не важен
+            rmin = rmax = gmin = gmax = 0
+        rshift = (gmax - gmin).bit_length()
+        if rshift + (rmax - rmin).bit_length() > 63:
+            return False
+        o1, ordr = self.rows['O1'], self.rows['ORD']
+        k_rank_key[_grid(L), TPB](o1[1], self.d['CI'], self.d['CB'], self.d['TKU'], L, rmin, gmin, rshift)
+        if SIM:
+            ordr[0][:L] = o1[0][:L][np.argsort(self.TKU[:L], kind='stable')]
+        else:
+            thrust.argsort(np.uint64, self.IDX.data.ptr, self.TKU.data.ptr, 0, [L])
+            k_compose[_grid(L), TPB](o1[1], self.d['IDX'], ordr[1], L)
+        return True
 
     def _sort(self, key, order, out, L):
         """Первые L из out - устойчивый порядок первых L кандидатов по ключу key (строка из self.rows), продолжающий
