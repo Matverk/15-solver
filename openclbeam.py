@@ -57,7 +57,7 @@ def devices():
 
 
 def select_device(selector):
-    """Назначает GPU текущему процессу по селектору «платформа:устройство» или None для первого GPU."""
+    """Назначает GPU текущему процессу по селектору "платформа:устройство" или None для первого GPU."""
     global _selector
     _device(selector)
     _selector = selector

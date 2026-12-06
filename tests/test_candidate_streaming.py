@@ -348,8 +348,8 @@ class CandidateStreaming(unittest.TestCase):
             new.shutdown.assert_called_once_with(cancel_futures=True)
             text = errors.getvalue()
             self.assertIn('завершился аварийно (BrokenProcessPool: сбой). Повторяются в новых процессах: '
-                          '«Задача 1», «Задача 2»; без повтора: нет', text)
-            self.assertEqual('Повторяются в новых процессах: нет; без повтора: «Задача 1», «Задача 2»' in text, again)
+                          '"Задача 1", "Задача 2"; без повтора: нет', text)
+            self.assertEqual('Повторяются в новых процессах: нет; без повтора: "Задача 1", "Задача 2"' in text, again)
 
     def test_broken_pool_keeps_refused_pair_task(self):
         """Второй вариант пары GPU, который отказавший пул не принял, не теряется: он идёт в новом пуле вместе
@@ -377,7 +377,7 @@ class CandidateStreaming(unittest.TestCase):
         self.assertEqual(sorted(seen, key=lambda item: item[0]), [(0, 0), (1, (self.direct, 0, [])), (2, 2)])
         self.assertEqual([call.args[-1] for call in new.submit.call_args_list], [2, 0])
         stop.assert_called_once_with(old)
-        self.assertIn('Повторяются в новых процессах: «Задача 0»; без повтора: нет', errors.getvalue())
+        self.assertIn('Повторяются в новых процессах: "Задача 0"; без повтора: нет', errors.getvalue())
 
     def test_real_pool_survives_task_error_and_crash(self):
         """В настоящих процессах ошибка одной задачи и аварийный выход другого процесса не останавливают план:
@@ -397,7 +397,7 @@ class CandidateStreaming(unittest.TestCase):
         text = errors.getvalue()
         self.assertIn('Задача "Ошибка" завершилась ошибкой ValueError: ошибка 1', text)
         self.assertIn('Процесс параллельного поиска завершился аварийно', text)
-        self.assertIn('«Падение»', text)
+        self.assertIn('"Падение"', text)
 
     def test_missing_results_are_skipped_but_empty_order_is_valid(self):
         """Отсутствующий результат не смешивается с допустимым ответом без единого хода."""

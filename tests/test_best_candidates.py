@@ -103,7 +103,7 @@ class BestCandidates(unittest.TestCase):
     def test_force_splices_one_or_two_moves_before_returning_the_winner(self):
         """Два полных пути соединяются даже при отрицательной F и при обязательной двухходовой вставке."""
         def moves(text):
-            """Преобразует записи «фишка и направление» в обычный ORDER."""
+            """Преобразует записи "фишка и направление" в обычный ORDER."""
             return [[int(step[:-1]), ud.strdir2int[step[-1]]] for step in text.split()]
 
         cases = [

@@ -9,7 +9,7 @@ import beamprefix
 _mark_edge = njit(inline='always')(beamprefix.mark_edge)
 _mark_goal = njit(inline='always')(beamprefix.mark_goal)
 
-# вклад «номер t в клетке q» в хеш расположения (как zob в solver.beam) и перемешивание битов хеша (как _CodeSet._mix)
+# вклад "номер t в клетке q" в хеш расположения (как zob в solver.beam) и перемешивание битов хеша (как _CodeSet._mix)
 _M1, _A1, _M2 = np.uint64(0x9E3779B97F4A7C15), np.uint64(0x632BE59BD9B4E019), np.uint64(0xBF58476D1CE4E5B9)
 _X1, _X2, _S33 = np.uint64(0xFF51AFD7ED558CCD), np.uint64(0xC4CEB9FE1A85EC53), np.uint64(33)
 # поля info: размер уровня, сделано ходов, лучшие (оценка, стоимость, номер хода, номер в уровне), нынешнее поколение
