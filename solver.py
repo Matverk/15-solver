@@ -337,7 +337,7 @@ FAST_BEAM_BATCH = 256   # ходов в одном вызове fastbeam.levels 
 BEAM_ADAPT_SECONDS = 0.5
 BEAM_ADAPT_SAMPLES = 3
 BEAM_ADAPT_SKIP = 32
-# видеокарта (gpubeam, нужны numba-cuda и cupy, requirements-gpu.txt): ходы лучевого поиска те же, что у fastbeam,
+# видеокарта (gpubeam, нужны numba-cuda и cupy, requirements-cuda.txt): ходы лучевого поиска те же, что у fastbeam,
 # а широкий луч идёт в разы быстрее (70 x 70, RTX 5070 Ti: ход луча в 16 раз шире обычного - 1,2 мс, на процессоре
 # обычный - 0,53 мс). GPU_BEAM - видеокарту можно брать (main.py ставит, если она есть и нет ключа --cpu); тогда
 # в плане есть вариант поисков по очереди с первым поиском на видеокарте в GPU_FIRST_SCALE раз шире самого широкого

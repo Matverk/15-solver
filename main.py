@@ -451,7 +451,7 @@ if __name__ == '__main__':
                 elif cpu_only:
                     print(f'{ud.INFO_LOG_KW} CUDA принудительно не используется')
                 else:
-                    print(f'{ud.WARN_LOG_KW} Видеокарта недоступна (нужны NVIDIA CUDA и pip install -r requirements-gpu.txt) => все способы решения на процессоре')
+                    print(f'{ud.WARN_LOG_KW} Видеокарта недоступна (нужны NVIDIA CUDA и pip install -r requirements-cuda.txt) => все способы решения на процессоре')
                 time_solve_start = time.perf_counter()
                 with report_gpu_usage(gpu_available):
                     order = np.array(sv.solve(field, costs, force=force), dtype=int).reshape(-1, 2)

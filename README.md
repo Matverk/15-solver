@@ -33,7 +33,7 @@ Numba ускоряет лучевой поиск и переоптимизаци
 Нужны видеокарта NVIDIA и совместимый драйвер с CUDA не менее 12-й версии.
 
 ```console
-pip install -r requirements-gpu.txt
+pip install -r requirements-cuda.txt
 ```
 
 По умолчанию программа разрешает использование CUDA. Если CUDA недоступна, решение выполняется на CPU.
