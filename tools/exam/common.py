@@ -9,7 +9,7 @@ import tempfile
 import uuid
 
 import checker
-from defines import TILE_REWARD
+from defines import TILE_REWARD, SOLVER_FILES
 from main import process_input_data
 from solver import full_solve_bounds
 from tools.price_policy.field_features import features
@@ -24,9 +24,6 @@ CASES.update(small4=ROOT / 'benchmarks/cases/4x4_seed17_1-1-1-1.txt',
              thin3=ROOT / 'benchmarks/beamprefix/3x12_1-9-3-2.txt')
 # 2 - длинные замеры ещё на cross72, walk84 и patch32: профили версии 1 не содержат их и не принимаются
 VERSION = 2
-SOLVER_FILES = ('main.py', 'solver.py', 'checker.py', 'defines.py', 'fastbeam.py', 'fastpolish.py', 'fastwindow.py',
-                'gpubeam.py', 'openclbeam.py', 'openclbeam.cl', 'openclorder.cl', 'beamprefix.py', 'columnorder.py',
-                'pathsplice.py', 'endsearch.py', 'axispath.py', 'striproute.py')
 
 
 @contextmanager
