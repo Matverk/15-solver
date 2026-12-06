@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 import numpy as np
+from colorama import Fore
 
 import checker as ch
 import defines as ud
@@ -1494,7 +1495,8 @@ class TestBigVariants(unittest.TestCase):
             with self.assertRaises(MemoryError):
                 sv._big_variant('rounds', field, costs, gpu[1][:-1])
             release.assert_called_once_with()
-        self.assertEqual(errors.getvalue(), 'CUDA: Видеокарта: MemoryError: нет памяти\n')
+        self.assertEqual(errors.getvalue(),
+                         f'\n{ud.WARN_LOG_KW} CUDA: Видеокарта: MemoryError: нет памяти{Fore.RESET}\n')
 
         # с пределом времени луч первого поиска на видеокарте - к сроку (_gpu_until): самый широкий - тот же
         calls = []
@@ -1534,7 +1536,7 @@ class TestBigVariants(unittest.TestCase):
                 sv._reach_beam(field, costs, 36)
             release.assert_called_once_with()
         # В основном процессе с журналом хода решения отказ видеокарты остаётся в журнале
-        self.assertIn(('Видеокарта: MemoryError: нет памяти', True), reports)
+        self.assertIn((f'{ud.WARN_LOG_KW} Видеокарта: MemoryError: нет памяти{Fore.RESET}', True), reports)
 
     def test_release_gpu_returns_cached_memory(self):
         """После ошибки видеокарты кэш памяти выбранной реализации луча отдаётся драйверу; без видеокарты - ничего."""
@@ -1547,8 +1549,8 @@ class TestBigVariants(unittest.TestCase):
             # Отказы драйвера при освобождении - одна строка в stderr, а не трассировка на каждый блок
             backend.release.return_value = [RuntimeError('out of memory')] * 3
             sv._release_gpu()
-        self.assertEqual(errors.getvalue(), 'Видеокарта: после ошибки драйвер не освободил блоков памяти: 3 '
-                                            '(RuntimeError: out of memory)\n')
+        self.assertEqual(errors.getvalue(), f'\n{ud.WARN_LOG_KW} Видеокарта: после ошибки драйвер не освободил блоков '
+                                            f'памяти: 3 (RuntimeError: out of memory){Fore.RESET}\n')
         with mock.patch.object(sv, 'gpu_backend', return_value=None):
             sv._release_gpu()
         gpu = sv.gpubeam

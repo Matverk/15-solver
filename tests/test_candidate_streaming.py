@@ -311,7 +311,7 @@ class CandidateStreaming(unittest.TestCase):
             result = sv._run(self.field, self.costs, tasks, pool, on_result=lambda k, r: seen.append((k, r)))
         self.assertEqual(result, [None] * 3)
         self.assertEqual(sorted(seen), [(0, 0), (2, 2)])
-        self.assertIn('Задача «Задача 1» завершилась ошибкой MemoryError: нет памяти', errors.getvalue())
+        self.assertIn('Задача "Задача 1" завершилась ошибкой MemoryError: нет памяти', errors.getvalue())
         replace.assert_not_called()
         stop.assert_not_called()
 
@@ -395,7 +395,7 @@ class CandidateStreaming(unittest.TestCase):
         self.assertEqual(results[2], 'повтор')
         self.assertTrue(sv._pool_broken(pool))
         text = errors.getvalue()
-        self.assertIn('Задача «Ошибка» завершилась ошибкой ValueError: ошибка 1', text)
+        self.assertIn('Задача "Ошибка" завершилась ошибкой ValueError: ошибка 1', text)
         self.assertIn('Процесс параллельного поиска завершился аварийно', text)
         self.assertIn('«Падение»', text)
 
