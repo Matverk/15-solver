@@ -98,6 +98,7 @@ import sys
 import threading
 import time
 import warnings
+from array import array
 from collections import deque
 from concurrent.futures import BrokenExecutor, ProcessPoolExecutor, as_completed, wait
 from functools import lru_cache, partial
@@ -126,6 +127,10 @@ try:
     import fastwindow   # удешевление окон по всему пути (тоже нужна numba)
 except ImportError:
     fastwindow = None
+try:
+    import fastline     # план перемещения фишки при сборке по линиям в машинном коде (тоже нужна numba)
+except ImportError:
+    fastline = None
 
 
 def _gpu_module():
@@ -837,6 +842,40 @@ def _warn(text):
     print(f'\n{ud.WARN_LOG_KW} {text}{Fore.RESET}', file=sys.stderr, flush=True)
 
 
+class _Weights(list):
+    """Веса сдвига фишек Board.away: список Python и его копия для fastline.
+
+    arr - копия в array('q'); None, если какой-то вес не помещается в int64 или не целый.
+    top - наибольший по модулю вес, какой был в списке. По нему Board решает, помещаются ли числа
+    fastline в int64 (Board._line_limit).
+
+    Копия обновляется при присваивании по номеру (board.away[i] = вес) - только так away и меняют на месте.
+    Целиком away заменяют присваиванием board.away = список."""
+
+    def __init__(self, values):
+        """values - веса по номеру клетки, где должна стоять фишка."""
+        super().__init__(values)
+        try:
+            self.arr = array('q', self)
+            self.top = max(-min(self), max(self)) if self else 0
+        except (OverflowError, TypeError):   # вес больше int64 или не целый: план строит Python-версия
+            self.arr = self.top = None
+
+    def __setitem__(self, index, value):
+        """Присваивание по номеру или срезу; копия arr и top - следом."""
+        super().__setitem__(index, value)
+        if self.arr is None:
+            return
+        if isinstance(index, slice):
+            self.__init__(list(self))
+            return
+        try:
+            self.arr[index] = value
+            self.top = max(self.top, abs(value))
+        except (OverflowError, TypeError):
+            self.arr = self.top = None
+
+
 class Board:
     """Поле с быстрыми операциями над списками Python. Все перемещения записываются в self.moves"""
     # таблицы, которые зависят только от размеров поля и цен ходов (_build_tables), и для каких они
@@ -853,8 +892,11 @@ class Board:
             self.__dict__.update(Board._tables)
         else:
             self._build_tables(costs)
+            self._build_line_tables()
             Board._tables_key, Board._tables = key, dict(self.__dict__)
         self.cells = field.flatten().tolist()
+        # копия cells для fastline (_plan_tile_fast); step_blank и _restore меняют её вместе с cells
+        self._cell_arr = array('q', self.cells)
         self.pos = [0] * self.size      # pos[k] - индекс клетки фишки k
         for idx, v in enumerate(self.cells):
             if v != EMPTY:
@@ -876,6 +918,18 @@ class Board:
         self._jg = [0] * (4*self.size)
         self._jpar = [0] * (4*self.size)
         self._jact = [None] * (4*self.size)
+
+    # Добавлено для fastline: веса away хранятся в _Weights, у которого есть копия для машинного кода.
+    # Снаружи away по-прежнему читают, меняют по номеру и заменяют целиком списком
+    @property
+    def away(self):
+        """Веса сдвига фишек (_Weights, см. __init__)"""
+        return self._away
+
+    @away.setter
+    def away(self, values):
+        """Замена весов целиком: список становится _Weights (тот же _Weights остаётся собой, как прежний список)"""
+        self._away = values if isinstance(values, _Weights) else _Weights(values)
 
     def _build_tables(self, costs):
         """Соседи клеток, цены ходов, оценки путей фишек и переходы свободной клетки вокруг фишки"""
@@ -982,6 +1036,50 @@ class Board:
                          (r+dr)*self.cols + c+dc, -1).tolist() for dr, dc in RING_OFFSETS]
         self.ring_cells = list(zip(*ring))
 
+    def _build_line_tables(self):
+        """Таблицы для fastline.plan_tile (в int64) и предел весов away для неё (_line_limit).
+
+        Таблицы переходов по кольцу берутся из Python-таблиц _build_tables, поэтому у обеих версий они те же:
+        - _rkeys[s1, s2, способ] - шаги 4 * k + вид шага, _rlen - их число, _rcost - стоимость без добавок;
+        - _rmask, _rway - маски и способы в порядке relocation_masks (по возрастанию стоимости).
+
+        _line_limit - наибольший вес away, при котором все суммы и произведения fastline заведомо помещаются
+        в int64. Оценка с запасом: путь совместного поиска не длиннее 4 * size переходов, переход не дороже
+        128 шагов и 8 добавок за сдвиг. -1 - не помещаются и при наименьшем весе (огромные цены):
+        тогда план строит Python-версия."""
+        self._line_limit = -1
+        if fastline is None:
+            return
+        try:
+            self._est_arr = np.array(self._est, np.int64)
+            self._pen_arr = np.array(self._pen, np.int64)
+            self._bcost_arr = np.array(self.blank_costs, np.int64)
+            self._scost_arr = np.array(self.tile_side_costs, np.int64)
+        except OverflowError:
+            return
+        self._rkeys = np.zeros((4, 4, 2, 8), np.int64)
+        self._rlen = np.zeros((4, 4, 2), np.int64)
+        self._rcost = np.zeros((4, 4, 2), np.int64)
+        self._rmask = np.zeros((4, 4, 2), np.int64)
+        self._rway = np.zeros((4, 4, 2), np.int64)
+        for s1 in range(4):
+            for s2 in range(4):
+                if s1 == s2:
+                    continue
+                for way, keys in enumerate(self._ring_step_keys[s1][s2]):
+                    self._rkeys[s1, s2, way, :len(keys)] = keys
+                    self._rlen[s1, s2, way] = len(keys)
+                    self._rcost[s1, s2, way] = self.relocations[s1][s2][way][1]
+                for rank, (mask, _, way) in enumerate(self.relocation_masks[s1][s2]):
+                    self._rmask[s1, s2, rank], self._rway[s1, s2, rank] = mask, way
+        step = max(max(self.blank_costs), max(self.tile_side_costs))
+        pen_max = int(np.abs(self._pen_arr).max())
+        est_max = int(np.abs(self._est_arr).max())
+        per = (INT64_MAX - est_max - (self.rows + self.cols + 2) * step - self.pair_cost) // (4*self.size + 8)
+        room = (per - 128*step) // 8 - 1    # наибольшая добавка за сдвиг фишки на одном шаге
+        if room >= 0:
+            self._line_limit = min(INT64_MAX, room * self._pen_norm) // pen_max if pen_max else INT64_MAX
+
     # ---------------------------------------- базовые операции ----------------------------------------
     def step_blank(self, j):
         """Свободная клетка переходит в соседнюю клетку j, фишка из j едет в свободную клетку"""
@@ -991,6 +1089,8 @@ class Board:
         self.pos[tile] = z
         self.cells[j] = EMPTY
         self.blank = j
+        arr = self._cell_arr    # добавлено для fastline: копия cells меняется вместе с ней
+        arr[z], arr[j] = tile, EMPTY
         if self.row_of[j] != self.row_of[z]:
             direction = ud.UP_IVAL if z < j else ud.DOWN_IVAL
         else:
@@ -1094,6 +1194,12 @@ class Board:
         (шаг с поворотом дешевле шага по прямой). Поиск начинается сразу со всех сторон, к которым может
         подойти свободная клетка, с ценой подхода: так выбирается сторона, выгодная для всего пути.
         None, если такого пути нет."""
+        # Изменено ради скорости: этот план (_blank_paths, _joint_astar_box) - больше половины задачи middle
+        # и треть задачи rounds на in100 (measurements/cpu_speed_20261206). fastline строит тот же план ход
+        # в ход в машинном коде; Python-версия ниже остаётся для цен, при которых числа не помещаются в int64
+        plan = self._plan_tile_fast(tile, target, budget)
+        if plan is not False:
+            return plan
         x0 = self.pos[tile]
         if x0 == target:
             return []
@@ -1113,6 +1219,26 @@ class Board:
             return None
         side, steps = found
         return approaches[x0 + SIDE_OFFSETS[side][0]*self.cols + SIDE_OFFSETS[side][1]][1] + steps
+
+    def _plan_tile_fast(self, tile, target, budget):
+        """План _plan_tile в машинном коде (fastline.plan_tile), ход в ход тот же.
+
+        Вход - как у _plan_tile. Выход: план (список клеток), None - такого пути нет, False - числа плана могут
+        не поместиться в int64 (нет numba, огромные цены или веса away, см. _build_line_tables): тогда план
+        строит Python-версия."""
+        away = self._away
+        if self._line_limit < 0 or away.arr is None or away.top > self._line_limit:
+            return False
+        if budget is not None:
+            budget += self.pair_cost    # запас, как в _joint_astar_box
+            if budget > INT64_MAX:
+                return False
+        ok, plan = fastline.plan_tile(
+            self.rows, self.cols, self._cell_arr, self.locked, away.arr, self._pen_arr, self._pen_norm, self._off,
+            self._est_arr, self._bcost_arr, self._scost_arr, self._rkeys, self._rlen, self._rcost, self._rmask,
+            self._rway, self.pos[tile], target, self.blank, budget is not None, 0 if budget is None else budget,
+            *fastline.workspace(self.size))
+        return plan.tolist() if ok else None
 
     def _blank_paths(self, targets):
         """Самые дешёвые пути свободной клетки по незакреплённым клеткам до каждой из клеток targets.
@@ -1490,10 +1616,11 @@ class Board:
         return snap
 
     def _restore(self, snap):
-        cells, pos = self.cells, self.pos
+        cells, pos, arr = self.cells, self.pos, self._cell_arr  # arr - копия cells для fastline, меняется с ней
         for tile, _ in reversed(self.moves[snap[1]:]):  # фишка возвращается в клетку, где сейчас свободная
             z, x = self.blank, pos[tile]
             cells[z], pos[tile], cells[x], self.blank = tile, z, EMPTY, x
+            arr[z], arr[x] = tile, EMPTY
         del self.moves[snap[1]:]
         self.locked = bytearray(snap[0])
         self.barrier = snap[2]

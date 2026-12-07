@@ -126,6 +126,99 @@ class TestConstruct(unittest.TestCase):
         result = ch.check_order(field, costs, sv.construct(field, costs, give_up=True))
         self.assertEqual(result.placed, 399 if ch.is_solvable(field) else 398)
 
+    @unittest.skipIf(sv.fastline is None, 'нет numba')
+    def test_fast_plan_same(self):
+        """План фишки в машинном коде (fastline) ход в ход тот же, что у Python-версии: случайные закреплённые
+        клетки (перекрытое кольцо, обходы пошире, недостижимые цели), веса away, пределы budget.
+        Закреплённые клетки после плана тоже те же"""
+        rng = random.Random(11)
+        kinds = set()   # None, пустой и непустой план - все виды ответа
+        for _ in range(60):
+            rows, cols = rng.randint(2, 12), rng.randint(2, 12)
+            costs = np.array([rng.choice([0, 1, 3, 7, 50]) for _ in range(4)])
+            board = sv.Board(random_field(rng, rows, cols), costs)
+            board.away = [rng.choice([2, 5, 10**6, 4 * 10**7]) for _ in range(board.size)]
+            for _ in range(30):
+                locked = bytearray(int(rng.random() < 0.3) for _ in range(board.size))
+                locked[board.blank] = 0
+                tile, target = rng.randrange(1, board.size), rng.randrange(board.size)
+                budget = None if rng.random() < 0.6 else rng.randint(0, 40) * 10**6
+                board.locked = bytearray(locked)
+                fast = board._plan_tile(tile, target, budget)
+                fast_locked = board.locked
+                board.locked = bytearray(locked)
+                with mock.patch.object(sv.Board, '_plan_tile_fast', return_value=False):
+                    slow = board._plan_tile(tile, target, budget)
+                with self.subTest(rows=rows, cols=cols, costs=costs.tolist(), tile=tile, target=target, budget=budget):
+                    self.assertEqual(fast, slow)
+                    self.assertEqual(fast_locked, board.locked)
+                kinds.add(None if slow is None else bool(slow))
+                if slow and rng.random() < 0.5:     # поле меняется, копия cells - вместе с ним
+                    board.locked = bytearray(board.size)
+                    for j in slow:
+                        board.step_blank(j)
+                    self.assertEqual(list(board._cell_arr), board.cells)
+        self.assertEqual(kinds, {None, False, True})
+
+    @unittest.skipIf(sv.fastline is None, 'нет numba')
+    def test_fast_construct_same(self):
+        """Сборка по линиям и жадная установка с планом в машинном коде дают те же ходы, что с Python-версией"""
+        rng = random.Random(12)
+        for _ in range(6):
+            rows, cols = rng.randint(4, 24), rng.randint(4, 24)
+            field = random_field(rng, rows, cols)
+            while not ch.is_solvable(field):    # с -f последний блок нерешаемого поля не собрать целиком
+                field = random_field(rng, rows, cols)
+            costs = np.array([rng.choice([1, 2, 3, 7, 11]) for _ in range(4)])
+
+            def greedy():
+                board = sv.Board(field, costs)
+                for pay_travel in (True, False):
+                    board.place_cheap_tiles(pay_travel)
+                return board.moves
+
+            for force in (False, True):
+                with self.subTest(field=field.tolist(), costs=costs.tolist(), force=force), \
+                        mock.patch.object(sv, '_force', force):
+                    fast = [sv.construct(field, costs, True, *variant) for variant in sv.CONSTRUCT_VARIANTS[:2]]
+                    fast.append(greedy())
+                    with mock.patch.object(sv.Board, '_plan_tile_fast', return_value=False):
+                        slow = [sv.construct(field, costs, True, *variant) for variant in sv.CONSTRUCT_VARIANTS[:2]]
+                        slow.append(greedy())
+                    self.assertEqual(fast, slow)
+
+    @unittest.skipIf(sv.fastline is None, 'нет numba')
+    def test_fast_plan_limits(self):
+        """Копии cells и away для fastline меняются вместе с ними; при огромных весах away и ценах план строит
+        Python-версия (_plan_tile_fast - False)"""
+        rng = random.Random(13)
+        field = random_field(rng, 6, 7)
+        board = sv.Board(field, np.array([1, 2, 3, 4]))
+        snap = board._snapshot()
+        board.move_tile(5, 20)
+        self.assertEqual((list(board._cell_arr), board.pos[5]), (board.cells, 20))
+        board._restore(snap)
+        self.assertEqual(list(board._cell_arr), board.cells)
+        self.assertEqual(board.cells, field.ravel().tolist())
+        board.away[3] = 7
+        board.away[-1] = 9
+        self.assertEqual(list(board.away.arr), board.away)
+        board.away[1:3] = [5, 6]
+        self.assertEqual(list(board.away.arr), board.away)
+        kept = board.away
+        board.away = kept[:]
+        self.assertIsInstance(board.away, sv._Weights)
+        board.away = kept
+        self.assertIs(board.away, kept)
+        self.assertIsNot(board._plan_tile_fast(1, 0, None), False)
+        board.away[0] = 2**70
+        self.assertIsNone(board.away.arr)
+        self.assertIs(board._plan_tile_fast(1, 0, None), False)
+        huge = sv.Board(field, np.array([10**15] * 4))
+        self.assertEqual(huge._line_limit, -1)
+        self.assertIs(huge._plan_tile_fast(1, 0, None), False)
+        ch.check_order(field, np.array([10**15] * 4), sv.construct(field, np.array([10**15] * 4)))
+
 
 class TestPolish(unittest.TestCase):
     def test_same_final_field(self):
