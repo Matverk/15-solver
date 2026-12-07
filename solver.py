@@ -273,6 +273,18 @@ REACH_SHARE = 0.85
 # на видеокарте (если она не занята вариантом поисков по очереди) - ещё вариант с самым дальним reach, луч -
 # до GPU_REACH_STATES / клеток (память видеокарты: 100 x 100 - 64 000 строк по 20 КБ, около 1,3 ГБ)
 GPU_REACH_STATES = 640_000_000
+# При работающей видеокарте (gpu_ready) поиск по близким фишкам на процессоре не идёт с -f (там он только от
+# REACH_FULL_MIN_CELLS клеток) и без -f на полях до REACH_CPU_GPU_MAX_CELLS клеток. В записях прогонов -t 1800/3540
+# -mp 8 с RTX 5070 Ti (01-05.12.2026) он там ни разу не дал лучшего пути: с -f на in90, in100, dense100, patch100_02,
+# new100 (18 прогонов) был хуже и остальных задач процессора, без -f на 20 x 20, r25x25, in30, split22, dense20_skew
+# и patch32 - хуже лучшего пути. А шёл до доли REACH_SHARE оставшегося времени и кончался последним: in30 без -f -
+# к 1504 с при лучшем пути к 688 с, in100 -f - к 3252 с при 2121 с. Без него (CUDA, 06.12.2026, поверх e3d0d24):
+# in30 без -f - тот же ответ, 1468 -> 630 с; 20 x 20 1/1/1/1 без -f - тот же, 972 -> 264 с (OpenCL - тот же);
+# r25x25 без -f - тот же, 1544 -> 493 с; patch100_02 -f - тот же, 186 -> 169 с; in100 -f - 3534 -> 2819 с, F -52 617
+# -> -54 929 (победил тот же вариант с поиском на видеокарте к сроку, иначе шедшим по времени; пользователь решил
+# это падение не учитывать). Без -f на in90 и in95r он выигрывал (71-76 тыс. против 30-73 тыс.), там он остаётся,
+# как и без видеокарты
+REACH_CPU_GPU_MAX_CELLS = 32 * 32
 # распутывание почти собранного поля (unwind): оно пробуется, если фишки смещены от мест в среднем не больше
 # чем на UNWIND_MAX_SHIFT клеток (у поля, перемешанного случайными ходами от собранного, - 1-2 клетки,
 # у случайного поля 10 x 10 - около 6,6) и не больше доли UNWIND_REL_SHIFT от среднего смещения
@@ -388,6 +400,25 @@ GPU_BEAM_BATCH = 64     # ходов за один вызов gpubeam.Beam.run (
 # общее начало путей луча на видеокарте записывается ходами чаще (_commit_parents): не реже чем через столько ходов
 # (луч шире, и родители за 4096 ходов заняли бы до 0,7 ГБ), а у луча шире - через BEAM_COMMIT_STATES / ширина
 GPU_COMMIT_LEVELS = 1024
+# Память луча на видеокарте (gpu_beam_bytes) - размеры таблиц gpubeam.Beam: строк SI, WI и CI, полей info и prm,
+# мест памяти линий (2^GPU_MEMO_BITS), кандидатов в отрезке гистограммы зон и зон в ней, мест разброса рангов.
+# gpubeam без numba-cuda не импортируется (OpenCL, планировщик tools/exam), поэтому числа повторены здесь;
+# совпадение с gpubeam проверяет tests/test_exam.py
+GPU_NSI, GPU_NWI, GPU_NCI, GPU_INFO, GPU_PRM = 8, 8, 16, 12, 24
+GPU_MEMO_BITS, GPU_ZONE_SEGMENT, GPU_ZONE_BINS, GPU_RANGE_BLOCKS = 20, 1024, 2048, 128
+# Луч на видеокарте, который не помещается в её память, сужается (_gpu_fit_width). Раньше выделение давало
+# OutOfMemoryError, и вариант шёл без решения: на карте 2 ГиБ это стоило axes15 368 F, 20 x 20 3-7-11-2 - 698,
+# на карте 4 ГиБ in30 - 1 732, dense36_axis - 7 514 (-f -mp 8, 06.12.2026; карта меньше изображалась пределом
+# памяти на RTX 5070 Ti). Суженный луч вернул: dense36_axis 7 500, in30 1 592, 20 x 20 3-7-11-2 134, 20 x 20
+# 1-1-1-1 12, walk84 (8 ГиБ) 66; на остальных 5 из 10 полей - то же, что без варианта (на 2 ГиБ ширина
+# упирается в 312 134: шире таблицы бывших расположений - 2 ГиБ). Ширина считается от всего объёма
+# карты (CUDA - mem_info, OpenCL - CL_DEVICE_GLOBAL_MEM_SIZE; на RTX 5070 Ti оба - 17 066 033 152 байт) за вычетом
+# GPU_MEMORY_RESERVE, а не от свободной памяти: иначе ответ зависел бы от открытых программ, а CUDA и OpenCL
+# на одной карте могли бы разойтись. Запас - контекст CUDA (около 0,2 ГиБ на RTX 5070 Ti: занято 1 140 МиБ без
+# процессов CUDA и 1 335 МиБ с одним) и временная память сортировок. Рабочий стол не учитывается: на ноутбуках его
+# обычно рисует встроенная графика, а когда монитор подключён к этой карте, он занимает ещё около 1,1 ГиБ, и луч,
+# помещающийся впритык, может не поместиться (тогда вариант пропускается, как раньше)
+GPU_MEMORY_RESERVE = 1 << 28
 # разнообразие луча (beam(..., spread)): в одной зоне BEAM_ZONE x BEAM_ZONE клеток свободная клетка - не больше
 # чем у ширины луча / spread расположений уровня
 BEAM_ZONE = 3
@@ -2316,7 +2347,9 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
     if field.size >= REACH_MIN_CELLS and (partial or field.size >= REACH_FULL_MIN_CELLS):
         if gpu_ready() and not any(p[1] == 'rounds' and p[2][-1] is True for p in plan):
             plan.append(('Лучевой поиск по близким фишкам', 'reach_gpu', max(REACH_STEPS)))
-        plan += [('Лучевой поиск по близким фишкам', 'reach', steps) for steps in REACH_STEPS[::-1]]
+        # Изменено ради времени прогона: с видеокартой на процессоре - не везде (REACH_CPU_GPU_MAX_CELLS)
+        if not (gpu_ready() and (_force or field.size <= REACH_CPU_GPU_MAX_CELLS)):
+            plan += [('Лучевой поиск по близким фишкам', 'reach', steps) for steps in REACH_STEPS[::-1]]
     if all_methods or partial and field.size <= GREEDY_ORDERS_MAX_CELLS:
         plan += [('Жадная установка фишек в другом порядке', 'greedy', seed) for seed in range(1, GREEDY_ORDERS+1)]
     if (keep > 1 and pool is not None and search_costs is not None and field.size <= BEAM_MAX_CELLS
@@ -3175,7 +3208,12 @@ def gpu_backend():
 
 def _report_gpu_error(error):
     """Сообщает о пропуске варианта по ошибке error, в том числе из тихого работника OpenCL или CUDA."""
-    text = f'Видеокарта: {type(error).__name__}: {error}'
+    _report_gpu(f'Видеокарта: {type(error).__name__}: {error}')
+
+
+def _report_gpu(text):
+    """Сообщает text о видеокарте (отказ, сужение луча под её память): в журнал хода решения, а из тихого работника
+    OpenCL или CUDA - в stderr. Выделено из _report_gpu_error, чтобы сужение луча (beam) сообщалось так же"""
     if opencl_device is not None:
         # Отдельный работник не ведёт журнал прогресса: его отказ должен попасть в журнал замера
         _warn(f'OpenCL {opencl_device}: {text}')
@@ -3834,14 +3872,36 @@ class _CodeSet:
     spare = None        # обнулённые таблицы прошлого поиска
 
     def __init__(self, width):
-        bits = 16
-        while (1 << bits) * self.LOAD < (BEAM_SEEN_GENERATION + 1) * width:
-            bits += 1
+        # Изменено ради интеграции fit: размер таблиц считает _table_bits (то же правило, вынесено из __init__)
+        bits = self._table_bits(width)
         tables, _CodeSet.spare = _CodeSet.spare, None
         if tables is None or tables.shape[1] != 1 << bits:
             tables = None
             tables = np.zeros((2, 1 << bits), np.uint64)
         self.tables, self.bits, self.cur = tables, bits, 0
+
+    @classmethod
+    def _table_bits(cls, width):
+        """Двоичный логарифм числа мест в каждой таблице под width хешей на ход: BEAM_SEEN_GENERATION + 1 ходов
+        заполняют её не больше чем на LOAD (не меньше 2^16 мест)"""
+        bits = 16
+        while (1 << bits) * cls.LOAD < (BEAM_SEEN_GENERATION + 1) * width:
+            bits += 1
+        return bits
+
+    def fit(self, width):
+        """Таблицы - не меньше, чем под width хешей на ход. У луча с шириной к сроку (_fast_levels) таблицы
+        сначала - под начальную ширину, а не под все строки S, и растут вместе с шириной: иначе при ширине около
+        6 тыс. (reach на 30 x 30) они занимали 1 ГиБ и не помещались ни в какой кэш. Хеши обоих поколений
+        переносятся в новые таблицы (fastbeam.regrow), множество то же. Выход: True, если таблицы стали больше
+        (тогда решето fastbeam нужно построить заново)"""
+        bits = self._table_bits(width)
+        if bits <= self.bits:
+            return False
+        tables = np.zeros((2, 1 << bits), np.uint64)
+        fastbeam.regrow(self.tables, tables, np.uint64(64 - bits))
+        self.tables, self.bits = tables, bits
+        return True
 
     def release(self):
         """Множество больше не нужно: таблицы, снова из нулей, - следующему"""
@@ -4108,7 +4168,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     расстояний фишек до мест) - на любом компьютере и при любой загрузке. Без numba ширина - начальная
     (math.inf - вся ширина по states и max_width).
     gpu - на видеокарте (gpubeam), если она есть, GPU_BEAM, луч не уже GPU_BEAM_MIN_WIDTH и нет levels;
-    ходы те же.
+    ходы те же. Луч, который не помещается в её память, - уже (_gpu_fit_width).
     reach - расстояние фишки в оценке не больше reach шагов самой дешёвой цены (вместо far): фишки дальше в оценку
     не входят, луч двигает их свободно и ставит на места близкие (поле, где полная сборка не окупается, REACH_*);
     ширина луча и ходы по плану (until) - по сумме расстояний только таких фишек. stall - поиск кончается, если
@@ -4226,6 +4286,16 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         else:
             width = begin
     gpu = gpu and width >= GPU_BEAM_MIN_WIDTH and (levels is None or divert[0] > 0)
+    if gpu:
+        # луч, который не помещается в память видеокарты, сужается, а не пропускается (GPU_MEMORY_RESERVE)
+        zones = -(-rows // BEAM_ZONE) * -(-cols // BEAM_ZONE) if spread else None
+        fit, memory = _gpu_fit_width(width, n, rows, cols, zones)
+        if fit < width:
+            _report_gpu(f'Видеокарта: луч сужен под память карты {memory / 2**30:.1f} ГиБ'.replace('.', ',')
+                        + f': ширина {width} -> {fit}')
+            width = fit
+            if adapt is not None:   # начальная и наименьшая ширина к сроку - не больше новой, как выше
+                adapt = (adapt[0], min(adapt[1], width), min(adapt[2], width), *adapt[3:])
     prefix = beamprefix.current.get()
     if prefix is not None and not prefix.start(board, levels, width):
         prefix = None
@@ -4260,7 +4330,8 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     np.bitwise_xor.at(CK[0], cell_c[a], zs[a])
     memo = _LineMemo()
     BACK = np.array([-1], np.int64)
-    seen = _CodeSet(width) if not gpu else None     # на видеокарте - свои таблицы
+    # на видеокарте - свои таблицы; с шириной к сроку (adapt) - сначала под начальную ширину (_CodeSet.fit)
+    seen = _CodeSet(width if adapt is None else adapt[1]) if not gpu else None
     if seen:
         seen.add(C)
     parents = []    # по ходам: номер родителя в прошлом уровне * 4 + направление хода свободной клетки
@@ -4532,7 +4603,8 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
     """Ходы beam в машинном коде (fastbeam.levels) пачками, между пачками - проверка предела времени (_late) и числа
     ходов levels (None - без него); пачка растёт, пока идёт меньше 5 мс. Родители и направления ходов добавляются
     в parents (общее начало путей - в common, _commit_parents), расположения - в множество seen (поколения
-    сменяются, как в _CodeSet.level, в fastbeam). Ширина луча - строк S, а если adapt (beam(..., until)) - меняется:
+    сменяются, как в _CodeSet.level, в fastbeam; с adapt таблицы растут вместе с шириной, _CodeSet.fit).
+    Ширина луча - строк S, а если adapt (beam(..., until)) - меняется:
     через каждые BEAM_ADAPT_SECONDS секунд - столько, чтобы оставшиеся по плану ходы при замеренных секундах
     на расположение (_adapt_speed) кончились к сроку (с ней и наибольшее число расположений в зоне cap -
     ширина / spread), а срок прошёл - наименьшая.
@@ -4573,6 +4645,10 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
             batch = min(batch, levels - len(parents))
         if adapt:
             cap = adapt.cap(cap)
+            if seen.fit(limit):     # ширина выросла: таблицы бывших расположений больше, решето - заново
+                info[fastbeam.SHIFT] = 64 - seen.bits
+                sieve = np.zeros((2, seen.tables.shape[1] // 8), np.uint64)
+                fastbeam.sift(seen.tables, sieve)
         par, plen = np.empty((batch, width), np.uint32), np.zeros(batch, np.int64)
         t = time.perf_counter()
         fastbeam.levels(
@@ -4602,15 +4678,71 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
     return tuple(int(v) for v in info[fastbeam.BEST_H:fastbeam.BEST_I + 1])
 
 
+def _gpu_table_bits(width):
+    """Двоичный логарифм числа мест в каждой из двух таблиц бывших расположений луча шириной width на видеокарте:
+    наименьший, при котором BEAM_SEEN_GENERATION + 1 уровней заполняют таблицу не больше чем на _CodeSet.LOAD.
+    Общий для _gpu_levels и gpu_beam_bytes: оценка памяти должна совпадать с выделением"""
+    bits = 16
+    while (1 << bits) * _CodeSet.LOAD < (BEAM_SEEN_GENERATION + 1) * width:
+        bits += 1
+    return bits
+
+
+def gpu_beam_bytes(cells, rows, cols, width, zones=None):
+    """Байты массивов одного луча на видеокарте, как их выделяет gpubeam.Beam.__init__ (у openclbeam.Beam таблицы
+    кандидатов чуть меньше, а строки расположений выделяются по мере надобности, так что для OpenCL это оценка
+    сверху). Вход: клеток, строк и столбцов поля, ширина луча, число зон разнообразия (None - без spread). Выход:
+    целое число байт без контекста CUDA и временной памяти сортировки (их покрывает GPU_MEMORY_RESERVE)"""
+    W, L = width, max(4, 3 * width)
+    per_state = (2 * ((cells + 3) // 4 * 4)       # S: строка расположения, uint16
+                 + 9 * (rows + cols)             # LR, LC (int8) и RK, CK (uint64)
+                 + 2 * GPU_NSI * 8 + 2 * 8       # SI и SC двух уровней
+                 + GPU_NWI * 8                   # WI
+                 + GPU_BEAM_BATCH * 4)           # par: родители пачки ходов
+    per_candidate = GPU_NCI * 8 + 2 * 8 + 2 + 8 + 8     # CI, CU, CB, TKI, IDX
+    total = W * per_state + L * per_candidate + 2 * (1 << _gpu_table_bits(W)) * 8 + (1 << GPU_MEMO_BITS) * 8
+    total += cells * (5 * 8 + 4 + 8)                # geo, valid, zob_blank
+    total += (GPU_INFO + GPU_PRM + 3 + GPU_BEAM_BATCH) * 8     # info, prm, fprm, plen
+    total += (zones or 1) * 8                       # zstart (без spread - одна зона)
+    total += 4 * GPU_RANGE_BLOCKS * 8               # RNG
+    if zones is not None and zones <= GPU_ZONE_BINS:
+        total += (L + GPU_ZONE_SEGMENT - 1) // GPU_ZONE_SEGMENT * zones * 4      # zone_hist
+    return total
+
+
+def _gpu_fit_width(width, cells, rows, cols, zones=None):
+    """Ширина луча на видеокарте под её память (см. GPU_MEMORY_RESERVE): наибольшая не больше width, при которой
+    массивы луча (gpu_beam_bytes) помещаются в объём карты за вычетом GPU_MEMORY_RESERVE. Вход: ширина по плану,
+    клеток, строк и столбцов поля, число зон разнообразия (None - без spread). Выход: (ширина, объём карты в байтах
+    или None). Ширина - width, если луч помещается, объём неизвестен (симулятор, подменённый бэкенд, отказ драйвера)
+    или не помещается даже ширина 1: тогда выделение откажет, и вариант пропустится, как без подбора"""
+    try:
+        memory = gpu_backend().memory_bytes()
+    except Exception:   # у подменённого бэкенда нет объёма или драйвер отказал: ширина - по плану
+        return width, None
+    if not isinstance(memory, (int, np.integer)) or memory <= 0:
+        return width, None
+    budget = int(memory) - GPU_MEMORY_RESERVE
+    if gpu_beam_bytes(cells, rows, cols, width, zones) <= budget:
+        return width, int(memory)
+    # память растёт с шириной (таблицы бывших расположений - ступенями по степеням двойки): двоичный поиск
+    low, high = 0, width    # ширина low помещается (0 - ни одна), high - нет
+    while high - low > 1:
+        mid = (low + high) // 2
+        if gpu_beam_bytes(cells, rows, cols, mid, zones) <= budget:
+            low = mid
+        else:
+            high = mid
+    return low or width, int(memory)
+
+
 def _gpu_levels(parents, common, best, start, LR, LC, RK, CK, Z, H, C, sums, offs, valid, step, home_r, home_c,
                 cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even, width, adapt=None, reach=0,
                 stall=BEAM_STALL, prefix=None, levels=None, divert=(0, 0)):
     """Ходы beam на видеокарте (gpubeam.Beam) пачками, как _fast_levels: между пачками - проверка предела времени
     (_late), пачка растёт, пока идёт меньше 20 мс; память - на ширину width, а если adapt (beam(..., until)) - ширина
     меняется, как у _fast_levels (_WidthAdapt). Возвращает лучшее (оценка, стоимость, номер хода, номер в уровне)"""
-    bits = 16
-    while (1 << bits) * _CodeSet.LOAD < (BEAM_SEEN_GENERATION + 1) * width:
-        bits += 1
+    bits = _gpu_table_bits(width)
     backend = gpu_backend()
     run = backend.Beam(start, LR[0], LC[0], RK[0], CK[0], int(Z[0]), int(H[0]), int(C[0]),
                        [int(a[0]) for a in sums] if sums is not None else None, width, offs, valid, step, home_r,

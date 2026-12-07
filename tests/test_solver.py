@@ -1,5 +1,6 @@
 """Тесты решателя. Запуск из корня репозитория: python -m unittest discover tests"""
 from contextlib import redirect_stderr
+import inspect
 import io
 import math
 import multiprocessing
@@ -642,6 +643,60 @@ class TestBeam(unittest.TestCase):
                 self.assertGreater(len(runs[0]), 0)
                 self.assertEqual(runs[1], runs[0])
 
+    def test_gpu_fit_width(self):
+        """Луч на видеокарте, который не помещается в её память за вычетом GPU_MEMORY_RESERVE, сужается до наибольшей
+        ширины, которая помещается. Если помещается - ширина та же; если объём неизвестен (симулятор, подменённый
+        бэкенд, отказ драйвера) или не помещается даже ширина 1 - тоже: выделение откажет, как без подбора"""
+        rows = cols = 20
+        cells, zones = rows * cols, -(-rows // sv.BEAM_ZONE) * -(-cols // sv.BEAM_ZONE)
+        card = 2 * 2**30
+        backend = mock.Mock()
+        backend.memory_bytes.return_value = card
+        budget = card - sv.GPU_MEMORY_RESERVE
+        with mock.patch.object(sv, 'gpu_backend', return_value=backend):
+            fit, memory = sv._gpu_fit_width(1_000_000, cells, rows, cols, zones)
+            self.assertEqual(memory, card)
+            self.assertLess(fit, 1_000_000)
+            self.assertLessEqual(sv.gpu_beam_bytes(cells, rows, cols, fit, zones), budget)
+            self.assertGreater(sv.gpu_beam_bytes(cells, rows, cols, fit + 1, zones), budget)
+            self.assertEqual(sv._gpu_fit_width(fit, cells, rows, cols, zones), (fit, card))
+            backend.memory_bytes.return_value = 2**20
+            self.assertEqual(sv._gpu_fit_width(1_000_000, cells, rows, cols, zones), (1_000_000, 2**20))
+            for memory in (None, mock.Mock()):
+                backend.memory_bytes.return_value = memory
+                self.assertEqual(sv._gpu_fit_width(1_000_000, cells, rows, cols, zones), (1_000_000, None))
+            backend.memory_bytes.side_effect = RuntimeError('отказ драйвера')
+            self.assertEqual(sv._gpu_fit_width(1_000_000, cells, rows, cols, zones), (1_000_000, None))
+
+    def test_gpu_beam_narrowed_to_memory(self):
+        """beam(..., gpu=True) передаёт лучу на видеокарте суженную ширину: квота зоны и ширина к сроку (until) -
+        от неё, а о сужении сообщается (из работника без журнала хода решения - в stderr)"""
+        field = random_field(random.Random(5), 20, 20)
+        rows, cols = field.shape
+        zones = -(-rows // sv.BEAM_ZONE) * -(-cols // sv.BEAM_ZONE)
+        backend = mock.Mock(MAXLINE=128)
+        backend.memory_bytes.return_value = sv.GPU_MEMORY_RESERVE + sv.gpu_beam_bytes(rows * cols, rows, cols, 6000,
+                                                                                       zones)
+        seen, signature = {}, inspect.signature(sv._gpu_levels)     # до подмены _gpu_levels
+
+        def levels(*args, **kw):
+            bound = signature.bind(*args, **kw)
+            seen.update(width=bound.arguments['width'], cap=bound.arguments['cap'], adapt=bound.arguments['adapt'])
+            return bound.arguments['best']
+
+        errors = io.StringIO()
+        with mock.patch.object(sv, 'gpu_ready', return_value=True), \
+                mock.patch.object(sv, 'gpu_backend', return_value=backend), \
+                mock.patch.object(sv, '_gpu_levels', levels), mock.patch.object(sv, 'progress', None), \
+                redirect_stderr(errors):
+            sv.beam(sv.Board(field, np.array([1, 1, 1, 1])), states=10**12, max_width=20_000, spread=32, gpu=True,
+                    until=(time.monotonic() + 10**6, 20_000, 10_000))
+        self.assertEqual(seen['width'], 6000)
+        self.assertEqual(seen['cap'], 6000 // 32)
+        self.assertEqual(seen['adapt'][1:3], (6000, 6000))
+        self.assertIn('луч сужен под память карты', errors.getvalue())
+        self.assertIn('ширина 20000 -> 6000', errors.getvalue())
+
     def test_beam_commit(self):
         """Общее начало путей beam, записанное ходами (_commit_parents, здесь - после каждой пачки ходов: по
         BEAM_COMMIT_LEVELS или по BEAM_COMMIT_STATES), не меняет ходов: на numpy и в машинном коде, с разнообразием
@@ -798,6 +853,72 @@ class TestBeam(unittest.TestCase):
             self.assertIs(sv._CodeSet.spare, tables)
             self.assertFalse(tables.any())
             self.assertIs(sv._CodeSet(2000).tables, tables)
+
+    @unittest.skipIf(sv.fastbeam is None, 'нет numba')
+    def test_code_set_fit(self):
+        """Таблицы под большую ширину (fit): хеши обоих поколений находятся и после роста, других нет, новые
+        добавляются как обычно, поколения сменяются как прежде; под ширину, которая уже помещается, - те же таблицы"""
+        rng = np.random.default_rng(8)
+        codes = np.unique(rng.integers(1, 2**63, 30_000, dtype=np.int64).astype(np.uint64))
+        other = np.setdiff1d(rng.integers(1, 2**63, 1000, dtype=np.int64).astype(np.uint64), codes)
+        old, new, more = np.array_split(codes, 3)
+        with mock.patch.object(sv, 'BEAM_SEEN_GENERATION', 4), mock.patch.object(sv._CodeSet, 'spare', None):
+            seen = sv._CodeSet(100)
+            seen.add(old)
+            seen.level(4)       # новое поколение: old - в прошлом
+            seen.add(new)
+            tables = seen.tables
+            self.assertFalse(seen.fit(100))
+            self.assertIs(seen.tables, tables)
+            self.assertTrue(seen.fit(20_000))
+            self.assertGreaterEqual(seen.tables.shape[1] * seen.LOAD, 5 * 20_000)
+            self.assertTrue(seen.contains(old).all())
+            self.assertTrue(seen.contains(new).all())
+            self.assertFalse(seen.contains(other).any())
+            seen.add(more)
+            self.assertTrue(seen.contains(more).all())
+            seen.level(8)       # позапрошлое поколение (old) забывается
+            self.assertFalse(seen.contains(old).any())
+            self.assertTrue(seen.contains(new).all() and seen.contains(more).all())
+
+    @unittest.skipIf(sv.fastbeam is None, 'нет numba')
+    def test_beam_until_tables_grow(self):
+        """Луч с шириной к сроку: таблицы бывших расположений сначала - под начальную ширину и растут вместе с ней
+        (_CodeSet.fit), а ходы те же, что с таблицами сразу под все строки S. Ширина - по числу ходов (100, потом
+        3000), по ходу за вызов fastbeam - чтобы не зависеть от замеров времени"""
+        rng = random.Random(8)
+        field, costs = random_field(rng, 12, 12), np.array([1, 1, 1, 1])
+        fit, grown = sv._CodeSet.fit, []
+
+        def spy(seen, width):
+            out = fit(seen, width)
+            grown.append(out)
+            return out
+
+        def step(adapt, done, states):
+            adapt.limit = 100 if done < 20 else 3000
+            return adapt.limit
+
+        class Whole(sv._CodeSet):
+            """Таблицы сразу под наибольшую ширину луча, как до fit"""
+            def __init__(self, width):
+                super().__init__(3000)
+
+        def moves(code_set):
+            board = sv.Board(field, costs)
+            with mock.patch.object(sv._CodeSet, 'spare', None), mock.patch.object(sv, '_CodeSet', code_set), \
+                    mock.patch.object(code_set, 'fit', spy), mock.patch.object(sv, 'FAST_BEAM_BATCH', 1), \
+                    mock.patch.object(sv._WidthAdapt, 'step', step):
+                sv.beam(board, states=10**9, max_width=3000, far=0.1, pull=1.0, even=True,
+                        until=(time.monotonic() + 86400, 100, 50))
+            return board.moves
+
+        whole = moves(Whole)
+        self.assertNotIn(True, grown)
+        grown.clear()
+        self.assertEqual(moves(sv._CodeSet), whole)
+        self.assertIn(True, grown)
+        self.assertGreater(len(whole), 20)
 
 
 class TestMiddle(unittest.TestCase):
@@ -1351,9 +1472,17 @@ class TestBigVariants(unittest.TestCase):
     def test_normal_gpu_mid_plan(self):
         """В обычном режиме на плотном поле, где полная сборка окупается, при пуле и сроке больше 15 минут идут те же
         широкие поиски на видеокарте, что и с -f (до 25 x 25 - пара, дальше один), вместо варианта по скорости.
-        Остальной план прежний. От REACH_MIN_CELLS клеток - только если полная сборка окупается и в ценах из файла
+        Остальной план прежний, только поиска по близким фишкам на процессоре на полях до REACH_CPU_GPU_MAX_CELLS
+        клеток нет. От REACH_MIN_CELLS клеток - только если полная сборка окупается и в ценах из файла
         (_full_pays), иначе на видеокарте остаётся поиск по близким фишкам."""
         rng = random.Random(21226)
+
+        def gpu_side(field, cpu_plan):
+            """План без видеокарты, каким он остаётся с ней: без reach на процессоре до REACH_CPU_GPU_MAX_CELLS"""
+            if field.size > sv.REACH_CPU_GPU_MAX_CELLS:
+                return cpu_plan
+            return [t for t in cpu_plan if t[0] != 'reach']
+
         for rows, cols in ((12, 12), (15, 15), (12, 19), (19, 21), (20, 20), (30, 30), (40, 40)):
             field = next(f for f in (random_field(rng, rows, cols) for _ in range(20)) if ch.is_solvable(f))
             for prices in ((1, 1, 1, 1), (0, 6, 1, 3), (3, 7, 11, 2)):
@@ -1370,7 +1499,8 @@ class TestBigVariants(unittest.TestCase):
                     auto = [t for t in cpu if t[0] == 'rounds' and t[1][5:6] in ((sv.ROUNDS_AUTO,), (sv.ROUNDS_AUTO_MORE,))]
                     self.assertEqual(len(auto), 2)
                     self.assertEqual([t for t in plan if t not in cpu], forced)
-                    self.assertEqual([t for t in plan if t not in forced], [t for t in cpu if t not in auto])
+                    self.assertEqual([t for t in plan if t not in forced],
+                                     [t for t in gpu_side(field, cpu) if t not in auto])
                     if field.size > sv.GPU_MID_PAIR_MAX_CELLS:
                         self.assertEqual(len(forced), 1)
                         self.assertIsNone(pair)
@@ -1384,7 +1514,8 @@ class TestBigVariants(unittest.TestCase):
                     for options in ({'parallel': False}, {'seconds': 900}, {'seconds': None}, {'full': False}):
                         self.assertEqual([t for t in self.large_plan(field, force=False, prices=prices, **options)
                                           if t[0] != 'reach_gpu'],
-                                         self.large_plan(field, force=False, gpu=False, prices=prices, **options))
+                                         gpu_side(field, self.large_plan(field, force=False, gpu=False,
+                                                                         prices=prices, **options)))
 
     def test_widest_mid_beam_fits_one_opencl_buffer(self):
         """Таблица бывших расположений самого широкого луча занимает 2 ГиБ: 4 ГиБ не поместились бы в буфер."""
@@ -1517,6 +1648,28 @@ class TestBigVariants(unittest.TestCase):
         self.assertTrue(calls[1][1]['gpu'])
         self.assertLess(time.monotonic(), calls[1][1]['until'])
         self.assertLess(abs(calls[1][1]['until'] - until), 5)
+
+    def test_reach_cpu_with_gpu(self):
+        """Поиск по близким фишкам на процессоре при работающей видеокарте (REACH_CPU_GPU_MAX_CELLS): без -f на поле
+        30 x 30 его нет, на 88 x 88 - есть, с -f на 88 x 88 - нет; без видеокарты он везде, где шёл"""
+        rng = random.Random(9)
+        costs = np.array([1, 1, 1, 1])
+        reach = []
+
+        def capture(field, costs, tasks, pool=None, on_result=None):
+            reach.append([args for _, _, args in tasks if args[0] == 'reach'])
+            return [[None] for _ in tasks]
+
+        by_steps = [('reach', steps) for steps in sv.REACH_STEPS[::-1]]
+        mid, big = random_field(rng, 30, 30), random_field(rng, 88, 88)
+        for ready in (False, True):
+            for field, force, kept in ((mid, False, not ready), (big, False, True), (big, True, not ready)):
+                del reach[:]
+                with self.subTest(ready=ready, cells=field.size, force=force), \
+                        mock.patch.object(sv, '_run', side_effect=capture), \
+                        mock.patch.object(sv, 'gpu_ready', lambda: ready), mock.patch.object(sv, '_force', force):
+                    sv._solve_candidates(field, costs, force, True, None)
+                    self.assertEqual([r for r in reach if r], [by_steps] if kept else [])
 
     def test_gpu_reach(self):
         """Поиск по близким фишкам на видеокарте: название, а ошибка видеокарты - без его решений"""

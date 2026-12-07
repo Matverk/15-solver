@@ -94,6 +94,12 @@ def device_name():
     return f'{dev.vendor} {dev.name}'
 
 
+def memory_bytes():
+    """Объём памяти выбранного GPU в байтах (CL_DEVICE_GLOBAL_MEM_SIZE) - тот же предел, что у Beam._buffer. По нему
+    solver сужает луч, который не помещается (_gpu_fit_width); на NVIDIA он равен объёму в CUDA, и ширина та же"""
+    return int(_device(_selector).global_mem_size)
+
+
 @lru_cache(maxsize=2)
 def _program(selector):
     """Компилирует программу один раз в процессе на выбранном GPU и возвращает контекст и программу."""

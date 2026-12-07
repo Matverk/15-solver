@@ -1,8 +1,8 @@
 """Оценка видеопамяти поисков main.py -f на видеокарте и проверка, хватит ли её ПК из профиля.
 
-Если памяти не хватает, решатель пропускает вариант на видеокарте и решает поле одними задачами процессора
-(gpubeam: предел кэша CuPy, openclbeam: проверка буферов). Тогда F заметно ниже прогноза по профилю, снятого
-на полях, где этот вариант работал. Поэтому планировщик не выдаёт такое поле этому ПК."""
+Если памяти не хватает, решатель сужает луч на видеокарте под её объём (solver._gpu_fit_width), а если не помещается
+и узкий - пропускает вариант (gpubeam: предел кэша CuPy, openclbeam: проверка буферов). Тогда F ниже прогноза
+по профилю, снятого на полях, где луч шёл полной ширины. Поэтому планировщик не выдаёт такое поле этому ПК."""
 from contextlib import contextmanager
 
 import numpy as np
@@ -13,23 +13,21 @@ from main import process_input_data
 
 
 GIB = 1024 ** 3
-# Видеопамять, занятая не лучом, - запас 0,25 ГиБ: контекст CUDA решателя (на RTX 5070 Ti, 15,9 ГиБ, 06.12.2026 -
-# около 0,2 ГиБ) и временная память сортировки. Рабочий стол и другие программы не учитываются: на ноутбуках
-# рабочий стол обычно рисует встроенная графика. Когда монитор подключён к этой карте, рабочий стол занимает ещё
-# около 1,1 ГиБ: при поиске patch100_02 -f процесс занимал около 13,9 ГиБ (оценка beam_bytes - 13,85), а вся
-# карта - 15,07 ГиБ. Тогда поле, которое по оценке помещается впритык, может не поместиться, и вариант
-# на видеокарте пропускается
-RESERVE_BYTES = GIB // 4
+# Видеопамять, занятая не лучом, - тот же запас 0,25 ГиБ, что оставляет решатель, сужая луч под память карты
+# (solver.GPU_MEMORY_RESERVE): контекст CUDA и временная память сортировки, без рабочего стола. При поиске
+# patch100_02 -f на RTX 5070 Ti (15,9 ГиБ) процесс занимал около 13,9 ГиБ (оценка beam_bytes - 13,85), а вся
+# карта - 15,07 ГиБ: рабочий стол на этой карте - ещё около 1,1 ГиБ
+RESERVE_BYTES = solver.GPU_MEMORY_RESERVE
 # Варианты плана, от которых зависит набор поисков на видеокарте: несколько процессов или один и долгий ли предел
 PLAN_KEYS = ('parallel_long', 'parallel_short', 'single_long', 'single_short')
-# Размеры таблиц gpubeam.Beam. Сам gpubeam на ПК планировщика может не импортироваться (нет numba-cuda),
-# поэтому числа повторены здесь; совпадение с gpubeam проверяет tests/test_exam.py
-NSI, NWI, NCI = 8, 8, 16
-INFO, PRM = 12, 24
-MEMO_BITS = 20
-ZONE_SEGMENT, ZONE_BINS = 1024, 2048
+# Размеры таблиц gpubeam.Beam - те, по которым считает память решатель (solver.gpu_beam_bytes); совпадение
+# с gpubeam проверяет tests/test_exam.py
+NSI, NWI, NCI = solver.GPU_NSI, solver.GPU_NWI, solver.GPU_NCI
+INFO, PRM = solver.GPU_INFO, solver.GPU_PRM
+MEMO_BITS = solver.GPU_MEMO_BITS
+ZONE_SEGMENT, ZONE_BINS = solver.GPU_ZONE_SEGMENT, solver.GPU_ZONE_BINS
 MAX_LINE = 128      # gpubeam.MAXLINE и openclbeam.MAXLINE: поле с более длинной линией ищется на процессоре
-RANGE_BLOCKS = 128  # gpubeam.RANGE_BLOCKS: разброс рангов и стоимостей по блокам (RNG)
+RANGE_BLOCKS = solver.GPU_RANGE_BLOCKS  # gpubeam.RANGE_BLOCKS: разброс рангов и стоимостей по блокам (RNG)
 
 
 def plan_key(workers, limit):
@@ -45,25 +43,8 @@ def beam_bytes(cells, rows, cols, width, zones=None):
     таблицы кандидатов чуть меньше, а строки расположений выделяются по мере надобности, так что для OpenCL
     это оценка сверху). Вход: клеток, строк и столбцов поля, ширина луча, число зон разнообразия (None - без
     spread). Выход: целое число байт без контекста CUDA и временной памяти сортировки (их покрывает запас
-    RESERVE_BYTES)"""
-    W, L = width, max(4, 3 * width)
-    bits = 16       # таблицы бывших расположений, как в solver._gpu_levels
-    while (1 << bits) * solver._CodeSet.LOAD < (solver.BEAM_SEEN_GENERATION + 1) * W:
-        bits += 1
-    per_state = (2 * ((cells + 3) // 4 * 4)       # S: строка расположения, uint16
-                 + 9 * (rows + cols)             # LR, LC (int8) и RK, CK (uint64)
-                 + 2 * NSI * 8 + 2 * 8           # SI и SC двух уровней
-                 + NWI * 8                       # WI
-                 + solver.GPU_BEAM_BATCH * 4)    # par: родители пачки ходов
-    per_candidate = NCI * 8 + 2 * 8 + 2 + 8 + 8     # CI, CU, CB, TKI, IDX
-    total = W * per_state + L * per_candidate + 2 * (1 << bits) * 8 + (1 << MEMO_BITS) * 8
-    total += cells * (5 * 8 + 4 + 8)                # geo, valid, zob_blank
-    total += (INFO + PRM + 3 + solver.GPU_BEAM_BATCH) * 8      # info, prm, fprm, plen
-    total += (zones or 1) * 8                       # zstart (без spread - одна зона)
-    total += 4 * RANGE_BLOCKS * 8                   # RNG
-    if zones is not None and zones <= ZONE_BINS:
-        total += (L + ZONE_SEGMENT - 1) // ZONE_SEGMENT * zones * 4    # zone_hist
-    return total
+    RESERVE_BYTES). Считает solver.gpu_beam_bytes: по той же формуле решатель сужает луч под память карты"""
+    return solver.gpu_beam_bytes(cells, rows, cols, width, zones)
 
 
 @contextmanager
@@ -145,7 +126,7 @@ def need_bytes(board, settings, limit):
 
 def fits(profile, board, limit):
     """Хватит ли видеопамяти ПК с профилем profile на запуск поля board с лимитом limit. Без оценки поля или
-    объёма памяти в профиле ответ - да: решатель всё равно пропустит не поместившийся вариант"""
+    объёма памяти в профиле ответ - да: решатель всё равно сузит не поместившийся луч или пропустит вариант"""
     need = need_bytes(board, profile['settings'], limit)
     memory = (profile.get('hardware') or {}).get('gpu_memory_bytes')
     return need is None or not memory or need <= memory - RESERVE_BYTES
@@ -168,7 +149,7 @@ def shortage_notes(boards, machines):
             continue
         if not any(set(limits[host]) - set(short[host]) for host in machines):
             notes.append(f'{name}: видеопамяти не хватает ни на одном ПК. Запуски выдаются без её учёта, '
-                         f'вариант на видеокарте решатель пропустит')
+                         f'луч на видеокарте решатель сузит под память карты')
             continue
         for host, bad in short.items():
             if bad:
