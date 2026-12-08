@@ -377,8 +377,19 @@ GPU_FIRST_SCALE = 16
 # шире: там ширину ограничивал этот множитель, а срок (_gpu_until) сам сужает луч, если не успевает. В парных
 # прогонах CUDA -t 3540 -mp 8 (04.12.2026): in100 -f F -63 239 -> -46 279 (-158 с), dense100 -f -4 050 906 ->
 # -4 014 742 (-94 с), in90 -f 75 267 -> 76 479 (+77 с); OpenCL на RTX - те же уровни луча, что CUDA (300 уровней
-# шириной 35 878 на 90 x 90 и 25 039 на 100 x 100). На 70 x 70 вдвое шире было хуже (145 590 против 145 792)
-GPU_BIG_FIRST_SCALE = 2 * GPU_FIRST_SCALE
+# шириной 35 878 на 90 x 90 и 25 039 на 100 x 100). На 70 x 70 вдвое шире было хуже (145 590 против 145 792).
+# Изменено ради F на больших полях: ещё вдвое шире (вместе с GPU_BIG_ROUNDS_REST). С прежней шириной задача
+# видеокарты на in90, in100 и dense100 с -f кончалась к 1570-2040 с из 3540, а весь прогон - к 2600-2830 с.
+# В прогонах CUDA -f -t 3540 -mp 8 (08.12.2026): in90 76 421 -> 84 319 (OpenCL 83 207), dense100 -3 996 982 ->
+# -3 954 683, in100 в среднем -49 936 (4 прогона) -> -38 432 (-28 739 и -48 125: луч сужается к сроку по скорости).
+# OpenCL на RTX - те же 300 уровней луча, что CUDA (ширина 71 756 на 90 x 90 и 50 078 на 100 x 100)
+GPU_BIG_FIRST_SCALE = 4 * GPU_FIRST_SCALE
+# Вчетверо - только если такой луч занимает не больше GPU_BIG_WIDE_BYTES (gpu_beam_bytes, _gpu_big_scale), иначе
+# вдвое, как раньше. На плотных in90, in95r, in100, dense100 вчетверо - 1,3-1,5 ГиБ, а на близких к сборке полях
+# (patch100_02, new100_extreme_h: единица ширины - ROUNDS_MAX_WIDTH) уже вдвое - 13,9 ГиБ, вчетверо - 27,8 ГиБ,
+# больше любой карты. Видеокарта там F почти не даёт: на patch100_02 без её варианта F на 15 больше (карта 8 ГиБ,
+# measurements/b3_20261206)
+GPU_BIG_WIDE_BYTES = 2 * 2**30
 # Ширина первого поиска на видеокарте на плотных полях меньше 48 x 48 клеток (долгий параллельный -f, а в обычном
 # режиме - до REACH_MIN_CELLS клеток, если полная сборка окупается). План один
 # для CUDA и OpenCL: ответ не должен зависеть от того, через что работает та же видеокарта. В парных прогонах
@@ -655,6 +666,11 @@ ROUNDS_AUTO_MOST = 48
 ROUNDS_AUTO_SHARE = 0.8
 ROUNDS_AUTO_MOVES = 1.55
 ROUNDS_AUTO_REST = 1.4e-3
+# То же для первого поиска на видеокарте со всего поля больше ROUNDS_FIRST_MAX_CELLS клеток (_gpu_until), без
+# поправки на скорость. Его широкий первый поиск оставляет немного: на in100 -f остаток задачи шёл 594 с (0,57 мс
+# на ход), а запас по ROUNDS_AUTO_REST был 1451 с. Здесь - замер с запасом 20 % (measurements/rest_20261207).
+# На меньших полях остаток дольше на ход (in60 -f - 0,96 мс, 20 x 20 - 6 мс), там запас прежний
+GPU_BIG_ROUNDS_REST = 0.7e-3
 ROUNDS_AUTO_STATE = 1.1e-6
 ROUNDS_AUTO_GAIN = 1.25
 ROUNDS_AUTO_MAX_CELLS = 92 * 92
@@ -2425,7 +2441,8 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         k, s, f = max(runs, key=lambda r: (r[1], r[2]) if whole else r[2])
         plan.append((ZONED_ROUNDS_METHOD, 'rounds',
                      (k, start, ROUNDS_SWEEPS, True, s,
-                      f * (GPU_BIG_FIRST_SCALE if field.size > ROUNDS_FIRST_MAX_CELLS else GPU_FIRST_SCALE), True)))
+                      f * (_gpu_big_scale(field, f, s) if field.size > ROUNDS_FIRST_MAX_CELLS else GPU_FIRST_SCALE),
+                      True)))
         if long_force and not try_unwind:
             # На той же доске пробуем другое штатное разнообразие, сохраняя ширину и остальные параметры.
             other = min((z for _, z, _ in runs if 0 < z < s), key=lambda z: abs(2*z - s), default=None)
@@ -2681,11 +2698,12 @@ def _auto_first(field, costs, scale, spread, more=False):
     return min(most, int(first)), time.monotonic() + budget, most, scale
 
 
-def _gpu_until(field):
+def _gpu_until(field, rest=None):
     """Срок первого поиска варианта с первым поиском на видеокарте (луч - к сроку, beam(..., until)), как
     у _auto_first: чтобы вариант кончился за долю ROUNDS_AUTO_SHARE времени до предела без запаса на доделку,
-    а после первого поиска - ROUNDS_AUTO_REST секунд на ход при опорной скорости процессора ROUNDS_AUTO_STATE
-    (остальные поиски - на нём). Вход - поле field, выход - срок по time.monotonic() или None, если нет предела
+    а после первого поиска - rest секунд на ход при опорной скорости процессора ROUNDS_AUTO_STATE
+    (остальные поиски - на нём). Вход - поле field и запас rest (None - ROUNDS_AUTO_REST, на полях больше
+    ROUNDS_FIRST_MAX_CELLS - GPU_BIG_ROUNDS_REST), выход - срок по time.monotonic() или None, если нет предела
     времени (тогда ширина постоянная)"""
     if deadline is None:
         return None
@@ -2694,7 +2712,10 @@ def _gpu_until(field):
     # побайтно те же, время -12...-18 с: axes15 -f 92,8 -> 78,8 с, dense16 -f 123,9 -> 109,9,
     # 20 x 20 1/1/1/1 -f 234,4 -> 222,4, new18_moderate без -f 184,9 -> 166,9; OpenCL на axes15 - тот же ответ.
     moves = ROUNDS_AUTO_MOVES * max(1, _manhattan(field))
-    budget = ROUNDS_AUTO_SHARE * (deadline - time.monotonic() - reserve) - ROUNDS_AUTO_REST * moves
+    if rest is None:
+        # Изменено ради F на больших полях: там запас на остаток - свой (GPU_BIG_ROUNDS_REST)
+        rest = GPU_BIG_ROUNDS_REST if field.size > ROUNDS_FIRST_MAX_CELLS else ROUNDS_AUTO_REST
+    budget = ROUNDS_AUTO_SHARE * (deadline - time.monotonic() - reserve) - rest * moves
     return time.monotonic() + max(0.0, budget)
 
 
@@ -2704,9 +2725,25 @@ def _gpu_pair_time(field):
     (CUDA, 03-07.12.2026) второй вариант начинался после первого, к 1770-2270 с, без срока и в 9 из 9 записей задач
     давал -534 187...-624 545 при лучших -50 487...-68 219 и -6,4...-6,7 млн при -3,97...-4,18 млн, часто кончаясь
     последним из задач. Где срок остаётся (меньшие поля, тот же размер на более быстрой видеокарте), пара прежняя.
+    Срок здесь - с запасом на остаток ROUNDS_AUTO_REST и на полях больше ROUNDS_FIRST_MAX_CELLS.
     Выход - True, если срок есть или предела времени нет"""
-    until = _gpu_until(field)
+    # Изменено вместе с GPU_BIG_ROUNDS_REST: с его меньшим запасом на in100 -f второй вариант снова начинался, к 2510 с,
+    # с 93 с на первый поиск, и давал -615 375 при лучшем пути -34 091, кончаясь последним, к 2997 с (CUDA, 08.12.2026)
+    until = _gpu_until(field, ROUNDS_AUTO_REST)
     return until is None or until > time.monotonic()
+
+
+def _gpu_big_scale(field, first, spread):
+    """Во сколько раз шире самого широкого первого поиска на процессоре идёт первый поиск на видеокарте на поле field
+    больше ROUNDS_FIRST_MAX_CELLS клеток: GPU_BIG_FIRST_SCALE, если такой луч (gpu_beam_bytes) не больше
+    GPU_BIG_WIDE_BYTES, иначе вдвое меньше. Вход - поле, множитель ширины first и разнообразие spread самого
+    широкого первого поиска. Выход - множитель"""
+    rows, cols = field.shape
+    zones = -(-rows // BEAM_ZONE) * -(-cols // BEAM_ZONE) if spread else None
+    width = first * GPU_BIG_FIRST_SCALE * _unit_width(field)
+    if gpu_beam_bytes(field.size, rows, cols, width, zones) <= GPU_BIG_WIDE_BYTES:
+        return GPU_BIG_FIRST_SCALE
+    return GPU_BIG_FIRST_SCALE // 2
 
 
 def _probe_state(field, costs, k, spread):

@@ -285,7 +285,7 @@ class CandidateStreaming(unittest.TestCase):
                             future.set_result((answer, False))
                         yield future
 
-            def until(field, left=left):
+            def until(field, rest=None, left=left):
                 """Срок первого поиска: через left секунд от вызова, без предела времени - None."""
                 return None if left is None else sv.time.monotonic() + left
 
@@ -294,6 +294,27 @@ class CandidateStreaming(unittest.TestCase):
                 self.assertEqual(sv._run(self.field, self.costs, tasks, pool, gpu_pair=(1, 2)),
                                  [answer, answer, answer if follows else None])
             self.assertEqual(pool.submit.call_count, 3 if follows else 2)
+
+    def test_gpu_pair_time_keeps_auto_rest(self):
+        """На поле больше ROUNDS_FIRST_MAX_CELLS срок первого поиска - с запасом GPU_BIG_ROUNDS_REST, а второй вариант
+        пары начинается, только если срок остаётся и с запасом ROUNDS_AUTO_REST. На меньших полях запас один"""
+        manhattan = 10**6
+        moves = sv.ROUNDS_AUTO_MOVES * manhattan
+        # До предела (без reserve) столько секунд, что срок первого поиска есть с GPU_BIG_ROUNDS_REST, но не с
+        # ROUNDS_AUTO_REST
+        left = (sv.GPU_BIG_ROUNDS_REST + sv.ROUNDS_AUTO_REST) / 2 * moves / sv.ROUNDS_AUTO_SHARE
+        big = mock.Mock(size=sv.ROUNDS_FIRST_MAX_CELLS + 1)
+        small = mock.Mock(size=sv.ROUNDS_FIRST_MAX_CELLS)
+        with mock.patch.object(sv, '_manhattan', return_value=manhattan), \
+                mock.patch.object(sv, 'deadline', time.monotonic() + sv.reserve + left):
+            self.assertGreater(sv._gpu_until(big), time.monotonic())
+            self.assertFalse(sv._gpu_pair_time(big))
+            self.assertLessEqual(sv._gpu_until(small), time.monotonic())
+            self.assertFalse(sv._gpu_pair_time(small))
+        with mock.patch.object(sv, '_manhattan', return_value=manhattan), \
+                mock.patch.object(sv, 'deadline', time.monotonic() + sv.reserve + 2 * left):
+            self.assertTrue(sv._gpu_pair_time(big))
+            self.assertTrue(sv._gpu_pair_time(small))
 
     def test_gpu_followup_timeout_keeps_primary(self):
         """Если срок истёк во втором поиске, уже доставленный ответ первого остаётся у родителя."""

@@ -1698,6 +1698,18 @@ class TestBigVariants(unittest.TestCase):
                 self.assertEqual(added, [('rounds', (k, start, sv.ROUNDS_SWEEPS, True, s, f * sv.GPU_BIG_FIRST_SCALE,
                                                       True))])
 
+        # близкое к сборке поле: луч вчетверо шире занял бы больше GPU_BIG_WIDE_BYTES - вдвое шире, как раньше
+        near = np.arange(1, big.size + 1).reshape(big.shape)
+        near[-1, -1] = sv.EMPTY
+        near[-1, -2:] = near[-1, -2:][::-1]
+        near[-2:, -2] = near[-2:, -2][::-1]
+        k, s, f = max(sv._first_runs(near.size) + sv._wide_first_runs(near.size), key=lambda r: (r[1], r[2]))
+        self.assertEqual(sv._gpu_big_scale(big, f, s), sv.GPU_BIG_FIRST_SCALE)
+        self.assertEqual(sv._gpu_big_scale(near, f, s), sv.GPU_BIG_FIRST_SCALE // 2)
+        width = f * sv.GPU_BIG_FIRST_SCALE * sv._unit_width(near)
+        zones = -(-near.shape[0] // sv.BEAM_ZONE) * -(-near.shape[1] // sv.BEAM_ZONE)
+        self.assertGreater(sv.gpu_beam_bytes(near.size, *near.shape, width, zones), sv.GPU_BIG_WIDE_BYTES)
+
         # меньше ROUNDS_FIRST_MIN_CELLS: вариант по скорости есть, поисков по очереди на видеокарте нет
         mid = random_field(rng, 30, 30)
         del plans[:]
