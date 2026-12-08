@@ -9,7 +9,7 @@ import tempfile
 import uuid
 
 import checker
-from defines import TILE_REWARD, SOLVER_FILES
+from defines import TILE_REWARD, SOLVER_FILES, solver_digest
 from main import process_input_data
 from solver import full_solve_bounds
 from tools.price_policy.field_features import features
@@ -43,14 +43,6 @@ def exclusive(path):
         yield
 
 
-def solver_digest():
-    """Возвращает отпечаток кода штатного решателя, одинаковый для LF и CRLF."""
-    digest = hashlib.sha256()
-    for name in SOLVER_FILES:
-        digest.update(name.encode() + b'\0' + (ROOT / name).read_bytes().replace(b'\r\n', b'\n'))
-    return digest.hexdigest()
-
-
 def machine_id():
     """Возвращает локальный отпечаток ПК, позволяющий различить машины с одним сетевым именем."""
     node = uuid.getnode()
@@ -76,7 +68,7 @@ def describe(path):
             'upper_f': int(TILE_REWARD) * (rows * cols - 1) - lower,
             'disorder_cells': round(rows * cols * data['disorder_span']),
             **{key: data[key] for key in ('misplaced_fraction', 'mean_distance', 'disorder_span',
-                                           'vertical_sum', 'horizontal_sum')}}
+                                          'vertical_sum', 'horizontal_sum')}}
 
 
 def write_json(path, value):
