@@ -266,6 +266,35 @@ class CandidateStreaming(unittest.TestCase):
                                  [answer, answer, answer if follows else None])
             self.assertEqual(pool.submit.call_count, 3 if follows else 2)
 
+    def test_gpu_followup_requires_first_search_time(self):
+        """Второй вариант пары не начинается, если его первому поиску на видеокарте не остаётся срока (_gpu_until):
+        луч был бы самым узким. Без предела времени (срок None) он начинается."""
+        tasks = [('Задача', worker_state, (n,)) for n in range(3)]
+        for left, follows in ((None, True), (100.0, True), (0.0, False)):
+            primary, cpu, extra = Future(), Future(), Future()
+            answer = (self.direct, 0, [])
+            primary.set_result((answer, False))
+            pool = mock.Mock()
+            pool.submit.side_effect = [primary, cpu, extra]
+
+            def complete(pending, timeout=None):
+                """Сначала отдаёт GPU, затем даёт завершиться задаче CPU и второму варианту пары."""
+                for future in (primary, cpu, extra):
+                    if future in pending:
+                        if not future.done():
+                            future.set_result((answer, False))
+                        yield future
+
+            def until(field, left=left):
+                """Срок первого поиска: через left секунд от вызова, без предела времени - None."""
+                return None if left is None else sv.time.monotonic() + left
+
+            with self.subTest(left=left), mock.patch.object(sv, '_gpu_until', side_effect=until), \
+                    mock.patch.object(sv, 'as_completed', side_effect=complete):
+                self.assertEqual(sv._run(self.field, self.costs, tasks, pool, gpu_pair=(1, 2)),
+                                 [answer, answer, answer if follows else None])
+            self.assertEqual(pool.submit.call_count, 3 if follows else 2)
+
     def test_gpu_followup_timeout_keeps_primary(self):
         """Если срок истёк во втором поиске, уже доставленный ответ первого остаётся у родителя."""
         tasks = [('Задача', worker_state, (n,)) for n in range(3)]
