@@ -51,7 +51,7 @@ F_LINE = re.compile(r'Значение целевой функции:\s*(-?\d+)'
 # не начинаются (30 x 30 при -t 60 на свежей копии: F 56 125 вместо 59 431). 15 x 15 - единственный размер, где идут
 # и лучевые поиски по всему полю (до BEAM_MAX_CELLS), и поиски по очереди (от ROUNDS_MIN_CELLS), и луч шире 16 384
 # (оба вида таблиц), а без предела начинаются все способы. На ПК - около минуты. Пробного запуска нет, если машинный
-# код уже есть (файлы *.nbi в __pycache__ новее fastbeam.py и fastpolish.py) или общий предел меньше WARMUP_MIN_TOTAL
+# код уже есть (файлы *.nbi в __pycache__ новее модулей с numba, compiled) или общий предел меньше WARMUP_MIN_TOTAL
 WARMUP_SIDE = 15
 WARMUP_TIMEOUT = 600
 WARMUP_MIN_TOTAL = 600
@@ -138,10 +138,10 @@ def run(test, out, seconds, extra, log, left=None, timeout=None):
 
 
 def compiled():
-    """Машинный код numba уже есть: в __pycache__ корня проекта файлы *.nbi fastbeam и fastpolish новее
-    самих модулей"""
+    """Машинный код numba уже есть: в __pycache__ корня проекта файлы *.nbi fastbeam, fastpolish, fastwindow
+    и fastline новее самих модулей. Пробный запуск (warm_up) компилирует все четыре"""
     cache = os.path.join(ROOT, '__pycache__')
-    for module in ('fastbeam', 'fastpolish'):
+    for module in ('fastbeam', 'fastpolish', 'fastwindow', 'fastline'):
         try:
             source = os.path.getmtime(os.path.join(ROOT, module + '.py'))
             if not any(n.startswith(module + '.') and n.endswith('.nbi')

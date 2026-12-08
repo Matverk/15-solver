@@ -140,7 +140,7 @@ class BatchForce(unittest.TestCase):
         cache = self.folder / '__pycache__'
         cache.mkdir()
         with mock.patch.object(sa, 'ROOT', str(self.folder)):
-            for name in ('fastbeam', 'fastpolish'):
+            for name in ('fastbeam', 'fastpolish', 'fastwindow', 'fastline'):
                 source, code = self.folder / f'{name}.py', cache / f'{name}.run-1.py314.nbi'
                 source.touch()
                 self.assertFalse(sa.compiled())
