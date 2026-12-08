@@ -9,13 +9,13 @@ import tempfile
 import uuid
 
 import checker
-from defines import TILE_REWARD, SOLVER_FILES, solver_digest
+import defines as ud
+from defines import ROOT, TILE_REWARD, SOLVER_FILES, solver_digest
 from main import process_input_data
 from solver import full_solve_bounds
 from tools.price_policy.field_features import features
 
 
-ROOT = Path(__file__).resolve().parents[2]
 INPUTS = ROOT / 'benchmarks' / 'opencl60' / 'inputs'
 SHORT = {'small4': 15, 'thin3': 20, 'dense12': 45, 'patch32': 45,
          'cross72': 45, 'walk84': 45, 'dense48': 60, 'dense100': 90}
@@ -86,9 +86,10 @@ def write_json(path, value):
 
 def solver_args(settings, source, answer, limit):
     """Строит переносимые аргументы штатного main.py для настроек ПК, поля и ответа."""
-    args = ['main.py', str(source), str(answer), '-f', '-mp', str(settings['workers']), '-t', str(limit)]
+    args = [ud.MAIN_SCRIPT, str(source), str(answer), ud.FORCE_SOLVE_ARG[0],
+            ud.PROC_NUM_ARG[0], str(settings['workers']), ud.TIME_LIM_ARG[0], str(limit)]
     if settings['backend'] == 'cpu':
-        args.append('--cpu')
+        args.append(ud.CPU_SOLVE_ARG[0])
     elif settings['backend'] == 'opencl':
-        args.extend(['--opencl', settings['device']])
+        args.extend([ud.OPENCL_ARG[0], settings['device']])
     return args

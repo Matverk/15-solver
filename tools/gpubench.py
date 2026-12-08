@@ -18,6 +18,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import numpy as np
 import checker as ch
+import defines as ud
 import main
 import solver as sv
 
@@ -152,7 +153,7 @@ if __name__ == '__main__':
     ap.add_argument('--gpu-only', action='store_true', help='speed: без замера на процессоре')
     ap.add_argument('--scale-spread', action='store_true', help='speed: spread тоже шире (зон больше, в зоне - столько же)')
     ap.add_argument('--scale', type=int, default=0, help='f: во сколько раз шире первый поиск на видеокарте; 0 - процессор')
-    ap.add_argument('--cpu', action='store_true', help='f: первый поиск шире в --scale раз, но на процессоре')
+    ap.add_argument(*ud.CPU_SOLVE_ARG, dest='cpu', action='store_true', help='f: первый поиск шире в --scale раз, но на процессоре')
     ap.add_argument('--minutes', type=float, default=30)
     ap.add_argument('--reserve', type=float, default=40, help='f: запас на доделку, с (как reserve в solver)')
     ap.add_argument('--min-width', type=int, default=sv.GPU_BEAM_MIN_WIDTH, help='f: луч уже - на процессоре')

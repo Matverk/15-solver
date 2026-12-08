@@ -282,7 +282,7 @@ def main():
     sv._window_answer = partial(report_polish, sv._window_answer, sv.STAGE_PATH_WINDOWS)
     sv._improve_long_windows = partial(report_polish, sv._improve_long_windows, sv.STAGE_LONG_WINDOWS)
     sv.columnorder.improve_tail = partial(report_column_order, sv.columnorder.improve_tail)
-    sys.argv = [os.path.join(root, 'main.py')] + args
+    sys.argv = [os.path.join(root, ud.MAIN_SCRIPT)] + args
     runpy.run_path(sys.argv[0], run_name='__main__')
 
 
