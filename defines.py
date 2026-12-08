@@ -8,7 +8,7 @@ PROGRAM_VERSION = 'development'
 
 SOLVER_FILES = ('main.py', 'solver.py', 'checker.py', 'defines.py', 'fastbeam.py', 'fastpolish.py', 'fastwindow.py',
                 'gpubeam.py', 'openclbeam.py', 'openclbeam.cl', 'openclorder.cl', 'beamprefix.py', 'columnorder.py',
-                'pathsplice.py', 'endsearch.py', 'axispath.py', 'striproute.py')
+                'pathsplice.py', 'endsearch.py', 'axispath.py', 'striproute.py', 'fastline.py')
 
 DEFAULT_OUT_FNAME_SUFFIX = '_SOLVED.txt'
 
