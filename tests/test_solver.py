@@ -1710,6 +1710,27 @@ class TestBigVariants(unittest.TestCase):
         zones = -(-near.shape[0] // sv.BEAM_ZONE) * -(-near.shape[1] // sv.BEAM_ZONE)
         self.assertGreater(sv.gpu_beam_bytes(near.size, *near.shape, width, zones), sv.GPU_BIG_WIDE_BYTES)
 
+        # больше GPU_WIDE_MIN_CELLS (80 x 80) - тоже по _gpu_big_scale, шире прежнего; 70 x 70 - GPU_FIRST_SCALE
+        for side in (70, 80):
+            board = random_field(rng, side, side)
+            del plans[:]
+            for ready in (False, True):
+                with mock.patch.object(sv, '_run', side_effect=capture), \
+                        mock.patch.object(sv, 'gpu_ready', lambda: ready):
+                    sv._solve_candidates(board, costs, False, True, None, False, True, True)
+            k, s, f = max(sv._first_runs(board.size) + sv._wide_first_runs(board.size)[::-1], key=lambda r: r[2])
+            scale = sv._gpu_big_scale(board, f, s) if side == 80 else sv.GPU_FIRST_SCALE
+            with self.subTest(side=side):
+                self.assertEqual([p for p in plans[1] if p not in plans[0]],
+                                 [('rounds', (k, board.size, sv.ROUNDS_SWEEPS, True, s, f * scale, True))])
+                self.assertEqual(scale > sv.GPU_FIRST_SCALE, side == 80)
+        # близкое к сборке 80 x 80: даже прежний луч больше GPU_BIG_WIDE_BYTES - как без правила, не уже
+        near = np.arange(1, 80 * 80 + 1).reshape(80, 80)
+        near[-1, -1] = sv.EMPTY
+        near[-1, -2:] = near[-1, -2:][::-1]
+        k, s, f = max(sv._first_runs(near.size) + sv._wide_first_runs(near.size), key=lambda r: r[2])
+        self.assertEqual(sv._gpu_big_scale(near, f, s), sv.GPU_FIRST_SCALE)
+
         # меньше ROUNDS_FIRST_MIN_CELLS: вариант по скорости есть, поисков по очереди на видеокарте нет
         mid = random_field(rng, 30, 30)
         del plans[:]

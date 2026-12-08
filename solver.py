@@ -81,7 +81,8 @@
    за 11 минут, на процессоре в 4 раза уже - 138 498 за 27 минут); где из широких идёт только вариант по скорости
    (88 x 88 - 92 x 92), - со всего поля, как он (88 x 88: F 91 592, на процессоре 65 - 68 тысяч); на полях больше
    86 x 86 поиск на видеокарте всегда идёт со всего поля (in100 с -f: F -115 299 -> -63 239), и его первый поиск
-   вдвое шире (GPU_BIG_FIRST_SCALE, in100 с -f: -46 279).
+   вдвое шире (GPU_BIG_FIRST_SCALE, in100 с -f: -46 279), а на полях больше 70 x 70 - вдвое или вчетверо шире,
+   пока луч занимает не больше 2 ГиБ (_gpu_big_scale, in80 с -f: 117 515 -> 119 811).
    Все эти способы решения друг от друга не зависят, и main.py решает их одновременно в отдельных процессах
    (workers), самые долгие и выгодные - первыми. С пределом времени (deadline, в main.py - константа
    defines.TIME_LIMIT или ключ -t) долгие поиски кончаются к сроку, остаток решения доделывается сборкой,
@@ -390,6 +391,14 @@ GPU_BIG_FIRST_SCALE = 4 * GPU_FIRST_SCALE
 # больше любой карты. Видеокарта там F почти не даёт: на patch100_02 без её варианта F на 15 больше (карта 8 ГиБ,
 # measurements/b3_20261206)
 GPU_BIG_WIDE_BYTES = 2 * 2**30
+# Поле, больше которого первый поиск на видеокарте шире по тому же правилу (_gpu_big_scale): вчетверо, вдвое или
+# как раньше (GPU_FIRST_SCALE), пока луч не больше GPU_BIG_WIDE_BYTES. Запас на остаток на полях до 86 x 86 - прежний
+# (ROUNDS_AUTO_REST): остаток там дольше на ход. Добавлено ради F на полях 71 x 71 - 86 x 86: первый поиск
+# на видеокарте кончался за 1150-1400 с до срока. CUDA -f -t 3540 -mp 8 (08.12.2026): in80 117 515 -> 119 811
+# (вдвое: вчетверо - 2,02 ГиБ), без -f 117 455 -> 119 211, плотное 86 x 86 109 093 -> 110 559 (вчетверо); на 70 x 70
+# вдвое было хуже (см. выше). OpenCL на RTX - те же 300 уровней луча, что CUDA (ширина 83 480 на 86 x 86, 53 992
+# на 80 x 80)
+GPU_WIDE_MIN_CELLS = 70 * 70
 # Ширина первого поиска на видеокарте на плотных полях меньше 48 x 48 клеток (долгий параллельный -f, а в обычном
 # режиме - до REACH_MIN_CELLS клеток, если полная сборка окупается). План один
 # для CUDA и OpenCL: ответ не должен зависеть от того, через что работает та же видеокарта. В парных прогонах
@@ -2439,9 +2448,11 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
             start = field.size
             runs = _first_runs(start) + _wide_first_runs(start)
         k, s, f = max(runs, key=lambda r: (r[1], r[2]) if whole else r[2])
+        # Изменено ради F: шире по _gpu_big_scale и на полях 71 x 71 - 86 x 86 (было - больше ROUNDS_FIRST_MAX_CELLS),
+        # замеры - у GPU_WIDE_MIN_CELLS
         plan.append((ZONED_ROUNDS_METHOD, 'rounds',
                      (k, start, ROUNDS_SWEEPS, True, s,
-                      f * (_gpu_big_scale(field, f, s) if field.size > ROUNDS_FIRST_MAX_CELLS else GPU_FIRST_SCALE),
+                      f * (_gpu_big_scale(field, f, s) if field.size > GPU_WIDE_MIN_CELLS else GPU_FIRST_SCALE),
                       True)))
         if long_force and not try_unwind:
             # На той же доске пробуем другое штатное разнообразие, сохраняя ширину и остальные параметры.
@@ -2735,15 +2746,20 @@ def _gpu_pair_time(field):
 
 def _gpu_big_scale(field, first, spread):
     """Во сколько раз шире самого широкого первого поиска на процессоре идёт первый поиск на видеокарте на поле field
-    больше ROUNDS_FIRST_MAX_CELLS клеток: GPU_BIG_FIRST_SCALE, если такой луч (gpu_beam_bytes) не больше
-    GPU_BIG_WIDE_BYTES, иначе вдвое меньше. Вход - поле, множитель ширины first и разнообразие spread самого
-    широкого первого поиска. Выход - множитель"""
+    больше GPU_WIDE_MIN_CELLS клеток: GPU_BIG_FIRST_SCALE, вдвое или вчетверо меньше - самый широкий, при котором луч
+    (gpu_beam_bytes) не больше GPU_BIG_WIDE_BYTES. Если и самый узкий больше, - самый узкий: на полях больше
+    ROUNDS_FIRST_MAX_CELLS вдвое меньше GPU_BIG_FIRST_SCALE, на остальных GPU_FIRST_SCALE (как без этого правила).
+    Вход - поле, множитель ширины first и разнообразие spread самого широкого первого поиска. Выход - множитель"""
     rows, cols = field.shape
     zones = -(-rows // BEAM_ZONE) * -(-cols // BEAM_ZONE) if spread else None
-    width = first * GPU_BIG_FIRST_SCALE * _unit_width(field)
-    if gpu_beam_bytes(field.size, rows, cols, width, zones) <= GPU_BIG_WIDE_BYTES:
-        return GPU_BIG_FIRST_SCALE
-    return GPU_BIG_FIRST_SCALE // 2
+    # Изменено ради F на полях 71 x 71 - 86 x 86 (GPU_WIDE_MIN_CELLS): там и вдвое меньше, и прежний GPU_FIRST_SCALE
+    # (in80 с -f вчетверо - 2,02 ГиБ, вдвое - 1,01); на больших полях выбор тот же, что был
+    low = GPU_BIG_FIRST_SCALE // 2 if field.size > ROUNDS_FIRST_MAX_CELLS else GPU_FIRST_SCALE
+    scale = GPU_BIG_FIRST_SCALE
+    while scale > low and gpu_beam_bytes(field.size, rows, cols, first * scale * _unit_width(field),
+                                         zones) > GPU_BIG_WIDE_BYTES:
+        scale //= 2
+    return scale
 
 
 def _probe_state(field, costs, k, spread):
