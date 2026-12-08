@@ -41,6 +41,7 @@ gpubeam.xp = np
 gpubeam._dev = lambda a: a
 gpubeam._host = np.array
 gpubeam.available = lambda: True
+gpubeam._limit_memory = lambda: None    # предел кэша памяти CuPy: у numpy вместо CuPy его нет
 for name in dir(gpubeam):
     if name.startswith('k_'):
         setattr(gpubeam, name, Stub(name, getattr(gpubeam, name)))
