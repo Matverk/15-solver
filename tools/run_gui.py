@@ -431,7 +431,8 @@ class RunWindow:
             if seconds < 0 or not 0 <= count <= self.info['max_workers']:
                 raise ValueError
         except ValueError:
-            raise ValueError(f"Введите целые секунды ≥ 0 и число работников от 1 до {self.info['max_workers']} или Авто")
+            raise ValueError(f"Введите целые секунды ≥ 0 и число работников от 1 до {self.info['max_workers']}, "
+                             'Авто или 0 (тоже автовыбор)')
         device = next((d for d in self.info['devices'] if d['name'] == self.device.get()), None)
         settings = dict(seconds=seconds, workers=count, force=self.force.get())
         return settings, device
