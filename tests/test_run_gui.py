@@ -65,6 +65,28 @@ class HardwareTests(unittest.TestCase):
 
 @unittest.skipIf(run_gui is None, 'нет Tkinter')
 class LauncherTests(unittest.TestCase):
+    def test_mono_font_falls_back_to_fixed_without_consolas(self):
+        # Семейство ищется без учёта регистра; без него (обычно Linux) - базовый моноширинный шрифт Tk.
+        with mock.patch.object(run_gui.tkfont, 'families', return_value=('DejaVu Sans', 'consolas')):
+            self.assertEqual(run_gui.mono_font(None), run_gui.MONO_FONT)
+        with mock.patch.object(run_gui.tkfont, 'families', return_value=('DejaVu Sans', 'DejaVu Sans Mono')):
+            self.assertEqual(run_gui.mono_font(None), 'TkFixedFont')
+
+    def test_command_and_log_stay_fixed_width_without_consolas(self):
+        try:
+            root = run_gui.tk.Tk()
+        except run_gui.tk.TclError as exc:
+            self.skipTest(f'Недоступен дисплей: {exc}')
+        self.addCleanup(root.destroy)
+        root.attributes('-alpha', 0)
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(run_gui.RunWindow, 'detect'), \
+                mock.patch.object(run_gui.tkfont, 'families', return_value=('DejaVu Sans',)):
+            app = run_gui.RunWindow(root, Path(temp))
+            self.addCleanup(app.temp.cleanup)
+            for widget in (app.command_text, app.console):
+                self.assertEqual(widget.cget('font'), 'TkFixedFont')
+                self.assertTrue(root.tk.getboolean(root.tk.call('font', 'metrics', widget.cget('font'), '-fixed')))
+
     def test_ctrl_c_copies_only_selected_log_text(self):
         try:
             root = run_gui.tk.Tk()

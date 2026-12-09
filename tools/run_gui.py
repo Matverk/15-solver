@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 from uuid import uuid4
 
 import defines as ud
@@ -24,6 +24,15 @@ from tools.run_io import header_score, stop_tree, write_json
 
 AUTO = 'Авто'
 DATA = ROOT / 'measurements' / 'gui'
+MONO_FONT = ('Consolas', 10)   # шрифт команды и журнала, если он установлен (обычно есть в Windows)
+
+
+def mono_font(root):
+    """Шрифт команды и журнала: MONO_FONT, если его семейство есть в системе, иначе базовый моноширинный шрифт Tk
+    (TkFixedFont). В Linux Consolas обычно нет, и Tk подставил бы вместо него обычный, не моноширинный шрифт.
+    Вход - корень Tk, выход - значение параметра font виджета"""
+    family = MONO_FONT[0].lower()
+    return MONO_FONT if any(name.lower() == family for name in tkfont.families(root)) else 'TkFixedFont'
 
 
 def worker_python():
@@ -239,8 +248,9 @@ class RunWindow:
         self.copy_button = ttk.Button(commands, text='Копировать', command=self.copy_command)
         self.copy_button.pack(side='right', padx=(5, 0))
         self.copy_button.state(['disabled'])
+        mono = mono_font(root)
         self.command_text = tk.Text(commands, height=3, width=1, wrap='word', state='disabled',
-                                    font=('consolas', 10), exportselection=False)
+                                    font=mono, exportselection=False)
         command_scroll = ttk.Scrollbar(commands, command=self.command_text.yview)
         self.command_text.configure(yscrollcommand=command_scroll.set)
         command_scroll.pack(side='right', fill='y')
@@ -258,7 +268,7 @@ class RunWindow:
         panes.add(log_frame, weight=2)
         ttk.Label(log_frame, textvariable=self.status, anchor='w').grid(row=0, column=0, columnspan=2, sticky='ew')
         self.console = tk.Text(log_frame, height=20, width=1, wrap='none', state='disabled',
-                               font=('consolas', 10))
+                               font=mono)
         self.console.bind('<Button-1>', lambda event: event.widget.focus_set())
         self.console.bind('<Control-KeyPress>', self.copy_log_selection)
         vertical = ttk.Scrollbar(log_frame, command=self.console.yview)
