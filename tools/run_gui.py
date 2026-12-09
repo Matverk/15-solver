@@ -237,28 +237,28 @@ class RunWindow:
         shell = 'PowerShell' if os.name == 'nt' else 'Bash'
         ttk.Label(commands, text=f'Команда {ud.MAIN_SCRIPT} для {shell} · отдельный файл ответа').pack(anchor='w')
         self.copy_button = ttk.Button(commands, text='Копировать', command=self.copy_command)
-        self.copy_button.pack(side='right', padx=(6, 0))
+        self.copy_button.pack(side='right', padx=(5, 0))
         self.copy_button.state(['disabled'])
         self.command_text = tk.Text(commands, height=3, width=1, wrap='word', state='disabled',
-                                    font='TkFixedFont', exportselection=False)
+                                    font=('consolas', 10), exportselection=False)
         command_scroll = ttk.Scrollbar(commands, command=self.command_text.yview)
         self.command_text.configure(yscrollcommand=command_scroll.set)
         command_scroll.pack(side='right', fill='y')
         self.command_text.pack(fill='x', expand=True)
         self.queue = self.table(self.queue_tab, [('Поле', 175), ('Размер', 65), ('Режим', 200),
-                                                  ('Состояние', 140), ('F', 85), ('Время, с', 75)])
+                                                 ('Состояние', 140), ('F', 85), ('Время, с', 75)])
         self.queue.bind('<<TreeviewSelect>>', self.refresh_command)
         for variable in (self.seconds, self.workers, self.force, self.device):
             variable.trace_add('write', self.refresh_command)
-        test_hint = 'Рекомендации по скорости луча. Для прогона устройство можно выбрать вверху.'
+        test_hint = 'Рекомендации по скорости луча. Для прогона устройство можно выбрать вверху'
         ttk.Label(self.test_tab, padding=5, text=test_hint).pack(anchor='w')
         self.test = self.table(self.test_tab, [('Поле', 135), ('Размер', 65), ('Устройство', 225),
-                                                ('мс/уровень', 85), ('Уровни', 55), ('Выбор', 210)])
+                                               ('мс/уровень', 85), ('Уровни', 55), ('Выбор', 210)])
         log_frame = ttk.Frame(panes)
         panes.add(log_frame, weight=2)
         ttk.Label(log_frame, textvariable=self.status, anchor='w').grid(row=0, column=0, columnspan=2, sticky='ew')
-        self.console = tk.Text(log_frame, height=8, width=1, wrap='none', state='disabled',
-                               font='TkFixedFont', exportselection=False)
+        self.console = tk.Text(log_frame, height=20, width=1, wrap='none', state='disabled',
+                               font=('consolas', 10))
         vertical = ttk.Scrollbar(log_frame, command=self.console.yview)
         horizontal = ttk.Scrollbar(log_frame, orient='horizontal', command=self.console.xview)
         self.console.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
@@ -343,7 +343,7 @@ class RunWindow:
         def ready(job):
             self.info = read_settings(target)
             if not self.info.get('devices'):
-                self.status.set('Не удалось определить устройства. Проверьте зависимости Python и журнал ниже.')
+                self.status.set('Не удалось определить устройства. Проверьте зависимости Python и журнал ниже')
                 return
             devices = self.info['devices']
             self.device_box['values'] = [AUTO, *(d['name'] for d in devices)]
@@ -404,14 +404,14 @@ class RunWindow:
 
     def options(self):
         if not self.info:
-            raise ValueError('Для запуска установите зависимости решателя и откройте окно заново.')
+            raise ValueError('Для запуска установите зависимости решателя и откройте окно заново')
         try:
             seconds = int(self.seconds.get())
             count = 0 if self.workers.get() == AUTO else int(self.workers.get())
             if seconds < 0 or not 0 <= count <= self.info['max_workers']:
                 raise ValueError
         except ValueError:
-            raise ValueError(f"Введите целые секунды ≥ 0 и число работников от 1 до {self.info['max_workers']} или Авто.")
+            raise ValueError(f"Введите целые секунды ≥ 0 и число работников от 1 до {self.info['max_workers']} или Авто")
         device = next((d for d in self.info['devices'] if d['name'] == self.device.get()), None)
         settings = dict(seconds=seconds, workers=count, force=self.force.get())
         return settings, device
@@ -484,11 +484,11 @@ class RunWindow:
                     return
                 self.status.set(f"Тест завершён · ширина {report['width']} · медиана {report['repeats']} проб")
             else:
-                self.status.set('Ошибка теста или изменился состав устройств. Подробности в журнале.')
+                self.status.set('Ошибка теста или изменился состав устройств. Подробности в журнале')
 
         self.test.delete(*self.test.get_children())
         self.launch([worker_python(), '-u', '-m', 'tools.hardware', 'test', str(result), str(request)],
-                    self.folder / 'hardware.log', 'Тест железа', complete)
+                    self.folder / 'hardware.log', 'Тест производительности', complete)
 
     def show_profile(self, report):
         self.test.delete(*self.test.get_children())
