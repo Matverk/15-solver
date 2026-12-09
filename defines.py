@@ -2,15 +2,23 @@
 from enum import Enum
 from pathlib import Path
 import hashlib
-from colorama import Fore
+try:
+    from colorama import Fore
+except ModuleNotFoundError as exc:
+    if exc.name != 'colorama':
+        raise
+    Fore = None  # GUI может запускаться системным Python, а решатель — из .venv.
 
 PROGRAM_VERSION = 'development'
 
-SOLVER_FILES = ('main.py', 'solver.py', 'checker.py', 'defines.py', 'fastbeam.py', 'fastpolish.py', 'fastwindow.py',
+MAIN_SCRIPT = 'main.py'
+METHODS_SCRIPT = 'tools/methods.py'
+SOLVER_FILES = (MAIN_SCRIPT, 'solver.py', 'checker.py', 'defines.py', 'fastbeam.py', 'fastpolish.py', 'fastwindow.py',
                 'gpubeam.py', 'openclbeam.py', 'openclbeam.cl', 'openclorder.cl', 'beamprefix.py', 'columnorder.py',
                 'pathsplice.py', 'endsearch.py', 'axispath.py', 'striproute.py', 'fastline.py')
 
 DEFAULT_OUT_FNAME_SUFFIX = '_SOLVED.txt'
+GUI_ANSWER_SUFFIX = '-answer.txt'  # явные имена ответов в каталогах прогонов окна
 
 TIME_LIM_ARG = ('-t', '--time')         # имя аргумента для задания времени решения
 PROC_NUM_ARG = ('-mp', '--processes')   # имя аргумента для задания числа процессов
@@ -79,10 +87,12 @@ TILE_REWARD = 100   # вклад одной фишки на своём мест�
 # к сроку доделывают решение сборкой, ответ - лучший из них. Ключ -t СЕКУНДЫ задаёт другой предел, -t 0 - без
 # предела (тогда ответ не зависит от скорости компьютера). Если на конкурсе будет предел N минут - N * 60
 TIME_LIMIT = 59 * 60
+GUI_TIME_LIMIT = 50 * 60  # начальная настройка окна для замеров одного поля
 
 # ответ готов чуть раньше предела: после решения - проверка, запись в файл и остановка процессов (с, но не больше
 # двадцатой доли предела)
 TIME_LIMIT_MARGIN = 10
+TIME_LIMIT_MARGIN_DIVISOR = 20
 
 
 class parser_state(Enum):   # состояния конечного автомата парсера исходных данных
@@ -100,10 +110,16 @@ PROGRESS_MIN_CELLS = 15   # на полях больше стольких кле
 PROGRESS_TTY_PERIOD = 2   # период вывода хода решения в терминал
 PROGRESS_FILE_PERIOD = 10  # период вывода в файл
 
-TIME_LOG_KW = Fore.GREEN + '[ ВРЕМЯ]'
+TIME_LOG_KW = (Fore.GREEN if Fore else '') + '[ ВРЕМЯ]'
 INFO_LOG_KW = '[ИНФОРМ]'
-WARN_LOG_KW = Fore.YELLOW + '[ПРЕДУП]'
-ERROR_LOG_KW = Fore.RED + '[ОШИБКА]'
+WARN_LOG_KW = (Fore.YELLOW if Fore else '') + '[ПРЕДУП]'
+ERROR_LOG_KW = (Fore.RED if Fore else '') + '[ОШИБКА]'
+
+# Метки файла ответа и сообщений CLI, которые читают инструменты прогонов.
+ANSWER_F_LABEL = 'Значение целевой функции:'
+FINAL_F_LABEL = 'Целевая функция F ='
+GPU_USED_MSG = 'Видеокарта используется для решения этого поля'
+ORDER_VALID_MSG = f'{ORDER_BLOCK_KW} корректен'
 
 ROOT = Path(__file__).resolve().parents[0]  # директория со всеми исходниками решателя
 

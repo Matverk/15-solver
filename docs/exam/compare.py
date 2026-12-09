@@ -18,6 +18,7 @@ from tools.exam.calibration import watched
 from tools.exam.common import CASES, INPUTS, describe, machine_id, write_json
 from tools.exam.planning import load_models, plan_exam
 from tools.measure import validate_answer
+import defines as ud
 
 
 HOLDOUT = ('split22', 'dense64', 'patch100_02')
@@ -36,11 +37,12 @@ def area_groups(sources, hosts):
 
 def baseline_args(inputs, settings):
     """Строит аргументы часового solve_all с теми же работниками и устройством, что в профиле."""
-    command = ['tools/solve_all.py', str(inputs), '-T', '3600', '-f', '-mp', str(settings['workers'])]
+    command = ['tools/solve_all.py', str(inputs), '-T', '3600', ud.FORCE_SOLVE_ARG[0],
+               ud.PROC_NUM_ARG[0], str(settings['workers'])]
     if settings['backend'] == 'cpu':
-        command.append('--cpu')
+        command.append(ud.CPU_SOLVE_ARG[0])
     elif settings['backend'] == 'opencl':
-        command.extend(['--opencl', settings['device']])
+        command.extend([ud.OPENCL_ARG[0], settings['device']])
     return command
 
 

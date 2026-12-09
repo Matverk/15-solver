@@ -7,7 +7,7 @@ from pathlib import Path
 from statistics import median_low
 import time
 
-from defines import TILE_REWARD
+from defines import TILE_REWARD, TIME_LIM_ARG
 from tools.solve_all import tests_in
 from solver import MAX_WORKERS
 from .common import CASES, SHORT, VERSION, describe, exclusive, solver_args, solver_digest, write_json
@@ -17,7 +17,7 @@ from .results import attempt_path, collect
 
 
 PLAN_COLUMNS = (
-    ('ПК', 9), ('Поле', 20), ('Порядок', 7), ('-t', 4),
+    ('ПК', 9), ('Поле', 20), ('Порядок', 7), (TIME_LIM_ARG[0], 4),
     ('До ответа, с', 12), ('Конец от сейчас, с', 18), ('Прибавка F', 10), ('Попытка', 7),
 )
 

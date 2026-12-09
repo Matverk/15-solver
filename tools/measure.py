@@ -76,7 +76,7 @@ def validate_answer(source, answer, force):
     if not np.array_equal(field, saved_field) or not np.array_equal(costs, saved_costs):
         raise ValueError('Ответ относится к другому полю или другим ценам')
     result = ch.check_order(field, costs, order)
-    header = re.search(r'^-- Значение целевой функции:\s*(-?\d+)\s*$', text, re.M)
+    header = re.search(rf'^{re.escape(ud.COMMENT)} {re.escape(ud.ANSWER_F_LABEL)}\s*(-?\d+)\s*$', text, re.M)
     if header is None or int(header[1]) != result.target:
         raise ValueError('Записанная F не совпадает с независимо вычисленной')
     full = result.placed == field.size - 1
@@ -261,7 +261,7 @@ def parser():
     p.add_argument('--grace', type=float, default=120, help='Запас watchdog на мягкий лимит и компиляцию')
     p.add_argument('--repeats', type=int, default=3)
     p.add_argument('--warmups', type=int, default=1)
-    p.add_argument('--processes', type=int, default=1)
+    p.add_argument(ud.PROC_NUM_ARG[-1], dest='processes', type=int, default=1)
     p.add_argument('--seed', type=int, default=17, help='Семя порядка запусков')
     p.add_argument('--profile', action='store_true', help='Отдельный повтор с подробными синхронными замерами')
     return p
@@ -279,8 +279,8 @@ def main():
     info = environment(repo)
     if 'gpu' in backends:
         require_gpu(info, args.expect_gpu)
-    if not (repo / 'main.py').is_file():
-        raise ValueError('В --repo отсутствует main.py')
+    if not (repo / ud.MAIN_SCRIPT).is_file():
+        raise ValueError(f'В --repo отсутствует {ud.MAIN_SCRIPT}')
     sources = sorted({p.resolve() for item in args.inputs
                       for p in (item.glob('*.txt') if item.is_dir() else [item])
                       if not p.name.lower().endswith(('_solved.txt', '.part.txt'))})

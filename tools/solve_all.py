@@ -44,7 +44,7 @@ GRACE_SECONDS = 60
 GRACE_FLOOR = 300
 KILLED_MARK = '(остановлен: идёт намного дольше своего предела)'
 INTERRUPTED_MARK = 'Предел времени: часть способов'     # main.py пишет это, если упёрся в предел
-F_LINE = re.compile(r'Значение целевой функции:\s*(-?\d+)')
+F_LINE = re.compile(rf'{re.escape(ud.ANSWER_F_LABEL)}\s*(-?\d+)')
 # перед первым кругом - пробный запуск на случайном поле WARMUP_SIDE x WARMUP_SIDE без предела времени: numba
 # компилирует машинный код при первом запуске в новой папке (или после правки файлов), и иначе компиляция ушла бы
 # в предел первых тестов: она идёт внутри общего решения, запас на доделку растёт с его временем, и способы
@@ -113,8 +113,8 @@ def run(test, out, seconds, extra, log, left=None, timeout=None):
     """Один запуск main.py с пределом seconds (left - сколько осталось общего предела).
     Возвращает (секунд по часам, упёрся ли в предел, что вывел main.py, код завершения)."""
     # main.py работает из корня проекта, а пути к тестам заданы от каталога, откуда запущен пакет
-    cmd = [sys.executable, os.path.join(ROOT, 'main.py'), os.path.abspath(test), os.path.abspath(out),
-           '-t', f'{seconds:.0f}'] + extra
+    cmd = [sys.executable, os.path.join(ROOT, ud.MAIN_SCRIPT), os.path.abspath(test), os.path.abspath(out),
+           ud.TIME_LIM_ARG[0], f'{seconds:.0f}'] + extra
     env = dict(os.environ, PYTHONIOENCODING='utf-8')
     kw = dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt' else dict(start_new_session=True)
     log.write(f'\n===== {os.path.basename(test)}: предел {seconds:.0f} с\n')
@@ -172,8 +172,8 @@ def status(f, text):
     """Итог запуска для вывода: F ответа, а без ответа - что сообщил main.py"""
     if f is not None:
         return f'F {f}'
-    if 'ORDER корректен' in text:
-        return 'ORDER проверен, корректен'
+    if ud.ORDER_VALID_MSG in text:
+        return f'{ud.ORDER_BLOCK_KW} проверен, корректен'
     errors = [line for line in text.splitlines() if 'ОШИБКА' in line]
     return 'нет ответа' + (': ' + errors[0].split(']', 1)[-1].strip() if errors else '')
 
@@ -185,7 +185,7 @@ def main(args):
         a = args[k]
         if a in ('-T', '--total') and k + 1 < len(args):
             total, k = float(args[k+1]), k + 2
-        elif (a in ud.PROC_NUM_ARG or a == ud.OPENCL_ARG) and k + 1 < len(args):
+        elif (a in ud.PROC_NUM_ARG or a in ud.OPENCL_ARG) and k + 1 < len(args):
             extra += [a, args[k+1]]
             k += 2
         elif a in ud.CPU_SOLVE_ARG or a in ud.FORCE_SOLVE_ARG:

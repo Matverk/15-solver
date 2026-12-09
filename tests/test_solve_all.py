@@ -48,6 +48,12 @@ class BatchForce(unittest.TestCase):
         self.assertEqual(sa.answer_f(self.out, self.test), 123)
         self.assertIsNone(sa.answer_f(self.out, self.test, force=True))
 
+    def test_batch_forwards_selected_opencl_device(self):
+        flag = ud.OPENCL_ARG[0]
+        with mock.patch.object(sa, 'run', return_value=(0.1, False, '', 0)) as run, contextlib.redirect_stdout(io.StringIO()):
+            sa.main([str(self.folder), '-T', '100', flag, '4:2'])
+        self.assertEqual(run.call_args.args[3], [flag, '4:2'])
+
     def test_force_uses_actual_cost_not_header(self):
         self.save(self.out, self.direct, header=999999)
         self.assertEqual(sa.answer_f(self.out, self.test, force=True), -700)

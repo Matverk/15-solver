@@ -86,7 +86,7 @@ def report_gpu_usage(available):
         """Ждёт первого уровня на видеокарте или окончания решения и выводит подтверждение один раз."""
         event.wait()
         if not finished_without_gpu:
-            print(f'\n{ud.INFO_LOG_KW} Видеокарта используется для решения этого поля{suffix}', flush=True)
+            print(f'\n{ud.INFO_LOG_KW} {ud.GPU_USED_MSG}{suffix}', flush=True)
 
     watcher = threading.Thread(target=announce)
     watcher.start()
@@ -230,7 +230,7 @@ def writeout_result(out_fpath, target_val, field_data, costs, res_order):
     - `costs` - список / 1-мерный массив стоимостей
     - `res_order` - 2-мерный массив/список порядка перемещений"""
     with open(out_fpath, 'wt', encoding='utf-8') as fout:
-        fout.write(f'{ud.COMMENT} Значение целевой функции: {target_val}\n')    # выгрузка целевой ф.
+        fout.write(f'{ud.COMMENT} {ud.ANSWER_F_LABEL} {target_val}\n')    # выгрузка целевой ф.
         rows, cols = field_data.shape
         fout.write(f'{ud.DATA_BLOCK_KW}\n{ud.SIZE_LINE_KW} {rows} {cols}\n')    # запись размера в блоке data
         for field_row in field_data:        # выгрузка строк поля
@@ -424,7 +424,7 @@ if __name__ == '__main__':
                 except ch.OrderError as e:
                     print(f'{ud.ERROR_LOG_KW} ORDER некорректен. {e}')
                     sys.exit(1)
-                print(f'{ud.INFO_LOG_KW} ORDER корректен')
+                print(f'{ud.INFO_LOG_KW} {ud.ORDER_VALID_MSG}')
             else:           # ORDER не задан - режим решения
                 if field.size > ud.PROGRESS_MIN_CELLS:
                     sv.progress = ConsoleProgress()
@@ -434,7 +434,7 @@ if __name__ == '__main__':
                 print(f'{ud.INFO_LOG_KW} Процессов для решения всеми способами: {sv.workers}')
                 if time_limit:
                     print(f'{ud.INFO_LOG_KW} Предел времени решения: {time_limit:g} с (ключ -t 0 - без предела)')
-                    sv.deadline = time_start + time_limit - min(ud.TIME_LIMIT_MARGIN, time_limit / 20)
+                    sv.deadline = time_start + time_limit - min(ud.TIME_LIMIT_MARGIN, time_limit / ud.TIME_LIMIT_MARGIN_DIVISOR)
                 else:
                     print(f'{ud.INFO_LOG_KW} Без предела времени решения')
                 if sv.all_methods:
@@ -484,7 +484,7 @@ if __name__ == '__main__':
             moves_str = ', '.join(f'{kw}: {n}' for kw, n in zip(ud.DIRS_ORDER_KWS, result.moves_count))
             print(f'\n{ud.INFO_LOG_KW} Перемещений: {result.moves_count.sum()} ({moves_str}), стоимость: {result.cost}')
             print(f'{ud.INFO_LOG_KW} Фишек на своих местах: {result.placed} из {field.size - 1}')
-            print(f'{ud.INFO_LOG_KW} Целевая функция F = {ud.TILE_REWARD} * {result.placed} - {result.cost} = {result.target}')
+            print(f'{ud.INFO_LOG_KW} {ud.FINAL_F_LABEL} {ud.TILE_REWARD} * {result.placed} - {result.cost} = {result.target}')
         else:
             raise ValueError(help_msg)
     except KeyboardInterrupt as ke:

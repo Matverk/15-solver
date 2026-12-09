@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 
+import defines as ud
 from main import pop_opencl
 from tools.solve_all import _kill
 from solver import MAX_WORKERS, worker_count
@@ -90,7 +91,7 @@ def measure(source, folder, stem, settings, limit, deadline):
     finished = time.monotonic()
     message = log.read_text(encoding='utf-8', errors='replace') if log.exists() else ''
     row = {'limit': limit, 'window_s': max(0, deadline - start), 'peak_rss_bytes': peak,
-           'solver_wall_s': finished - start, 'gpu_used': 'Видеокарта используется для решения этого поля' in message,
+           'solver_wall_s': finished - start, 'gpu_used': ud.GPU_USED_MSG in message,
            'log': log.name, 'answer': answer.name}
     if cut:
         row.update(status='timeout', reason='Окно истекло до получения проверенного ORDER')
@@ -120,7 +121,7 @@ def calibrate(args, start=None):
     if not args.name.strip():
         raise ValueError('Укажите непустое имя этого ПК')
     if args.opencl is not None:
-        pop_opencl(['--opencl', args.opencl])
+        pop_opencl([ud.OPENCL_ARG[0], args.opencl])
     workers = args.workers or worker_count()
     if not 1 <= workers <= MAX_WORKERS:
         raise ValueError(f'Число работников должно быть от 1 до {MAX_WORKERS}')

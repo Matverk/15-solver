@@ -12,6 +12,7 @@ from unittest import mock
 import numpy as np
 import beamprefix
 import checker as ch
+import defines as ud
 import solver as sv
 
 
@@ -88,20 +89,24 @@ CASES = [   # (строк, столбцов, цены, перемешивани�
 class TracePrefix(beamprefix.BeamPrefix):
     """Сохраняет перед распаковкой точные ссылки, направления и метки каждого кандидата уровня."""
 
-    def __init__(self, field, costs, force):
+    def __init__(self, field, costs, force, level_times=None):
         """Готовит трассу корневого луча поля field с исходными ценами costs и режимом полноты force."""
         super().__init__(field, costs, force, beamprefix.BY_BOUND if force else beamprefix.BY_SCORE)
         self.history = []
+        self.level_times = level_times
 
     def retain(self, encoded, kind, depth):
         """Сохраняет копию encoded уровня depth и возвращает штатные ссылки типа kind."""
         self.history.append(encoded.copy())
-        return super().retain(encoded, kind, depth)
+        links = super().retain(encoded, kind, depth)
+        if self.level_times is not None:
+            self.level_times.append(time.perf_counter())
+        return links
 
 
-def trace_backend(label, selector, field, costs, options, force, levels, adapt=False):
+def trace_backend(label, selector, field, costs, options, force, levels, adapt=False, level_times=None):
     """Возвращает ссылки, пути и время для реализации label на одном поле при фиксированном объёме работы."""
-    trace = TracePrefix(field, costs, force)
+    trace = TracePrefix(field, costs, force, level_times)
     use_gpu = label in ('CUDA', 'OpenCL')
     if label == 'Numba' and sv.fastbeam is None:
         raise RuntimeError('Для сравнения требуется Numba')
@@ -149,7 +154,7 @@ def compare_devices(args):
     """Сравнивает CPU, настоящую CUDA и выбранные в args устройства OpenCL на одинаковых полях.
     Без CUDA, например на ПК только с видеокартой AMD, устройства OpenCL сверяются с NumPy и Numba."""
     if not args.opencl:
-        raise ValueError('Для сравнения укажите хотя бы одно устройство через --opencl ПЛАТФОРМА:УСТРОЙСТВО')
+        raise ValueError(f'Для сравнения укажите хотя бы одно устройство через {ud.OPENCL_ARG[0]} ПЛАТФОРМА:УСТРОЙСТВО')
     backends = [('NumPy', None), ('Numba', None)]
     if sv.gpubeam is not None and sv.gpubeam.available():
         backends.append(('CUDA', None))
@@ -199,7 +204,7 @@ if __name__ == '__main__':
     if '--compare' in sys.argv:
         parser = argparse.ArgumentParser(description='Сверка ходов и родителей луча на реальных видеокартах')
         parser.add_argument('--compare', action='store_true')
-        parser.add_argument('--opencl', action='append')
+        parser.add_argument(*ud.OPENCL_ARG, dest='opencl', action='append')
         parser.add_argument('--seed', type=int, default=1)
         parser.add_argument('--levels', type=int, default=48)
         parser.add_argument('--cases')

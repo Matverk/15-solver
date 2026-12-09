@@ -8,6 +8,7 @@ import platform
 import re
 import shlex
 import time
+import defines as ud
 
 
 def seconds_until_endclock(value, now):
@@ -48,11 +49,11 @@ def main():
     cal = sub.add_parser('calibrate', help='Снять часовой профиль этого ПК')
     cal.add_argument('--name', default=platform.node(), help='Уникальное имя ПК')
     cal.add_argument('--output', type=Path, default=Path('profile.json'), help='Новый файл профиля')
-    cal.add_argument('-mp', dest='workers', type=int, default=0, help='Работники, 0 — автоматический выбор')
+    cal.add_argument(ud.PROC_NUM_ARG[0], dest='workers', type=int, default=0, help='Работники, 0 — автоматический выбор')
     group = cal.add_mutually_exclusive_group()
-    group.add_argument('--cpu', action='store_true', help='Только процессор')
+    group.add_argument(*ud.CPU_SOLVE_ARG, dest='cpu', action='store_true', help='Только процессор')
     group.add_argument('--cuda', action='store_true', help='Требовать доступную физическую видеокарту CUDA')
-    group.add_argument('--opencl', metavar='P:D', help='Платформа и устройство OpenCL')
+    group.add_argument(*ud.OPENCL_ARG, dest='opencl', metavar='P:D', help='Платформа и устройство OpenCL')
     plan = sub.add_parser('plan', help='Распределить задачи на оставшееся время')
     plan.add_argument('inputs', type=Path, help='Каталог исходных полей')
     plan.add_argument('--profiles', nargs='+', required=True, type=Path, help='Профили разных ПК')
