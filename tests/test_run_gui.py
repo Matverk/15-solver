@@ -65,6 +65,40 @@ class HardwareTests(unittest.TestCase):
 
 @unittest.skipIf(run_gui is None, 'нет Tkinter')
 class LauncherTests(unittest.TestCase):
+    def test_ctrl_c_copies_only_selected_log_text(self):
+        try:
+            root = run_gui.tk.Tk()
+        except run_gui.tk.TclError as exc:
+            self.skipTest(f'Недоступен дисплей: {exc}')
+        self.addCleanup(root.destroy)
+        root.attributes('-alpha', 0)
+        # Перехватываем запись из Tk, чтобы тест не менял системный буфер обмена.
+        clipboard = mock.Mock(return_value='')
+        root.tk.createcommand('clipboard', clipboard)
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(run_gui.RunWindow, 'detect'):
+            app = run_gui.RunWindow(root, Path(temp))
+            self.addCleanup(app.temp.cleanup)
+            log = app.console
+            app.write_text(log, 'до: первая\nвторая, после\n')
+            root.update()
+            root.focus_force()
+            app.queue.focus_set()
+            x1, y1, _, h1 = log.bbox('1.4')
+            x2, y2, _, h2 = log.bbox('2.6')
+            log.event_generate('<ButtonPress-1>', x=x1, y=y1 + h1 // 2)
+            log.event_generate('<B1-Motion>', x=x2, y=y2 + h2 // 2)
+            log.event_generate('<ButtonRelease-1>', x=x2, y=y2 + h2 // 2)
+            self.assertIs(root.focus_get(), log)
+            app.write_text(log, 'новая строка\n', append=True)
+            key = {'keycode': ord('C')} if root.tk.call('tk', 'windowingsystem') == 'win32' else {'keysym': 'c'}
+            log.event_generate('<Control-KeyPress>', **key)
+            self.assertEqual([call.args[-1] for call in clipboard.call_args_list if call.args[0] == 'append'],
+                             ['первая\nвторая'])
+            clipboard.reset_mock()
+            log.tag_remove('sel', '1.0', 'end')
+            log.event_generate('<Control-KeyPress>', **key)
+            clipboard.assert_not_called()
+
     def test_log_scroll_preserves_long_lines_and_reading_position(self):
         try:
             root = run_gui.tk.Tk()

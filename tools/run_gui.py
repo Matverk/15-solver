@@ -259,6 +259,8 @@ class RunWindow:
         ttk.Label(log_frame, textvariable=self.status, anchor='w').grid(row=0, column=0, columnspan=2, sticky='ew')
         self.console = tk.Text(log_frame, height=20, width=1, wrap='none', state='disabled',
                                font=('consolas', 10))
+        self.console.bind('<Button-1>', lambda event: event.widget.focus_set())
+        self.console.bind('<Control-KeyPress>', self.copy_log_selection)
         vertical = ttk.Scrollbar(log_frame, command=self.console.yview)
         horizontal = ttk.Scrollbar(log_frame, orient='horizontal', command=self.console.xview)
         self.console.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
@@ -288,6 +290,14 @@ class RunWindow:
         for control in self.controls:
             control.state(['disabled'] if active else ['!disabled'])
         self.stop_button.state(['!disabled'] if active else ['disabled'])
+
+    @staticmethod
+    def copy_log_selection(event):
+        # В русской раскладке Tk на Windows может передать «??» вместо имени клавиши.
+        if (event.keysym.lower() in ('c', 'cyrillic_es', 'u0441', 'u0421')
+                or (os.name == 'nt' and event.keycode == ord('C'))):
+            event.widget.event_generate('<<Copy>>')
+            return 'break'
 
     @staticmethod
     def write_text(widget, text, *, append=False):
