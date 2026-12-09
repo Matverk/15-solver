@@ -5586,14 +5586,16 @@ def _rebuild_answer(field, costs, moves, until=None):
 
 def _window_answer(field, costs, moves, until=None):
     """Удешевляет окна по всему пути moves до срока until, чередуя их с перестановкой обходов
-    (fastwindow.improve_windows). Если цена полного пути доказанно наименьшая, искать нечего: возвращает moves,
-    чтобы не увеличивать время быстрых решений. Частичный путь этой границей не ограничен."""
+    (fastwindow.improve_windows) в workers потоках. Если цена полного пути доказанно наименьшая, искать нечего:
+    возвращает moves, чтобы не увеличивать время быстрых решений. Частичный путь этой границей не ограничен."""
     counts = np.bincount(np.asarray(moves).reshape(-1, 2)[:, 1], minlength=max(ud.intdir2costidx) + 1)
     price = ch.move_cost(costs, counts[[ud.strdir2int[kw] for kw in ud.DIRS_ORDER_KWS]])
     if (_full_cost_proven(field, costs, price)
             and _score(field, costs, moves) == ud.TILE_REWARD * (field.size - 1) - price):
         return moves
-    return fastwindow.improve_windows(field, costs, moves, until, endsearch.improve_closed_loops)
+    # Изменено ради скорости этапа: окна перебираются в workers потоках. Этап идёт после плана, когда процессы пула
+    # уже закрыты и ядра свободны; в процессе пула (доводка финалистов) workers = 1 - поток один, как раньше
+    return fastwindow.improve_windows(field, costs, moves, until, endsearch.improve_closed_loops, threads=workers)
 
 
 def _reverse_polish(field, costs, moves):

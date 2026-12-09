@@ -167,6 +167,43 @@ class PathWindows(unittest.TestCase):
                         self.assertLess(after.cost, before.cost)
                         self.assertTrue(all(type(t) is int and type(d) is int for t, d in result))
 
+    def test_chunks_cover_path_on_window_grid(self):
+        """Куски покрывают путь по порядку, начинаются на сетке окон и не длиннее полутора THREAD_CHUNK_MOVES;
+        сдвинутые границы не совпадают с обычными. Путь короче двух кусков и один поток - один кусок."""
+        for size, threads in ((10**6, 8), (100_000, 8), (370_000, 4), (9000, 3)):
+            cuts = []
+            for shifted in (False, True):
+                bounds = fw._bounds(size, threads, shifted)
+                cuts.append(set(bounds[1:-1]))
+                with self.subTest(size=size, threads=threads, shifted=shifted):
+                    self.assertEqual((bounds[0], bounds[-1]), (0, size))
+                    self.assertTrue(all(a < b for a, b in zip(bounds, bounds[1:])))
+                    self.assertTrue(all(b % fw.THREAD_GRID == 0 for b in bounds[:-1]))
+                    self.assertGreater(len(bounds), 2)
+                    self.assertLess(max(b - a for a, b in zip(bounds, bounds[1:])), 1.5 * fw.THREAD_CHUNK_MOVES)
+            self.assertTrue(cuts[0].isdisjoint(cuts[1]))
+        for size, threads in ((2 * fw.THREAD_CHUNK_MOVES - 1, 8), (10**6, 1)):
+            for shifted in (False, True):
+                self.assertEqual(fw._bounds(size, threads, shifted), [0, size])
+
+    def test_threads_keep_final_field_and_lower_cost(self):
+        """Проход кусками в потоках сохраняет конечное поле и номера фишек и удешевляет путь, полный и частичный."""
+        rng = random.Random(31)
+        with mock.patch.multiple(fw, MAX_NODES=20_000, START_NODES=20_000, THREAD_CHUNK_MOVES=96), \
+                mock.patch.object(fw, '_chunked_sweep', wraps=fw._chunked_sweep) as chunked:
+            for prices in PRICES:
+                field, moves = walk(rng, 5, 8, 1500)
+                for name, path in (('полный', moves), ('частичный', moves[:-41])):
+                    with self.subTest(name, prices=prices):
+                        before = ch.check_order(field, prices, path)
+                        result = fw.improve_windows(field, np.array(prices), path, None,
+                                                    endsearch.improve_closed_loops, threads=3)
+                        after = ch.check_order(field, prices, result)
+                        np.testing.assert_array_equal(after.final_field, before.final_field)
+                        self.assertEqual(after.target - before.target, before.cost - after.cost)
+                        self.assertLess(after.cost, before.cost)
+        self.assertGreater(chunked.call_count, len(PRICES))
+
     def test_partial_path_keeps_final_field_and_raises_score(self):
         """Частичный путь удешевляется так же: фишки и пустая клетка в конце на тех же местах, F растёт на экономию."""
         rng = random.Random(47)
@@ -319,12 +356,13 @@ class PathWindows(unittest.TestCase):
             order.append('rebuild')
             return m
 
-        def windows(f, c, m, until, reorder):
+        def windows(f, c, m, until, reorder, threads):
             order.append('windows')
             self.assertIs(reorder, endsearch.improve_closed_loops)
+            self.assertEqual(threads, 3)
             return m[:]
 
-        with mock.patch.multiple(sv, deadline=None), mock.patch.object(sv, '_solve', return_value=moves), \
+        with mock.patch.multiple(sv, deadline=None, workers=3), mock.patch.object(sv, '_solve', return_value=moves), \
                 mock.patch.object(sv, '_rebuild_answer', side_effect=rebuild), \
                 mock.patch.object(fw, 'improve_windows', side_effect=windows) as improve, \
                 mock.patch.object(fw, 'warm') as warm:
@@ -332,7 +370,7 @@ class PathWindows(unittest.TestCase):
             self.assertEqual(order, ['rebuild', 'windows'])
             self.assertEqual(sv.answer_improvements, (sv.STAGE_PATH_WINDOWS,))
             warm.assert_called_once_with()
-            improve.side_effect = lambda f, c, m, until, reorder: m
+            improve.side_effect = lambda f, c, m, until, reorder, threads: m
             sv.solve(field, fees, force=True)
             self.assertEqual(sv.answer_improvements, ())
             for options in ({'rounds': False}, {'missing': True}):
