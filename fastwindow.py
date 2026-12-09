@@ -2,8 +2,11 @@
 endsearch._cheaper_full_tail: те же порядок ветвей, отсечения и путь, но примерно в 50 раз быстрее.
 Так же ускорен поиск свободного окончания (endsearch.improve_tail).
 Нет numba - import падает с ImportError: solver пропускает этап окон по всему пути, а endsearch ищет на Python"""
+import math
+import threading
 import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from numba import njit
@@ -13,7 +16,11 @@ import defines as ud
 LEFT, RIGHT, UP, DOWN = ud.LEFT_IVAL, ud.RIGHT_IVAL, ud.UP_IVAL, ud.DOWN_IVAL
 # Своими константами модуль не зависит от endsearch: тот сам вызывает отсюда перебор, импорт был бы круговым
 LENGTHS = (32, 48)      # окна по 64 хода за тот же срок в сумме дали меньше
-SECONDS = 15.0
+# Изменено ради F по указанию пользователя (было 15 с; 2 минуты - компромисс с этапом без предела). Без предела этап
+# сам кончается: до 40 x 40 за 30 с, на 72 x 72 - 100 x 100 за 6-14 мин. На готовых ответах -f за 15 с окна дают
+# in80 +342, in100 +380, за 120 с не меньше +452 и +1016, без предела +800 и +2102 (measurements/windows_20261209),
+# а прогоны -t 3540 на этих полях кончаются за 600-1100 с до срока. Срок решения (until) обрывает этап, как и раньше
+SECONDS = 120.0
 STEP = 8                # на столько ходов сдвигается начало окна, если замены не нашлось
 # Первые проходы быстро проверяют весь путь. Когда они ничего не дают, предел растёт, и остаток срока уходит
 # на более глубокий перебор. Верхний предел не даёт тратить весь срок на короткий путь, где он уже ничего не находит
@@ -26,13 +33,22 @@ CALL_NODES = 1000
 FIRST_PACE = 10_000_000     # узлов в секунду, пока скорость не измерена: заведомо меньше обычной
 PACE_SECONDS = 0.01         # по более короткому счёту скорость не определить
 EXHAUSTED = float('inf')    # окно перебрано целиком: больший предел узлов ничего не даст
+# Проход окон по длинному пути идёт кусками в нескольких потоках (improve_windows, threads > 1): замена окна не меняет
+# расположения на его концах, поэтому куски пути независимы. Куски короткие, по THREAD_CHUNK_MOVES ходов: перебор
+# почти весь в конце пути (in100: последняя восьмая часть - 7,6 с из 8,6 с прохода), и поровну его делят только
+# мелкие куски; потоки берут их с конца пути. Начала кусков - на общей сетке окон (THREAD_GRID кратно половинам
+# LENGTHS), а в каждом втором проходе сдвинуты на полкуска: окна, которые пересекали границу, в нём внутри куска
+THREAD_GRID = math.lcm(*(length // 2 for length in LENGTHS))
+THREAD_CHUNK_MOVES = 2048 // THREAD_GRID * THREAD_GRID
 # Порция узлов поиска окончания, доли секунды: он может идти минутами, а срок проверяется только между порциями
 TAIL_CALL_NODES = 10_000_000
 # Цена окна и нижняя оценка остатка вместе не больше нескольких сотен самых дорогих ходов
 PRICE_LIMIT = int(np.iinfo(np.int64).max) // 1024
 
 
-@njit(cache=True)
+# nogil у search, advance и relabel добавлен ради потоков прохода окон (_chunked_sweep): без GIL они перебирают
+# одновременно
+@njit(cache=True, nogil=True)
 def search(cells, rows, cols, blank, up, down, left, right, ceiling, max_depth, node_limit, out):
     """Ищет путь дешевле ceiling не длиннее max_depth, после которого фишка t стоит в клетке t - 1.
 
@@ -145,7 +161,7 @@ def search(cells, rows, cols, blank, up, down, left, right, ceiling, max_depth, 
     return best, ceiling, visits, False
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def advance(cells, blank, dirs, cols, tiles):
     """Выполняет в cells ходы фишек dirs, в непустой массив tiles пишет номера фишек. Возвращает пустую клетку."""
     for k in range(len(dirs)):
@@ -158,7 +174,7 @@ def advance(cells, blank, dirs, cols, tiles):
     return blank
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def relabel(cells, target, inverse, labels):
     """Пишет в labels расположение cells, где номер фишки - номер её клетки в target плюс один
     (как endsearch._cheaper_window). inverse - рабочий массив по номерам фишек."""
@@ -366,7 +382,49 @@ def _sweep(cells, blank, dirs, cols, prices, nodes, stop, pace, tried):
     return dirs, saved, limited
 
 
-def improve_windows(field, costs, moves, until=None, reorder=None):
+def _bounds(size, threads, shifted):
+    """Границы кусков пути из size ходов для прохода окон в threads потоках: по THREAD_CHUNK_MOVES ходов, начала -
+    на сетке THREAD_GRID. shifted - границы сдвинуты на полкуска (первый кусок вдвое короче). Выход - список
+    [0, ..., size]; [0, size] - один поток или путь короче двух кусков, проход идёт одним куском"""
+    if threads < 2 or size < 2 * THREAD_CHUNK_MOVES:
+        return [0, size]
+    length = THREAD_CHUNK_MOVES
+    cut = max(THREAD_GRID, length // 2 // THREAD_GRID * THREAD_GRID) if shifted else length
+    bounds = [0]
+    while cut < size:
+        bounds.append(cut)
+        cut += length
+    if len(bounds) > 2 and size - bounds[-1] < length // 2:
+        bounds.pop()    # короткий остаток - в предыдущий кусок
+    return bounds + [size]
+
+
+def _chunk_sweep(paces, cells, blank, dirs, cols, prices, nodes, stop, tried):
+    """_sweep куска пути в потоке со скоростью этого потока: paces - по номеру потока (дополняется)"""
+    pace = paces.setdefault(threading.get_ident(), _Pace())
+    return _sweep(cells, blank, dirs, cols, prices, nodes, stop, pace, tried)
+
+
+def _chunked_sweep(cells, blank, dirs, cols, prices, nodes, stop, paces, tried, pool, threads, shifted):
+    """Проход окон, как _sweep, по кускам пути (_bounds, shifted - сдвинутые границы) одновременно в threads
+    потоках pool, начиная с конца пути. Кусок идёт от расположения на его начале, окна не выходят за его концы.
+    cells (меняется) - расположение в начале пути, blank - его пустая клетка; paces - скорости по потокам (словарь),
+    tried - общий для всех кусков. Возвращает (направления, экономию, осталось ли окно, перебранное не целиком)"""
+    bounds = _bounds(len(dirs), threads, shifted)
+    starts, no_tiles = [], np.empty(0, np.int64)
+    for k in range(len(bounds) - 1):
+        starts.append((cells.copy(), blank))
+        blank = advance(cells, blank, dirs[bounds[k]:bounds[k + 1]], cols, no_tiles)
+    jobs = [None] * len(starts)
+    for k in reversed(range(len(starts))):
+        jobs[k] = pool.submit(_chunk_sweep, paces, *starts[k], dirs[bounds[k]:bounds[k + 1]], cols, prices, nodes,
+                              stop, tried)
+    results = [job.result() for job in jobs]
+    return (np.concatenate([r[0] for r in results]), sum(r[1] for r in results),
+            any(r[2] for r in results))
+
+
+def improve_windows(field, costs, moves, until=None, reorder=None, threads=1):
     """Удешевляет окна по всему ORDER moves поля field в ценах costs (U, D, L, R), не меняя конечного поля. Поэтому
     путь может быть и частичным: число фишек на местах то же, а F растёт на всю экономию.
 
@@ -374,6 +432,7 @@ def improve_windows(field, costs, moves, until=None, reorder=None):
     конечное поле (или None): advance не проверяет границы поля.
     Оно чередуется с проходами окон: каждое открывает замены для другого, пока оба не перестанут их находить.
     Этап занимает до SECONDS секунд и кончается не позже until (time.monotonic(); None - без внешнего срока).
+    threads - сколько потоков перебирают окна одновременно (длинный путь - кусками, _chunked_sweep).
     Если замен нет, срок вышел или цены не помещаются в int64, возвращает исходный moves."""
     begun = time.monotonic()
     stop = begun + SECONDS if until is None else min(until, begun + SECONDS)
@@ -394,21 +453,41 @@ def improve_windows(field, costs, moves, until=None, reorder=None):
     stop -= rebuild
 
     pace, tried, total, nodes = _Pace(), {}, 0, START_NODES
-    while time.monotonic() < stop:
-        dirs, saved, limited = _sweep(first.copy(), blank, dirs, cols, prices, nodes, stop, pace, tried)
-        if reorder is not None and time.monotonic() + rebuild < stop:
-            order = _replay(first, blank, dirs, cols)[1]
-            changed = reorder(field, costs, order, stop)
-            if changed is not order:
-                before = _price(dirs, prices)
-                dirs = np.asarray(changed).reshape(-1, 2)[:, 1].astype(np.int8)
-                saved += before - _price(dirs, prices)
-        total += saved
-        if not saved:
-            # Окна с тем же пределом уже проверены. Глубже искать есть смысл, только если что-то осталось
-            if not limited or nodes >= MAX_NODES:
-                break
-            nodes = min(nodes * NODES_GROWTH, MAX_NODES)
+    # Добавлено ради скорости этапа: проход кусками в потоках. Без замен проход повторяется со сдвинутыми границами
+    # (quiet - сколько проходов подряд ничего не дали), и только потом предел узлов растёт
+    paces, passes, quiet = {}, 0, 0
+    pool = ThreadPoolExecutor(threads) if threads > 1 else None
+    try:
+        while time.monotonic() < stop:
+            chunked = pool is not None and len(_bounds(len(dirs), threads, False)) > 2
+            if chunked:
+                dirs, saved, limited = _chunked_sweep(first.copy(), blank, dirs, cols, prices, nodes, stop, paces,
+                                                      tried, pool, threads, passes % 2 == 1)
+            else:
+                dirs, saved, limited = _sweep(first.copy(), blank, dirs, cols, prices, nodes, stop, pace, tried)
+            passes += 1
+            if reorder is not None and time.monotonic() + rebuild < stop:
+                order = _replay(first, blank, dirs, cols)[1]
+                changed = reorder(field, costs, order, stop)
+                if changed is not order:
+                    before = _price(dirs, prices)
+                    dirs = np.asarray(changed).reshape(-1, 2)[:, 1].astype(np.int8)
+                    saved += before - _price(dirs, prices)
+            total += saved
+            quiet = 0 if saved else quiet + 1
+            if not saved and (not chunked or quiet >= 2):
+                # Окна с тем же пределом уже проверены. Глубже искать есть смысл, только если что-то осталось
+                if not limited or nodes >= MAX_NODES:
+                    break
+                nodes, quiet = min(nodes * NODES_GROWTH, MAX_NODES), 0
+    except BaseException:
+        if pool is not None:
+            # Ctrl+C или ошибка: куски, которые ещё не начались, отменяются, начатые кончаются сами (до своего конца
+            # или срока stop)
+            pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    if pool is not None:
+        pool.shutdown()
     if not total:
         return moves
 
