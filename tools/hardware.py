@@ -54,7 +54,7 @@ def inventory():
             devices.append(dict(id=f'opencl:{selector}', name=f'OpenCL {selector} · {model}',
                                 driver=device.driver_version, vendor=vendor, maxline=openclbeam.MAXLINE))
     except ImportError:
-        warnings.append('Для OpenCL установите зависимости из requirements-opencl.txt.')
+        warnings.append('Для OpenCL установите зависимости из requirements-opencl.txt')
     except Exception as exc:
         warnings.append(f'OpenCL: {exc}')
     identity = [platform.node(), platform.machine(), platform.processor(), sys.version, np.__version__,

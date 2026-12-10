@@ -202,10 +202,10 @@ class RunWindow:
         self.force = tk.BooleanVar(value=self.saved.get('force', True))
         self.device = tk.StringVar(value=AUTO)
         self.status = tk.StringVar(value='Определение устройств…')
-        root.title('Решатель пятнашек')
+        root.title(f'Решатель пятнашек ({ud.PROGRAM_VERSION}-{ud.solver_digest(15)})')
         root.geometry('850x700')
         root.minsize(850, 470)
-        page = ttk.Frame(root, padding=12)
+        page = ttk.Frame(root, padding=6)
         page.pack(fill='both', expand=True)
         device_row = ttk.Frame(page)
         device_row.pack(fill='x', pady=(0, 6))
@@ -255,14 +255,14 @@ class RunWindow:
         self.command_text.configure(yscrollcommand=command_scroll.set)
         command_scroll.pack(side='right', fill='y')
         self.command_text.pack(fill='x', expand=True)
-        self.queue = self.table(self.queue_tab, [('Поле', 175), ('Размер', 65), ('Режим', 200),
+        self.queue = self.table(self.queue_tab, [('Файл', 175), ('Размер', 65), ('Режим', 200),
                                                  ('Состояние', 140), ('F', 85), ('Время, с', 75)])
         self.queue.bind('<<TreeviewSelect>>', self.refresh_command)
         for variable in (self.seconds, self.workers, self.force, self.device):
             variable.trace_add('write', self.refresh_command)
         test_hint = 'Рекомендации по скорости луча. Для прогона устройство можно выбрать вверху'
         ttk.Label(self.test_tab, padding=5, text=test_hint).pack(anchor='w')
-        self.test = self.table(self.test_tab, [('Поле', 135), ('Размер', 65), ('Устройство', 225),
+        self.test = self.table(self.test_tab, [('Файл', 135), ('Размер', 65), ('Устройство', 225),
                                                ('мс/уровень', 85), ('Уровни', 55), ('Выбор', 210)])
         log_frame = ttk.Frame(panes)
         panes.add(log_frame, weight=2)

@@ -2140,7 +2140,7 @@ def _improve_long_windows(field, costs, moves, pool):
             # Соседние окна попадают к разным процессам: у хвоста они примерно одинаковой трудности
             tasks = [('Окна', _long_window_paths, (tail, starts[i::workers], length)) for i in range(workers)]
             try:
-                results = _run(start, costs, tasks, pool, heading=STAGE_LONG_WINDOWS)
+                results = _run(start, costs, tasks, pool, heading=f'{STAGE_LONG_WINDOWS}, длина: {length}')
             except Exception:   # отказ пула не должен стоить готового ответа
                 results = []
             improved = endsearch.apply_windows(tail, [p for found in results if found for p in found])
