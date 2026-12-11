@@ -305,7 +305,7 @@ def _sorted_to(order, q, done, cnt, R, G, C, tmp):
 def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PFK, par, plen, tables, sieve,
            memo_keys, memo_vals, info, offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of,
            rows, cols, cu, cd, cl, cr, far, fu, unit, pu, even, pull, cap, stall, generation, limit, reach,
-           prefix_mode=0, goal_hashes=None, divert_depth=0, group_size=0):
+           prefix_mode=0, goal_hashes=None, divert_depth=0, group_size=0, mob=0):
     """До len(plen) ходов лучевого поиска solver.beam (уровень - в первых info[SIZE] строках Z, H, G, C, BACK, SX, SY,
     M, PEND, PK, PF, PFK; расположения - в строках row таблиц S, LR, LC, RK, CK, но строка S потомка, кроме первого,
     заполняется, только когда у него самого будут потомки, а до того его расположение - строка PEND первого потомка
@@ -314,7 +314,8 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PF
     расположения - в таблицах tables двух поколений (нынешнее - info[CUR]) и их решете sieve (_maybe), новое
     поколение - каждые generation ходов, как в _CodeSet.level. Кончается, как solver.beam (кроме предела времени -
     его проверяет solver между вызовами): info[DONE] = 1. Ширина луча - limit, но не больше строк S
-    (limit 0 - строк S). reach > 0 - расстояние фишки в оценке не больше reach (solver.beam(..., reach))"""
+    (limit 0 - строк S). reach > 0 - расстояние фишки в оценке не больше reach (solver.beam(..., reach)).
+    mob > 0 - штраф подвижности в ранге (solver.beam(..., mob), уже в ценах оценки)"""
     n = S.shape[1]
     width = S.shape[0]
     lim = width if limit <= 0 else min(limit, width)
@@ -457,6 +458,29 @@ def levels(S, LR, LC, RK, CK, row, Z, H, G, C, BACK, SX, SY, M, PEND, PK, PF, PF
                 off = (abs(cell_c[j] * mm - sx) + abs(cell_r[j] * mm - sy)) / max(mm, 1)
                 rank += np.int64(np.rint(pu * off))
                 NSX[i], NSY[i], NM[i] = sx, sy, mm
+            if mob > 0:
+                # подвижность (solver.beam(..., mob)): есть ли у новой свободной клетки j соседняя фишка, кроме
+                # только что сдвинутой (в клетке z: ход назад), которая ходом в j приближается к месту. Строка sp -
+                # расположение без замен PEND, поэтому фишки в клетках замен PF и BACK берутся из PFK и PK
+                good = False
+                for d2 in range(4):
+                    if valid[j, d2]:
+                        q = j + offs[d2]
+                        if q != z:
+                            if PEND[p] >= 0 and q == PF[p]:
+                                t = PFK[p]
+                            elif PEND[p] >= 0 and q == BACK[p]:
+                                t = PK[p]
+                            else:
+                                t = np.int64(S[sp, q])
+                            if t != blank and (_dist(t, j, home_r, home_c, cell_r, cell_c, cu, cd, cl, cr, far, fu,
+                                                     unit, reach)
+                                               < _dist(t, q, home_r, home_c, cell_r, cell_c, cu, cd, cl, cr, far, fu,
+                                                       unit, reach)):
+                                good = True
+                                break
+                if not good:
+                    rank += mob
             NR[i] = rank
         # бывшие расположения - заранее, все подряд (так обращения к большой таблице идут не по одному)
         for i in range(cnt):

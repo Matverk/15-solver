@@ -513,6 +513,15 @@ ROUNDS_CELLS = 625
 ROUNDS_MIN_CELLS = 15 * 15
 ROUNDS_VARIANTS = ((0.1, 1.0), (0.2, 1.5), (0.1, 0.25))
 ROUNDS_MAX_WIDTH = 2500
+# Подвижность свободной клетки в поисках по очереди на процессоре (beam(..., mob)): штраф ROUNDS_MOB самых дешёвых
+# ходов в ранге, если ни одна соседняя фишка новой свободной клетки, кроме только что сдвинутой, не приближается
+# к месту ходом в неё. Поиск застревает, когда свободная клетка уходит туда, где все соседи хотят от неё уйти,
+# и штраф уводит луч от таких расположений раньше. Офлайн (measurements/metrics_20261210, 10.12.2026, средние
+# цены, без предела времени) на 23 полях 20 x 20 - 40 x 40: без разнообразия 16/7, +14 639 F, со spread 64 17/6,
+# +7 026; луч медленнее на 21-31 %. Только на неразобранных полях, где план не берёт видеокарту
+# (_solve_candidates): на её широком луче пользы не было (4 поля, -1 660), а ядрам пришлось бы выбирать
+# из одинаковых расположений по рангу; на почти собранных (patch32) с ней хуже
+ROUNDS_MOB = 4.0
 # поиски по очереди делаются в нескольких вариантах ROUNDS_RUNS: (во сколько раз луч шире обычного, с области
 # скольких клеток начинать поиски). Чем шире луч, тем чаще поиск разгоняется на большой области (и тем дольше
 # ищет), но лучший вариант на каждом поле свой: на 21 поле 15 x 15 - 50 x 50 луч в 3 раза шире обычного лучше
@@ -2534,17 +2543,24 @@ def _solve_candidates(field, costs, full, rounds, pool, edge=False, spread=False
         options['keep'] = keep
     if pair_always:
         options['pair_always'] = True
+    # Подвижность (ROUNDS_MOB) - в поисках по очереди на процессоре и только там, где план не берёт видеокарту:
+    # ни первого поиска на ней, ни reach_gpu. И только на неразобранных полях (признак - как у _skip_plain_rounds):
+    # на почти собранном patch32 -f с ней хуже (-388, офлайн -649 / -513), выигрыш был на перемешанных
+    if (2 * ch.count_placed(field) < field.size - 1 and not nearly_solved(field)
+            and not any(kind == 'reach_gpu' or kind == 'rounds' and param[-1] is True for _, kind, param in plan)):
+        options['mob'] = ROUNDS_MOB
     return _run_candidate_plan(field, prices, plan, pool, scores, gpu_pair, **options)
 
 
 def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None, *, score_costs=None, short_winner=False,
-                        keep=1, pair_always=False):
+                        keep=1, pair_always=False, mob=0.0):
     """Возвращает победителя плана и при диагностике добавляет оценки готовых вариантов в scores.
     score_costs задаёт цены отбора готовых вариантов. При short_winner результат содержит заголовок задачи,
     а scores по-прежнему получает подробные названия вариантов. Если keep больше 1, за победителем идут следующие
     по F лучшие пути задач не длиннее FINALISTS_MAX_MOVES ходов, до keep в каждой группе цен (повторы плана
     в исходных ценах - отдельная группа). Одинаковых путей среди них нет: остаётся первый по порядку плана.
-    pair_always передаётся _run: второй вариант пары gpu_pair идёт и без работы CPU."""
+    pair_always передаётся _run: второй вариант пары gpu_pair идёт и без работы CPU.
+    mob - подвижность для задач поисков по очереди (_best_candidates(..., mob)), остальным задачам её не передаём."""
     ranked = []     # (ключ, (ходы, название)), первым - победитель
     options = {'gpu_pair': gpu_pair} if gpu_pair else {}
     if gpu_pair and pair_always:
@@ -2582,8 +2598,10 @@ def _run_candidate_plan(field, costs, plan, pool, scores=None, gpu_pair=None, *,
 
     # Миллионные пути проигравших вариантов освобождаются до завершения остальных задач.
     scoring = () if score_costs is None else (score_costs,)
-    _run(field, costs, [(title, _best_candidates, (kind, param, *scoring)) for title, kind, param in plan], pool,
-         on_result=accept, **options)
+    # Подвижность mob - только поискам по очереди и ключом функции задачи: аргументы задач (вид, параметр) прежние
+    rounds_task = partial(_best_candidates, mob=mob) if mob else _best_candidates
+    _run(field, costs, [(title, rounds_task if kind == 'rounds' else _best_candidates, (kind, param, *scoring))
+                        for title, kind, param in plan], pool, on_result=accept, **options)
     return [entry for _, entry in ranked]
 
 
@@ -2934,13 +2952,14 @@ def _strip_construct(field, costs, score_costs):
     return best
 
 
-def _candidates(field, costs, kind, param, return_prices=None):
+def _candidates(field, costs, kind, param, return_prices=None, mob=0.0):
     """Решения поля одним способом (список; None - решения нет), каждое доведено глубокой переоптимизацией
     и обрезано до лучшего префикса: 'begin' - начало методом, остаток - обычным решением (param - метод
     и параметры для _begin); 'finish' - param - уже найденное решение; 'far' - поиски "сначала дальние фишки"
     (param - клетка для фишки в углу или None, _far_beams); 'greedy' - жадная установка в другом порядке
     (param - семя, _greedy_order); 'reach' - лучевой поиск по близким фишкам (param - шагов, _reach_beam);
-    'middle', 'corner', 'lines', 'rounds' - вариант большого поля (_big_variant)"""
+    'middle', 'corner', 'lines', 'rounds' - вариант большого поля (_big_variant; mob - подвижность в поисках
+    по очереди на процессоре)"""
     if kind == 'begin':
         found = [_begin(field, costs, *param)]
     elif kind == 'finish':
@@ -2954,7 +2973,7 @@ def _candidates(field, costs, kind, param, return_prices=None):
     elif kind in ('reach', 'reach_gpu'):
         found = _reach_beam(field, costs, param, kind == 'reach_gpu')
     else:
-        found = _big_variant(kind, field, costs, param, return_prices=return_prices)
+        found = _big_variant(kind, field, costs, param, return_prices=return_prices, **({'mob': mob} if mob else {}))
     done = []
     for moves in found:
         if moves is not None:
@@ -2965,18 +2984,21 @@ def _candidates(field, costs, kind, param, return_prices=None):
     return done
 
 
-def _best_candidates(field, costs, kind, param, score_costs=None):
+def _best_candidates(field, costs, kind, param, score_costs=None, mob=0.0):
     """Для поля field с ценами costs выбирает лучший окончательный вариант метода (kind, param).
     Возвращает (ходы, индекс варианта, список (индекс, F)); при отсутствии допустимого ответа первые два
     элемента равны None. Оценки всех полученных вариантов сохраняются для отчёта методов.
     score_costs отделяет цены выбора готового пути от costs, используемых поиском и доводкой.
     Вид 'original' - задача плана param = (вид, параметр), которая и ищет в ценах score_costs.
+    mob - подвижность в поисках по очереди на процессоре (_candidates).
     """
     if kind == 'original':
         kind, param = param
         if score_costs is not None:
             costs = score_costs
     ranking = {} if score_costs is None else {'score_costs': score_costs}
+    if mob:
+        ranking['mob'] = mob
     eligible = kind in ('far', 'reach', 'reach_gpu', 'rounds') or (kind == 'begin' and param[0] == 'beam')
     if not eligible:
         return _rank_candidates(field, costs, kind, param, **ranking)
@@ -3008,12 +3030,15 @@ def _best_candidates(field, costs, kind, param, score_costs=None):
     return best, index, values
 
 
-def _rank_candidates(field, costs, kind, param, score_costs=None):
-    """Возвращает лучший путь и оценки; score_costs меняет только отбор готовых путей, включая склейку."""
+def _rank_candidates(field, costs, kind, param, score_costs=None, mob=0.0):
+    """Возвращает лучший путь и оценки; score_costs меняет только отбор готовых путей, включая склейку.
+    mob - подвижность в поисках по очереди на процессоре (_candidates)."""
+    extra = {'mob': mob} if mob else {}
     if _force and kind in ('rounds', 'strip'):
-        found = _candidates(field, costs, kind, param, return_prices=costs if score_costs is None else score_costs)
+        found = _candidates(field, costs, kind, param, return_prices=costs if score_costs is None else score_costs,
+                            **extra)
     else:
-        found = _candidates(field, costs, kind, param)
+        found = _candidates(field, costs, kind, param, **extra)
     values = [(index, _score(field, costs, moves)) for index, moves in enumerate(found) if moves is not None]
     winner = max(values, key=lambda pair: pair[1], default=None)
     if winner is None or winner[1] == -float('inf'):
@@ -3126,7 +3151,7 @@ def _corner_regions(field):
 
 
 def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, windows=(), center=False, spread=0,
-                 first=0, until=None, widest=None, gpu=False, return_prices=None):
+                 first=0, until=None, widest=None, gpu=False, return_prices=None, mob=0.0):
     """Края поля - сборкой по линиям, пока не собранная область не станет не больше start_cells клеток,
     дальше по очереди: лучевые поиски по области (ROUNDS_VARIANTS, как по отдельному полю), где они застряли -
     одна линия сборкой, и снова поиски в оставшейся области. Поиски на большой области застревают быстро:
@@ -3146,7 +3171,8 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
     0 - как у остальных (scale). until - срок первого поиска (time.monotonic()): тогда first - ширина в начале,
     а дальше она меняется на ходу (beam(..., until)) от scale до widest раз шире обычной (None - ROUNDS_AUTO_MOST,
     луч - до BEAM_MAX_WIDTH); first не меньше widest - сразу самая большая.
-    gpu - самый первый поиск на видеокарте (beam(..., gpu))"""
+    gpu - самый первый поиск на видеокарте (beam(..., gpu)). mob - подвижность в лучах поисков на процессоре
+    (beam(..., mob), ROUNDS_MOB); поиск на видеокарте - без неё"""
     most = field.size - (1 if ch.is_solvable(field) else 2)
     fails = 0   # области подряд, где возврат свободной клетки не окупился
     wide = [first]  # луч первого поиска (0 - первый поиск уже был)
@@ -3179,7 +3205,8 @@ def solve_rounds(field, costs, start_cells=ROUNDS_CELLS, scale=1, sweeps=0, wind
                 wide[0] = 0
                 beam(region, states=k * BEAM_STATES_PER_CELL * region.size, far=far, pull=pull, even=True,
                      max_width=k * ROUNDS_MAX_WIDTH, spread=spread, until=adapt,
-                     gpu=on_gpu, recovery=recovery if (far, pull) == ROUNDS_VARIANTS[-1] else None)
+                     gpu=on_gpu, recovery=recovery if (far, pull) == ROUNDS_VARIANTS[-1] else None,
+                     mob=0.0 if on_gpu else mob)
 
         beams()
         if sweeps and fails < ROUNDS_SWEEP_GIVE_UP:
@@ -3317,7 +3344,7 @@ def _window_moves(field, costs, scale, level=0, spread=0):
     return min(found, key=lambda v: v[0])[1] if found else None
 
 
-def _big_variant(kind, field, costs, param, return_prices=None):
+def _big_variant(kind, field, costs, param, return_prices=None, mob=0.0):
     """Решения большого поля одним вариантом с переоптимизацией в малых окнах (список): 'middle' - края сборкой
     по линиям, область до param клеток - отдельным полем (solve_middle); 'rounds' - поиски по очереди
     со сборкой линий, param = (во сколько раз луч шире обычного, с области скольких клеток начинать поиски,
@@ -3325,7 +3352,9 @@ def _big_variant(kind, field, costs, param, return_prices=None):
     и, если есть, во сколько раз шире луч первого поиска; ROUNDS_AUTO - по скорости, _auto_first: ширина и срок
     первого поиска и луч остальных поисков, а если там None, вариант не идёт) (solve_rounds), и решения с окнами
     на поздней стадии по одному на пару из ROUNDS_WINDOWS (None - не было или совпало бы с другим). ROUNDS_AUTO_MORE
-    вместо ROUNDS_AUTO - второй раз этого варианта, с первым поиском шире (_auto_first(..., more=True))"""
+    вместо ROUNDS_AUTO - второй раз этого варианта, с первым поиском шире (_auto_first(..., more=True)).
+    mob - подвижность в поисках по очереди на процессоре (solve_rounds(..., mob)); у варианта с первым поиском
+    на видеокарте её нет"""
     if kind == 'middle':
         found = [solve_middle(field, costs, param)]
     elif kind == 'lines':
@@ -3341,6 +3370,8 @@ def _big_variant(kind, field, costs, param, return_prices=None):
         gpu = first[1:] == [True]   # первый поиск на видеокарте
         first = first[:1]
         extra = {'return_prices': return_prices} if return_prices is not None else {}
+        if mob and not gpu:
+            extra['mob'] = mob
         if first not in ([ROUNDS_AUTO], [ROUNDS_AUTO_MORE]):
             failed = False
             try:
@@ -4332,7 +4363,7 @@ class _BeamReturn:
 
 def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pull=0.0, even=False, spread=0,
          levels=None, until=None, gpu=False, reach=0, stall=BEAM_STALL, recovery=None, divert=(0, 0),
-         goal_home=None):
+         goal_home=None, mob=0.0):
     """Лучевой поиск по всему полю: ход за ходом остаются "ширина" лучших расположений по оценке - сумме
     взвешенных расстояний фишек до мест плюс конфликты в линиях (фишки своей строки в обратном порядке: все,
     кроме самой длинной упорядоченной цепочки, выйдут из строки и вернутся - ход вверх и ход вниз; то же
@@ -4375,12 +4406,17 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     goal_home - клетки, куда должны приехать фишки 1, 2, ... вместо своих мест: поиск к любому расположению.
     При повторе divert=(уровень, число) заменяет штатный набор этого уровня следующей группой
     уникальных расположений с той же квотой. recovery сравнивает один такой повтор после остановки.
+    mob - подвижность (ROUNDS_MOB): штраф mob самых дешёвых ходов в ранге расположения, если ни одна соседняя фишка
+    новой свободной клетки, кроме только что сдвинутой (ход в её клетку - назад), не приближается к месту ходом
+    в неё. Ранг тогда зависит от пути, а не только от расположения: из одинаковых расположений берётся лучшее
+    по рангу. Так отбирают только процессорные пути (numba и NumPy), поэтому с mob луч идёт на процессоре.
     Все расположения уровня обрабатываются сразу, массивами numpy: в 5-6 раз быстрее, чем по одному.
     Возвращает, сколько ходов (уровней) прошёл поиск"""
     rows, cols, n = board.rows, board.cols, board.size
     if n > 1 << 16:     # номер в расположении - не больше двух байт
         return 0
     gpu = gpu and gpu_ready() and max(rows, cols) <= gpu_backend().MAXLINE
+    gpu = gpu and not mob   # подвижность считают только процессорные пути (docstring)
     fast = gpu or (FAST_BEAM and fastbeam is not None)    # gpu уточняется по ширине луча
     if states is None:
         states = BEAM_STATES_PER_CELL * n
@@ -4396,6 +4432,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
     if even:
         c_up = c_down = c_left = c_right = unit
     v_pen, h_pen = c_up + c_down, c_left + c_right
+    mob_pen = int(round(mob * unit))    # штраф подвижности в ценах оценки
     # В NumPy, Numba и CUDA сумма оценки и пройденного пути хранится в int64. Половины диапазона
     # хватает каждому слагаемому; за её пределами доску продолжает собирать штатный метод по линиям.
     span = rows + cols - 2
@@ -4570,7 +4607,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         best = _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, (SX, SY, M) if pull else None,
                             offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of if spread else None,
                             cap if spread else 0, (c_up, c_down, c_left, c_right), far, unit, pull, even, levels,
-                            adapt, reach * unit, stall, prefix, divert)
+                            adapt, reach * unit, stall, prefix, divert, mob_pen)
     while (not fast and best[0] > 0 and len(parents) - best[2] <= stall and not _late()
            and (levels is None or len(parents) < levels)):
         seen.level(len(parents))
@@ -4613,6 +4650,17 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
             NM = M[P] + wa - wb
             off = (np.abs(cell_c[Jd] * NM - NSX) + np.abs(cell_r[Jd] * NM - NSY)) / np.maximum(NM, 1)
             rank = rank + np.rint(pull * unit * off).astype(np.int64)
+        if mob_pen:
+            # подвижность (mob): соседи Q новой свободной клетки Jd, кроме клетки Zd (там только что сдвинутая
+            # фишка, ход в Zd - назад), в расположении родителя (строка RP - полная)
+            Q = Jd[:, None] + offs[None, :]
+            near = valid[Jd] & (Q != Zd[:, None])
+            Qc = np.where(near, Q, 0)
+            T = S[RP[:, None], Qc].astype(np.int64)
+            near &= T != blank
+            Tc = np.where(near, T, 0)
+            good = near & (dist(Tc, np.broadcast_to(Jd[:, None], Tc.shape)) < dist(Tc, Qc))
+            rank = rank + np.where(good.any(axis=1), 0, mob_pen)
         # лучшие по (оценка, стоимость, хеш). Одинаковые расположения (оценка у них одна) идут подряд
         # по стоимости, из них берётся первое - самое дешёвое, из равных - встреченное первым (сортировка
         # устойчивая). Сортируются только лучшие с запасом (остальные - если запаса не хватит); уже бывшие
@@ -4731,6 +4779,7 @@ def beam(board, states=None, defect=None, max_width=BEAM_MAX_WIDTH, far=0.0, pul
         # Фиксированная ширина позволяет восстановить тот же уровень без хранения дополнительных досок.
         options = dict(states=states, max_width=max_width, far=far, pull=pull, even=even, spread=spread,
                        defect=defect, gpu=gpu, reach=reach, stall=stall)
+        options['mob'] = mob    # повтор должен ранжировать, как этот поиск
         alt = recovery.alternative(board, path, best[2], options)
         if alt is not None:
             board.apply_moves(alt)
@@ -4798,7 +4847,7 @@ def _commit_parents(parents, common, best, size, prefix=None):
 
 def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sums, offs, valid, step, home_r, home_c,
                  cell_r, cell_c, zob_blank, zone_of, cap, costs, far, unit, pull, even, levels=None, adapt=None,
-                 reach=0, stall=BEAM_STALL, prefix=None, divert=(0, 0)):
+                 reach=0, stall=BEAM_STALL, prefix=None, divert=(0, 0), mob=0):
     """Ходы beam в машинном коде (fastbeam.levels) пачками, между пачками - проверка предела времени (_late) и числа
     ходов levels (None - без него); пачка растёт, пока идёт меньше 5 мс. Родители и направления ходов добавляются
     в parents (общее начало путей - в common, _commit_parents), расположения - в множество seen (поколения
@@ -4806,7 +4855,7 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
     Ширина луча - строк S, а если adapt (beam(..., until)) - меняется:
     через каждые BEAM_ADAPT_SECONDS секунд - столько, чтобы оставшиеся по плану ходы при замеренных секундах
     на расположение (_adapt_speed) кончились к сроку (с ней и наибольшее число расположений в зоне cap -
-    ширина / spread), а срок прошёл - наименьшая.
+    ширина / spread), а срок прошёл - наименьшая. mob - штраф подвижности в ценах оценки (beam(..., mob)).
     Возвращает лучшее (оценка, стоимость, номер хода, номер в уровне)"""
     width = len(S)
     adapt = _WidthAdapt(adapt, width) if adapt else None
@@ -4855,7 +4904,7 @@ def _fast_levels(seen, parents, common, best, S, LR, LC, RK, CK, Z, H, G, C, sum
             memo_keys, memo_vals, info, offs, valid, step, home_r, home_c, cell_r, cell_c, zob_blank, zone_of, rows,
             cols, cu, cd, cl, cr, float(far), float(far * unit), int(unit), float(pull * unit), bool(even), float(pull),
             int(cap), int(stall), BEAM_SEEN_GENERATION, int(limit), int(reach), prefix.mode if prefix else 0,
-            goal_hashes, *divert)
+            goal_hashes, *divert, int(mob))
         t = time.perf_counter() - t
         steps = int(info[fastbeam.STEPS])
         for i in range(steps):

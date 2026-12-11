@@ -68,31 +68,39 @@ def report(field, costs, plan, pool, scores=None, gpu_pair=None, **options):
     return report_winner(label, scored, found, scores, short_plan)
 
 
-def task_parameters(kind, param, score_costs=None):
-    """Форматирует параметры задачи для журнала, опуская содержимое готового пути для доводки."""
+def task_parameters(kind, param, score_costs=None, mob=0.0):
+    """Форматирует параметры задачи для журнала, опуская содержимое готового пути для доводки.
+    mob - подвижность поисков по очереди (ключ функции задачи, solver._run_candidate_plan), в журнале - если есть."""
     text = f'finish, исходных ходов {len(param)}' if kind == 'finish' else f'{kind} {param!r}'
     if score_costs is not None:
         text += f', оценка U/D/L/R = {tuple(map(int, score_costs))}'
+    if mob:
+        text += f', подвижность {mob:g}'
     return text
 
 
-def timed_candidates(field, costs, kind, param, score_costs=None):
-    """Выполняет задачу луча или другого способа и добавляет к штатному пакету время её работы в секундах."""
+def timed_candidates(field, costs, kind, param, score_costs=None, mob=0.0):
+    """Выполняет задачу луча или другого способа и добавляет к штатному пакету время её работы в секундах.
+    mob - подвижность поисков по очереди, как у штатной задачи (solver._run_candidate_plan)."""
     begun = time.monotonic()
     scoring = {} if score_costs is None else {'score_costs': score_costs}
+    if mob:
+        scoring['mob'] = mob
     result = sv._best_candidates(field, costs, kind, param, **scoring)
     return (*result, time.monotonic() - begun)
 
 
 def report_tasks(field, costs, tasks, pool=None, on_result=None, **options):
     """Передаёт пакеты задач внешнего плана штатному обработчику, печатая замер работника и его лучшую F."""
-    if field is not outer_field or on_result is None or any(func is not sv._best_candidates for _, func, _ in tasks):
+    # Задачи поисков по очереди с подвижностью - partial(_best_candidates, mob=...) (solver._run_candidate_plan)
+    if field is not outer_field or on_result is None or any(getattr(func, 'func', func) is not sv._best_candidates
+                                                           for _, func, _ in tasks):
         return run_tasks(field, costs, tasks, pool, on_result=on_result, **options)
 
     def accept(index, packet):
         """Передаёт результат задачи index без диагностического поля и без копирования массива ходов."""
-        title, _, args = tasks[index]
-        label = f'{title} [{task_parameters(*args)}]'
+        title, func, args = tasks[index]
+        label = f'{title} [{task_parameters(*args, **getattr(func, "keywords", {}))}]'
         if packet is None:
             print(f'\n[ЗАДАЧА] {label}: не начата', flush=True)
             on_result(index, None)
@@ -103,7 +111,8 @@ def report_tasks(field, costs, tasks, pool=None, on_result=None, **options):
         on_result(index, (moves, winner, values))
 
     # Из работника возвращается одно дополнительное число. Ходы проигравших не пересылаются.
-    timed = [(title, timed_candidates, args) for title, _, args in tasks]
+    timed = [(title, partial(timed_candidates, **getattr(func, 'keywords', {})), args)
+             for title, func, args in tasks]
     return run_tasks(field, costs, timed, pool, on_result=accept, **options)
 
 
