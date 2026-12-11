@@ -237,9 +237,6 @@ PORTFOLIO_DEEP = 2
 # её начало бывает выгодным, даже когда вся сборка не окупается (дорогие ходы)
 SKIP_HOPELESS_MIN_CELLS = 100 * 100
 
-# поля больше PLACE_CHEAP_MAX_CELLS клеток не собираются жадной установкой с --force, так как она идёт несколько 
-# минут (на поле in90.txt - 2650/8999 собрано, дальше ждём больше 12 мин)
-PLACE_CHEAP_MAX_CELLS = 65 * 65
 # вывод хода решения (main.py включает его на больших полях, где решение идёт долго): None - решатель
 # ничего не сообщает, иначе функция progress(text, stage), которую решатель вызывает в начале каждого этапа
 # (stage=True, text - название этапа) и по ходу этапа (stage=False, text - сколько сделано)
@@ -1770,14 +1767,6 @@ class Board:
                 total += (dr*c_down if dr > 0 else -dr*c_up) + (dc*c_right if dc > 0 else -dc*c_left)
         return total
 
-    def single_tiles_bound(self):
-        """Сумма выгод фишек, если ставить каждую отдельно по оценке пути без подвода свободной клетки:
-        K за стоящую на месте, K - оценка пути за остальные, если это больше нуля"""
-        total = 0
-        for t in range(1, self.size):
-            total += max(0, self.reward - self.route_estimate(self.pos[t], t-1))
-        return total // COST_SCALE
-
     def _manhattan(self, a, b):
         return abs(self.row_of[a] - self.row_of[b]) + abs(self.col_of[a] - self.col_of[b])
 
@@ -3065,7 +3054,7 @@ def _rank_candidates(field, costs, kind, param, score_costs=None, mob=0.0):
 
 
 def _solve_general(field, costs, details=False):
-    """Решение поля не меньше 2 x 2 и больше EXACT_MAX_CELLS клеток: варианты сборки и жадной установки.
+    """Решение поля не меньше 2 x 2 и больше EXACT_MAX_CELLS клеток: варианты сборки по линиям.
     Им решается и всё поле (solve), и то, что осталось после распутывания и лучевых поисков (_begin, _far_beams):
     там field - расположение после их ходов, и F ответа (K * P - стоимость) их ходов не учитывает.
     details - вернуть ещё название варианта, давшего решение (для answer_method), и сколько секунд шли варианты
@@ -3090,15 +3079,9 @@ def _solve_general(field, costs, details=False):
     ranked = sorted(built, key=lambda v: (-v[0], v[1]))
     prefix = ranked[0][2] if ranked else []
     variants = [(prefix, 'Сборка по линиям')]   # (ходы, название)
-    # С -f префикс построенной сборки уже полный. Жадный вариант начинает с исходной доски.
-    if (_force and field.size <= PLACE_CHEAP_MAX_CELLS
-            and ud.TILE_REWARD * (field.size - 1) - line_steps < Board(field, UNIT_COSTS).single_tiles_bound()):
-        for passes in ((True, False), (False,)):
-            _report(f'Жадная установка фишек (вариант {len(variants)} из 2)', True)
-            board = Board(field, costs)
-            for pay_travel in passes:
-                board.place_cheap_tiles(pay_travel)
-            variants.append((best_prefix(field, costs, _complete(field, costs, board.moves)), 'Жадная установка фишек'))
+    # Удалено по решению пользователя (11.12.2026): с -f здесь шла ещё жадная установка фишек с достройкой до полной
+    # сборки (поля ~58 x 58 - 65 x 65). Её путь ни разу не стал ответом (in60: F -189 239 против 146 285, rnd62:
+    # -668 738 против -25 916), а главный процесс до плана она занимала 30-89 с
     best, name = max(variants, key=lambda v: ch.check_order(field, costs, v[0]).target)
     if best is not prefix:  # префиксы сборки уже переоптимизированы
         _report('Доводка пути', True)

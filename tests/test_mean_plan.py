@@ -225,11 +225,12 @@ class MeanPlanTests(unittest.TestCase):
                     self.assertEqual(modes, reference)
 
     def test_initial_greedy_admission_uses_unit_steps(self):
-        """Набор начальных вариантов одинаков при разных ценах, а конструктор решения получает исходные."""
+        """Набор начальных вариантов одинаков при разных ценах, а конструктор решения получает исходные.
+        Жадной установки с -f среди них больше нет (удалена 11.12.2026): раньше при distance=1000 она шла 3 раза"""
         field = np.arange(1, 21).reshape(4, 5)
         field[-1, -2:] = [ud.EMPTY_CELL_VALUE, 19]
         direct = [[19, ud.LEFT_IVAL]]
-        for distance, attempts in ((0, 0), (1000, 3)):
+        for distance, attempts in ((0, 0), (1000, 0)):
             for prices in ((1, 1, 1, 1), (9, 0, 4, 0)):
                 costs = np.array(prices)
                 with self.subTest(distance=distance, prices=prices), mock.patch.object(sv, '_force', True), \
