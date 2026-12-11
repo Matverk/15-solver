@@ -7,13 +7,15 @@ from statistics import median
 
 @dataclass(frozen=True)
 class Prediction:
-    """Лимит CLI, полное время нового запуска, прогноз F и использованные поля."""
+    """Лимит CLI, полное время нового запуска, прогноз F и использованные поля. beyond - лимит длиннее
+    измеренных, F продолжена по кривой опор (MachineModel._stretch)."""
 
     limit: int
     seconds: int
     score: int
     anchors: str
     short: bool
+    beyond: bool = False
 
 
 def distance(a, b):
@@ -61,8 +63,9 @@ class MachineModel:
         self.runs = {(r['case'], r['limit']): r for r in profile['runs'] if r['stage'] != 'warmup'}
         self.short = {r['case']: r for r in self.runs.values() if r['stage'] == 'short'}
 
-    def predict(self, board, known_short=None):
-        """Возвращает доступные варианты нового запуска. known_short — проверенная F короткой попытки."""
+    def predict(self, board, known_short=None, windows=()):
+        """Возвращает доступные варианты нового запуска. known_short — проверенная F короткой попытки. windows —
+        свободные окна ПК, с: на каждое, куда помещается лимит длиннее измеренных, добавляется такой вариант."""
         ranked = sorted(self.short, key=lambda k: (self.cases[k]['id'] != board['id'], distance(board, self.cases[k])))
         if not ranked:
             return []
@@ -108,7 +111,37 @@ class MachineModel:
             else:
                 score = transfer_score(self.cases[anchor], row['F'], board)
             predictions.append(self._prediction(board, anchor, row, close, score, ','.join(used) or anchor, False))
+        # Измеренные лимиты не длиннее 1140 с. Без продолжения кривой план не давал большим полям остаток часа
+        longest = max(neighborhoods, default=None)
+        if base is not None and longest is not None:
+            close = neighborhoods[longest]
+            used = [k for k in samples[longest] if not common or k in common]
+            row = self.runs[close[0], longest]
+            overrun = self._overrun(row, close)
+            if used and row['verified_s'] >= 0.85 * longest:
+                for window in windows:
+                    # Запуск до предела: wall = лимит + перерасход, запас 2,5 % больше 2 с при окне больше 80 с
+                    limit = int(window / 1.025 - overrun)
+                    while limit > longest and ceil(1.025 * (limit + overrun)) > window:
+                        limit -= 1
+                    if limit <= longest:
+                        continue
+                    fraction = median(self._stretch(k, longest, samples[longest][k], limit) for k in used)
+                    score = base + round((board['upper_f'] - base) * fraction)
+                    predictions.append(Prediction(limit, ceil(1.025 * (limit + overrun)), min(board['upper_f'], score),
+                                                  ','.join(used), False, True))
         return predictions
+
+    def _stretch(self, key, measured, fraction, limit):
+        """Продолжает долю разрыва, закрытую аналогом key за measured с, на limit с. Остаток разрыва считается
+        убывающим как степень времени, показатель - по короткому и длинному замерам. На dense48 профилей четырёх
+        разных ПК (60, 240, 1140 с) показатель растёт со временем, поэтому продолжение осторожно.
+        Аналог, закончивший раньше предела, прибавки не получает."""
+        start = self.short[key]['limit']
+        if fraction >= 1 or self.runs[key, measured]['verified_s'] < 0.85 * measured or measured <= start:
+            return float(fraction)
+        rest = 1 - float(fraction)
+        return 1 - (start / limit) ** (log(rest) / log(start / measured))
 
     def _gain_fractions(self, limit, keys):
         """Возвращает по каждому аналогу измеренную долю разрыва, закрытую повтором с данным лимитом."""
@@ -134,8 +167,7 @@ class MachineModel:
     def _prediction(self, board, key, row, near, score, anchors, short):
         """Добавляет к времени аналога запас на наблюдавшиеся превышения мягкого предела."""
         limit = row['limit']
-        peers = [r for (k, _), r in self.runs.items() if k in near and r['stage'] == row['stage']]
-        overrun = max([0, *(r['wall_s'] - r['limit'] for r in peers if r['status'] in ('ok', 'timeout'))])
+        overrun = self._overrun(row, near)
         source = self.cases[key]
         scale = sqrt((board['rows'] * board['cols']) / (source['rows'] * source['cols']))
         wall = row['verified_s'] * min(1.7, max(0.8, scale))
@@ -143,3 +175,8 @@ class MachineModel:
             wall = max(row['verified_s'], limit + overrun)
         seconds = ceil(wall + max(2, 0.025 * wall))
         return Prediction(limit, seconds, min(board['upper_f'], score), anchors, short)
+
+    def _overrun(self, row, near):
+        """Наибольшее превышение мягкого предела у аналогов near на том же этапе, что и row."""
+        peers = [r for (k, _), r in self.runs.items() if k in near and r['stage'] == row['stage']]
+        return max([0, *(r['wall_s'] - r['limit'] for r in peers if r['status'] in ('ok', 'timeout'))])

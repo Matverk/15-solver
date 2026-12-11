@@ -94,13 +94,15 @@ class Choice:
     gpu: bool
 
 
-def choices_for(name, board, machines, best, history, allow_skip, direct=False):
+def choices_for(name, board, machines, best, history, allow_skip, direct=False, room=None):
     """Формирует одиночные попытки для поля с учётом подтверждённой F и прежних лимитов. При direct первый
-    ответ не ограничен самым быстрым вариантом: подбор сразу берёт выгодный лимит, сохраняя покрытие полей."""
+    ответ не ограничен самым быстрым вариантом: подбор сразу берёт выгодный лимит, сохраняя покрытие полей.
+    room - свободное время ПК, с: лимиты длиннее измеренных подбираются под всё время и под его половину."""
     if (best and best['optimal']) or (allow_skip and board['upper_f'] <= 0):
         return []
     choices = []
-    estimates_by_host = {host: model.predict(board) for host, model in machines.items()}
+    windows = {host: (room[host], room[host] // 2) if room else () for host in machines}
+    estimates_by_host = {host: model.predict(board, windows=windows[host]) for host, model in machines.items()}
     short = {h: p for h, estimates in estimates_by_host.items() for p in estimates if p.short}
     offsets = [history[h, p.limit] - p.score for h, p in short.items() if history.get((h, p.limit)) is not None]
     prepared = {}
@@ -111,8 +113,10 @@ def choices_for(name, board, machines, best, history, allow_skip, direct=False):
             measured = history.get((host, original.limit))
             # Поправка от реального короткого ORDER сохраняет разницу между профилями двух ПК.
             base = measured if measured is not None else min(board['upper_f'], original.score + median_low(offsets))
-            estimates = model.predict(board, known_short=base)
-        prepared[host] = [p for p in estimates if (host, p.limit) not in history]
+            estimates = model.predict(board, known_short=base, windows=windows[host])
+        # Продолжение кривой короче уже сделанной попытки этого ПК не обещает прибавки к её фактической F
+        tried = max([0, *(t for h, t in history if h == host)])
+        prepared[host] = [p for p in estimates if (host, p.limit) not in history and not (p.beyond and p.limit <= tried)]
     # Без видеопамяти на поиск поля решатель пропустит вариант на видеокарте, и прогноз профиля не сбудется
     # (vram.fits). Такие запуски остаются, только если поле не помещается ни на один ПК: иначе оно осталось бы
     # без ответа. Отбор - до выбора страховочной попытки, чтобы ею стал самый быстрый подходящий запуск
@@ -177,9 +181,24 @@ def allocate(groups, busy, remaining, allow_skip, width=512):
     return states[load][3], truncated
 
 
-def measured_rows(groups, offsets, remaining, allow_skip, scarcity):
-    """Возвращает строки измеренных вариантов и продвигает время освобождения назначенных ПК."""
+def measured_rows(groups, offsets, remaining, allow_skip, scarcity, longer=None):
+    """Возвращает строки измеренных вариантов и продвигает время освобождения назначенных ПК. longer(opt, окно) -
+    самый выгодный вариант того же запуска, помещающийся в окно, или None: так расходуется остаток времени ПК."""
     chosen, limited = allocate(groups, offsets, remaining, allow_skip)
+    for host in offsets if longer else ():
+        # Подбор знает лишь окна «весь остаток» и «половина» (choices_for), а на больших пакетах отбрасывает часть
+        # сочетаний, поэтому у ПК остаётся время. Его по очереди получает запуск с наибольшей прибавкой
+        while True:
+            own = [o for o in chosen if o.host == host]
+            left = remaining - offsets[host] - sum(o.prediction.seconds for o in own)
+            best = None
+            for opt in own if left > 0 else ():
+                new = longer(opt, opt.prediction.seconds + left)
+                if new and new.gain > opt.gain and (best is None or new.gain - opt.gain > best[1].gain - best[0].gain):
+                    best = opt, new
+            if best is None:
+                break
+            chosen = tuple(best[1] if o is best[0] else o for o in chosen)
     ordered = sorted(chosen, key=lambda o: (not o.first, scarcity[o.field] if o.first else -Fraction(o.gain, o.prediction.seconds),
                                             o.prediction.seconds, o.field))
     rows = []
@@ -189,7 +208,7 @@ def measured_rows(groups, offsets, remaining, allow_skip, scarcity):
         offsets[opt.host] += p.seconds
         rows.append({'host': opt.host, 'field': opt.field, 'kind': 'first' if opt.first else 'repeat',
                      'limit': p.limit, 'wall_s': p.seconds, 'start_s': start, 'finish_s': offsets[opt.host],
-                     'expected_f': p.score, 'gain': opt.gain, 'anchors': p.anchors})
+                     'expected_f': p.score, 'gain': opt.gain, 'anchors': p.anchors, 'beyond': p.beyond})
     return rows, limited
 
 
@@ -199,11 +218,12 @@ def make_schedule(boards, machines, results, history, active, remaining, allow_s
     offsets = {h: min(remaining, active.get(h, ('', 0))[1]) for h in machines}
     busy_fields = {name for name, _ in active.values()}
     groups, scarcity, unknown = [], {}, {}
+    room = {h: remaining - offsets[h] for h in machines}
     for name, board in boards.items():
         if name in busy_fields:
             continue
         options = [opt for opt in choices_for(name, board, machines, results.get(name), history[name], allow_skip,
-                                              direct)
+                                              direct, room)
                    if offsets[opt.host] + opt.prediction.seconds <= remaining]
         if options:
             scarcity[name] = len({opt.host for opt in options})
@@ -224,7 +244,16 @@ def make_schedule(boards, machines, results, history, active, remaining, allow_s
     deferred = [g for g in groups if not g[0].first] if unknown else []
     if deferred:
         groups = [g for g in groups if g[0].first]
-    rows, limited = measured_rows(groups, offsets, remaining, allow_skip, scarcity)
+    def longer(opt, window):
+        """Самый выгодный вариант запуска opt на том же ПК, помещающийся в window секунд, или None."""
+        room = {h: window if h == opt.host else 0 for h in machines}
+        found = [o for o in choices_for(opt.field, boards[opt.field], machines, results.get(opt.field),
+                                        history[opt.field], allow_skip, direct, room)
+                 if o.host == opt.host and o.first == opt.first and o.prediction.seconds <= window]
+        return max(found, key=lambda o: (o.gain, -o.prediction.seconds), default=None)
+
+    # Остаток времени ПК отдаётся длинным запускам последним подбором: первые ответы после отсечки идут раньше
+    rows, limited = measured_rows(groups, offsets, remaining, allow_skip, scarcity, None if unknown else longer)
     taken = busy_fields | {r['field'] for r in rows}
     pending = sorted(unknown, key=lambda n: (len(unknown[n]), n))
     for index, name in enumerate(pending):
@@ -240,7 +269,7 @@ def make_schedule(boards, machines, results, history, active, remaining, allow_s
         offsets[host] += window
         taken.add(name)
     if deferred:
-        repeats, cut = measured_rows(deferred, offsets, remaining, allow_skip, scarcity)
+        repeats, cut = measured_rows(deferred, offsets, remaining, allow_skip, scarcity, longer)
         rows.extend(repeats)
         limited |= cut
         taken.update(r['field'] for r in repeats)
@@ -373,6 +402,10 @@ def plan_exam(args, start=None):
                 if limit > max([0, *previous, *measured]):
                     row.update(limit=limit, wall_s=remaining - ends[host])
                     end = remaining
+            elif end > remaining and row.get('beyond') and row['limit'] > end - remaining:
+                # Лимит подобран под всё окно ПК, и подбор очереди мог съесть несколько его секунд
+                row.update(limit=row['limit'] - (end - remaining), wall_s=remaining - ends[host])
+                end = remaining
             elif end > remaining and row['kind'] == 'first_window':
                 _, floor = machines[host].censored_short(boards[row['field']])
                 if remaining - ends[host] > floor:

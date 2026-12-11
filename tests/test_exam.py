@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 import io
 import itertools
 import json
+from math import log
 import os
 from pathlib import Path
 import sys
@@ -126,6 +127,42 @@ class ExamModelTests(unittest.TestCase):
                     horizontal_sum=b['horizontal_sum'] * 2)
         self.assertEqual(m.predict(near)[0].score, 2 * (b['upper_f'] - 1000))
 
+    def test_limit_beyond_measured_follows_power_curve(self):
+        """За самым длинным измеренным лимитом остаток разрыва убывает как степень времени с показателем по
+        короткому и длинному замерам, а запуск помещается в окно ПК. Опора, закончившая раньше, его не даёт."""
+        p = profile()
+        m = MachineModel(p)
+        b = m.cases['dense48']
+        measured = {r.limit: r for r in m.predict(b)}
+        self.assertFalse(any(r.beyond for r in measured.values()))
+        found = [r for r in m.predict(b, windows=(3500, 1750, 1000)) if r.beyond]
+        self.assertEqual([(r.limit, r.seconds) for r in found], [(3414, 3500), (1707, 1750)])
+        alpha = log(500 / 1000) / log(60 / 1140)
+        for r in found:
+            self.assertEqual(r.score, b['upper_f'] - 1000 + round(1000 * (1 - (60 / r.limit) ** alpha)))
+        self.assertTrue(measured[1140].score < found[1].score < found[0].score < b['upper_f'])
+        for row in p['runs']:
+            if row['case'] == 'dense48' and row['stage'] == 'long':
+                row.update(verified_s=600.0, wall_s=600.0)
+        self.assertFalse(any(r.beyond for r in MachineModel(p).predict(b, windows=(3500,))))
+
+    def test_spare_time_goes_to_longer_limit(self):
+        """Короткий запуск рядом не даёт длинному занять окно «весь остаток» целиком, но остаток ПК всё равно
+        уходит длинному запуску, а не простаивает. Повтор не берёт продолжение кривой короче прошлой попытки."""
+        m = MachineModel(profile())
+        boards = {k: m.cases[k] for k in ('small4', 'dense48')}
+        rows, _ = make_schedule(boards, {'ПК': m}, {}, {k: {} for k in boards}, {}, 3500, False, direct=True)
+        self.assertEqual(sorted(r['field'] for r in rows), ['dense48', 'small4'])
+        dense, = [r for r in rows if r['field'] == 'dense48']
+        self.assertTrue(dense['beyond'])
+        self.assertTrue(3490 <= max(r['finish_s'] for r in rows) <= 3500)
+        # После длинной попытки на этом ПК более короткое продолжение кривой ему не предлагается
+        actual = dense['expected_f'] - 1000
+        rows, _ = make_schedule({'dense48': boards['dense48']}, {'ПК': m}, {'dense48': dict(F=actual, optimal=False)},
+                                {'dense48': {('ПК', dense['limit']): actual}}, {}, 2000, False)
+        self.assertTrue(rows)
+        self.assertFalse(any(r['beyond'] for r in rows))
+
     def test_knapsack_matches_exhaustive_and_preserves_gpu_for_its_gain(self):
         """На двух ПК выбор проверяется полным перебором, в том числе для отрицательных F."""
         groups = []
@@ -169,12 +206,14 @@ class ExamModelTests(unittest.TestCase):
         rows, _ = make_schedule(one, {'ПК': m}, {}, {'dense48': {}}, {}, 1600, False)
         self.assertEqual([(r['kind'], r['limit']) for r in rows], [('first', 60)])
         rows, _ = make_schedule(one, {'ПК': m}, {}, {'dense48': {}}, {}, 1600, False, direct=True)
-        self.assertEqual([(r['kind'], r['limit']) for r in rows], [('first', 1140)])
+        # Опора dense48 шла до предела 1140 с, поэтому выгоднее лимит длиннее измеренного на всё окно
+        self.assertEqual([(r['kind'], r['beyond']) for r in rows], [('first', True)])
+        self.assertTrue(1140 < rows[0]['limit'] and rows[0]['finish_s'] <= 1600)
         # Два длинных запуска не помещаются: оба поля получают ответ, один из них - длинный
         rows, _ = make_schedule(boards, {'ПК': m}, {}, {k: {} for k in boards}, {}, 1300, False, direct=True)
         self.assertEqual(sorted(r['field'] for r in rows), ['dense100', 'dense48'])
         self.assertEqual({r['kind'] for r in rows}, {'first'})
-        self.assertIn(1140, [r['limit'] for r in rows])
+        self.assertGreaterEqual(max(r['limit'] for r in rows), 1140)
 
     def test_negative_incumbent_can_win_and_explore_is_unpriced(self):
         """Отрицательный ответ при положительной U допускает измеренный выигрыш или неизвестный хвост."""
@@ -183,13 +222,14 @@ class ExamModelTests(unittest.TestCase):
         hist = {'x': {('ПК', 60): -100}}
         best = {'x': dict(F=-100, optimal=False)}
         rows, _ = make_schedule({'x': b}, {'ПК': m}, best, hist, {}, 1600, True)
-        self.assertEqual(rows[0]['limit'], 1140)
+        self.assertGreater(rows[0]['limit'], 1140)
         self.assertEqual(rows[0]['gain'], rows[0]['expected_f'])
         hist['x'].update({('ПК', 240): 120, ('ПК', 1140): 160})
         best['x']['F'] = 160
-        rows, _ = make_schedule({'x': b}, {'ПК': m}, best, hist, {}, 1600, False)
+        # Хвосту хватает 1150 с, а продолжению кривой за 1140 с нужно не меньше 1170 с
+        rows, _ = make_schedule({'x': b}, {'ПК': m}, best, hist, {}, 1160, False)
         self.assertEqual((rows[0]['kind'], rows[0]['gain'], rows[0]['expected_f']), ('explore', None, None))
-        self.assertEqual(rows[0]['finish_s'], 1600)
+        self.assertEqual(rows[0]['finish_s'], 1160)
 
     def test_short_on_cpu_updates_the_gpu_forecast(self):
         """Реальный короткий ответ уточняет сложность поля на обоих ПК, сохраняя разницу профилей."""
@@ -203,7 +243,8 @@ class ExamModelTests(unittest.TestCase):
         models = {'CPU': MachineModel(cpu), 'RTX': MachineModel(gpu)}
         rows, _ = make_schedule({'x': b}, models, {'x': dict(F=actual, optimal=False)},
                                 {'x': {('CPU', 60): actual}}, {}, 1200, False)
-        self.assertEqual((rows[0]['host'], rows[0]['limit'], rows[0]['gain']), ('RTX', 1140, 350))
+        # На 1140 с прибавка 350, в 1200 с помещается лимит 1170 с и ещё 1 F по кривой RTX
+        self.assertEqual((rows[0]['host'], rows[0]['limit'], rows[0]['gain']), ('RTX', 1170, 351))
 
     def test_optimal_anchor_has_no_measured_fraction(self):
         """Нулевой разрыв у калибровочного поля не обещает весь разрыв на внешнем поле."""
@@ -502,6 +543,26 @@ class ExamFilesTests(unittest.TestCase):
             args.allow_skip = True
             self.assertEqual(plan_exam(args)['score'], 0)
         self.assertEqual(json.loads(args.output.read_text(encoding='utf-8'))['best']['a.txt']['cost'], 1000)
+
+    def test_longer_limit_shrinks_by_planning_time(self):
+        """Лимит за измеренными, подобранный под всё окно ПК, сокращается на время подбора очереди, а измеренная
+        строка, вышедшая за срок, отбрасывается."""
+        p = self.root / 'p.json'
+        write_json(p, profile())
+        args = Namespace(inputs=self.source.parent, state=self.state, profiles=[p], remaining=3600, answers=[],
+                         busy=[], failed=[], allow_skip=False, output=self.root / 'plan.json')
+        row = dict(host=self.host, field=self.source.name, kind='first', limit=3500, wall_s=3610, start_s=0,
+                   finish_s=3610, expected_f=-700, gain=-700, anchors='dense48')
+        for beyond in (True, False):
+            with self.subTest(beyond=beyond), redirect_stdout(io.StringIO()), \
+                    mock.patch('tools.exam.planning.make_schedule', return_value=([dict(row, beyond=beyond)], False)):
+                report = plan_exam(args)
+            if beyond:
+                kept, = report['rows']
+                self.assertEqual(kept['wall_s'], report['remaining_s'])
+                self.assertEqual(kept['limit'], 3500 - (3610 - report['remaining_s']))
+            else:
+                self.assertEqual(report['rows'], [])
 
     def test_equal_free_paths_and_cost_beyond_int64(self):
         """Равная F сохраняет первый ORDER, а сумма очень дорогих ходов остаётся целым Python."""
