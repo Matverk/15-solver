@@ -1,0 +1,1022 @@
+{
+  "base": "860590ecbc9a06ebfe3deed5fe4a067d99917bc6",
+  "model_sha256": "c50f25fed0d48adda9a8e75db0cc9b2d523886610ebeb43415550c9dee27f8a7",
+  "checked_answers": 60,
+  "checked_original_answers": 15,
+  "train": {
+    "groups": 15,
+    "cases": 24,
+    "losses": 1,
+    "mean_relative_regret": 0.0016951397165938286,
+    "worst_relative_regret": 0.02542709574890743,
+    "max_regret": 256,
+    "standard_error": 0.0016951397165938286
+  },
+  "holdout": {
+    "groups": 3,
+    "cases": 6,
+    "losses": 0,
+    "mean_relative_regret": 0.0,
+    "worst_relative_regret": 0.0,
+    "max_regret": 0,
+    "standard_error": 0.0
+  },
+  "vs_original_A": {
+    "cases": 15,
+    "wins": 13,
+    "ties": 1,
+    "losses": 1
+  },
+  "cases": [
+    {
+      "name": "square16_03",
+      "group": "785a18cc2a39c1bd06f09c0190ba19e65afdd32e5a473a9dc56c827cb2cf3327",
+      "split": "train",
+      "prices": [
+        0,
+        6,
+        1,
+        3
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": 15176,
+      "M": 15176,
+      "X": 15432,
+      "delta_MX": -256,
+      "delta_counts": {
+        "U": 74,
+        "D": 74,
+        "L": -47,
+        "R": -47
+      },
+      "regret": 256,
+      "relative_regret": 0.02542709574890743,
+      "cost_M": 10324,
+      "cost_X": 10068,
+      "A": 15432,
+      "delta_selected_A": -256
+    },
+    {
+      "name": "dense16",
+      "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+      "split": "train",
+      "prices": [
+        0,
+        6,
+        1,
+        3
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": 14598,
+      "M": 14598,
+      "X": 14572,
+      "delta_MX": 26,
+      "delta_counts": {
+        "U": 71,
+        "D": 71,
+        "L": -113,
+        "R": -113
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 10902,
+      "cost_X": 10928,
+      "A": 14572,
+      "delta_selected_A": 26
+    },
+    {
+      "name": "patch16",
+      "group": "31d1ca5db108b3a766ca54ad9e5f34bc0b4ae7ce07b4672c9fafef6daaaed829",
+      "split": "train",
+      "prices": [
+        0,
+        1,
+        0,
+        61
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": 24814,
+      "M": 24814,
+      "X": 24814,
+      "delta_MX": 0,
+      "delta_counts": {
+        "U": 0,
+        "D": 0,
+        "L": 0,
+        "R": 0
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 686,
+      "cost_X": 686,
+      "A": 24814,
+      "delta_selected_A": 0
+    },
+    {
+      "name": "axes15",
+      "group": "90e7db340ed1fd8ecbcee0859f6ce9401b159c436ef70bc44f9f634221f419de",
+      "split": "train",
+      "prices": [
+        2,
+        2,
+        7,
+        7
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": 5921,
+      "M": 5921,
+      "X": 3289,
+      "delta_MX": 2632,
+      "delta_counts": {
+        "U": -714,
+        "D": -714,
+        "L": 16,
+        "R": 16
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 16479,
+      "cost_X": 19111,
+      "A": 3289,
+      "delta_selected_A": 2632
+    },
+    {
+      "name": "square10",
+      "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+      "split": "train",
+      "prices": [
+        17,
+        5,
+        8,
+        12
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": -871,
+      "M": -871,
+      "X": -1151,
+      "delta_MX": 280,
+      "delta_counts": {
+        "U": -10,
+        "D": -10,
+        "L": -3,
+        "R": -3
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 10771,
+      "cost_X": 11051,
+      "A": -879,
+      "delta_selected_A": 8
+    },
+    {
+      "name": "dense12",
+      "group": "2e7ebfd03e8cb1374a6963680b0daa40127c7a72d0e27c37b94585f0ba93aa3c",
+      "split": "train",
+      "prices": [
+        5,
+        1,
+        7,
+        2
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": 6761,
+      "M": 6761,
+      "X": 6614,
+      "delta_MX": 147,
+      "delta_counts": {
+        "U": -119,
+        "D": -119,
+        "L": 63,
+        "R": 63
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 15939,
+      "cost_X": 16086,
+      "A": 6614,
+      "delta_selected_A": 147
+    },
+    {
+      "name": "patch18_03",
+      "group": "59b2980de5e4276b1367ac51b630935a9d4249e118aa78da997f1664b6822cee",
+      "split": "train",
+      "prices": [
+        9,
+        2,
+        0,
+        4
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": 22061,
+      "M": 22061,
+      "X": 20241,
+      "delta_MX": 1820,
+      "delta_counts": {
+        "U": 64,
+        "D": 64,
+        "L": -631,
+        "R": -631
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 13839,
+      "cost_X": 15659,
+      "A": 20961,
+      "delta_selected_A": 1100
+    },
+    {
+      "name": "dense20_skew",
+      "group": "7f729f60045886617d50c1a1a51ee738f902f7d2fefd4cd447bde9f75bec0488",
+      "split": "train",
+      "prices": [
+        3,
+        7,
+        11,
+        2
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": -8834,
+      "M": -8834,
+      "X": -10801,
+      "delta_MX": 1967,
+      "delta_counts": {
+        "U": -211,
+        "D": -211,
+        "L": 11,
+        "R": 11
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 48734,
+      "cost_X": 50701,
+      "A": -10801,
+      "delta_selected_A": 1967
+    },
+    {
+      "name": "split22",
+      "group": "85645f3f4c78d43911d8578e7e42824e35c63fd2c662bac79414a1ed5225b841",
+      "split": "train",
+      "prices": [
+        4,
+        1,
+        8,
+        2
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": 50223,
+      "M": 50223,
+      "X": 50088,
+      "delta_MX": 135,
+      "delta_counts": {
+        "U": -117,
+        "D": -117,
+        "L": 45,
+        "R": 45
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 9077,
+      "cost_X": 9212,
+      "A": 49163,
+      "delta_selected_A": 1060
+    },
+    {
+      "name": "patch32",
+      "group": "13b3c546acef3e925d43db9f2084c8d9b8d5fd6c3576d48c2da30a366f4d6a80",
+      "split": "train",
+      "prices": [
+        7,
+        0,
+        3,
+        10
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": 105778,
+      "M": 105778,
+      "X": 105658,
+      "delta_MX": 120,
+      "delta_counts": {
+        "U": -71,
+        "D": -71,
+        "L": 29,
+        "R": 29
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 9322,
+      "cost_X": 9442,
+      "A": 105621,
+      "delta_selected_A": 157
+    },
+    {
+      "name": "square10_extreme_h",
+      "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+      "split": "train",
+      "prices": [
+        1,
+        2,
+        700,
+        500
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": -271581,
+      "M": -271581,
+      "X": -400926,
+      "delta_MX": 129345,
+      "delta_counts": {
+        "U": -315,
+        "D": -315,
+        "L": -107,
+        "R": -107
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 281481,
+      "cost_X": 410826
+    },
+    {
+      "name": "square10_extreme_v",
+      "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+      "split": "train",
+      "prices": [
+        700,
+        500,
+        1,
+        2
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": -295710,
+      "M": -295710,
+      "X": -434442,
+      "delta_MX": 138732,
+      "delta_counts": {
+        "U": -115,
+        "D": -115,
+        "L": -244,
+        "R": -244
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 305610,
+      "cost_X": 444342
+    },
+    {
+      "name": "dense16_moderate_h",
+      "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+      "split": "train",
+      "prices": [
+        1,
+        2,
+        7,
+        5
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": 9084,
+      "M": 9084,
+      "X": 2697,
+      "delta_MX": 6387,
+      "delta_counts": {
+        "U": -745,
+        "D": -745,
+        "L": -346,
+        "R": -346
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 16416,
+      "cost_X": 22803
+    },
+    {
+      "name": "dense16_strong_h",
+      "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+      "split": "train",
+      "prices": [
+        1,
+        2,
+        70,
+        50
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": -106299,
+      "M": -106299,
+      "X": -174726,
+      "delta_MX": 68427,
+      "delta_counts": {
+        "U": -1049,
+        "D": -1049,
+        "L": -544,
+        "R": -544
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 131799,
+      "cost_X": 200226
+    },
+    {
+      "name": "dense16_extreme_h",
+      "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+      "split": "train",
+      "prices": [
+        1,
+        2,
+        700,
+        500
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": -1263519,
+      "M": -1263519,
+      "X": -1925811,
+      "delta_MX": 662292,
+      "delta_counts": {
+        "U": -3164,
+        "D": -3164,
+        "L": -544,
+        "R": -544
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 1289019,
+      "cost_X": 1951311
+    },
+    {
+      "name": "dense36_axis",
+      "group": "0a56c67cd46096b868617945dacf3c4d32228aa312ab2314d53a62969c90cd52",
+      "split": "train",
+      "prices": [
+        9,
+        1,
+        1,
+        1
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": -25535,
+      "M": -25535,
+      "X": -59597,
+      "delta_MX": 34062,
+      "delta_counts": {
+        "U": 309,
+        "D": 309,
+        "L": -18576,
+        "R": -18576
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 169435,
+      "cost_X": 203497,
+      "A": -60207,
+      "delta_selected_A": 34672
+    },
+    {
+      "name": "dense48",
+      "group": "d542b71395012e5629a789af2ab2e698ab176b98a64300da438d5b08c3ac7660",
+      "split": "train",
+      "prices": [
+        0,
+        3,
+        2,
+        7
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": -101326,
+      "M": -101326,
+      "X": -161386,
+      "delta_MX": 60060,
+      "delta_counts": {
+        "U": -19573,
+        "D": -19573,
+        "L": -149,
+        "R": -149
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 331626,
+      "cost_X": 391686,
+      "A": -121531,
+      "delta_selected_A": 20205
+    },
+    {
+      "name": "dense64_skew",
+      "group": "f0869319f2c6b0ee5dd1aa31be9f3a5cf31b54ae3988b20f99128ddcc5de3b20",
+      "split": "train",
+      "prices": [
+        13,
+        2,
+        0,
+        5
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": -965754,
+      "M": -965754,
+      "X": -1111134,
+      "delta_MX": 145380,
+      "delta_counts": {
+        "U": 1025,
+        "D": 1025,
+        "L": -32151,
+        "R": -32151
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 1394454,
+      "cost_X": 1539834,
+      "A": -1111134,
+      "delta_selected_A": 145380
+    },
+    {
+      "name": "dense70_axis",
+      "group": "5d8745735903234140deecc2a078801c0c0bae6fac86f6b6b2668d1b51c1746c",
+      "split": "train",
+      "prices": [
+        0,
+        8,
+        0,
+        3
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": -459201,
+      "M": -459201,
+      "X": -641023,
+      "delta_MX": 181822,
+      "delta_counts": {
+        "U": -6002,
+        "D": -6002,
+        "L": -44602,
+        "R": -44602
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 949101,
+      "cost_X": 1130923,
+      "A": -475683,
+      "delta_selected_A": 16482
+    },
+    {
+      "name": "patch100_02",
+      "group": "69cd43aa1ed91abf33ff051a209a4ae53330c15eb79ce825e999a2bc756d5d49",
+      "split": "train",
+      "prices": [
+        7,
+        2,
+        5,
+        1
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": 995568,
+      "M": 995568,
+      "X": 995556,
+      "delta_MX": 12,
+      "delta_counts": {
+        "U": 24,
+        "D": 24,
+        "L": -38,
+        "R": -38
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 4332,
+      "cost_X": 4344,
+      "A": 995556,
+      "delta_selected_A": 12
+    },
+    {
+      "name": "new12_moderate",
+      "group": "169be30e896035a72a1301aa72c08b8ec44a83425c5ad35c5dadbcf293b93df6",
+      "split": "holdout",
+      "prices": [
+        0,
+        6,
+        1,
+        3
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": 10048,
+      "M": 10048,
+      "X": 10038,
+      "delta_MX": 10,
+      "delta_counts": {
+        "U": 31,
+        "D": 31,
+        "L": -49,
+        "R": -49
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 5452,
+      "cost_X": 5462
+    },
+    {
+      "name": "new12_extreme_h",
+      "group": "169be30e896035a72a1301aa72c08b8ec44a83425c5ad35c5dadbcf293b93df6",
+      "split": "holdout",
+      "prices": [
+        1,
+        2,
+        700,
+        500
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": -641895,
+      "M": -641895,
+      "X": -904077,
+      "delta_MX": 262182,
+      "delta_counts": {
+        "U": -594,
+        "D": -594,
+        "L": -217,
+        "R": -217
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 657395,
+      "cost_X": 919577
+    },
+    {
+      "name": "new18_moderate",
+      "group": "362923ecbff1aff8c61fdbe036050361e23418c38b6103681f9dd2ece8465f27",
+      "split": "holdout",
+      "prices": [
+        1,
+        2,
+        7,
+        5
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": 8728,
+      "M": 8728,
+      "X": -1448,
+      "delta_MX": 10176,
+      "delta_counts": {
+        "U": -3652,
+        "D": -3652,
+        "L": 65,
+        "R": 65
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 23572,
+      "cost_X": 33748
+    },
+    {
+      "name": "new18_extreme_v",
+      "group": "362923ecbff1aff8c61fdbe036050361e23418c38b6103681f9dd2ece8465f27",
+      "split": "holdout",
+      "prices": [
+        700,
+        500,
+        1,
+        2
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": -1812779,
+      "M": -1812779,
+      "X": -2622131,
+      "delta_MX": 809352,
+      "delta_counts": {
+        "U": -664,
+        "D": -664,
+        "L": -4184,
+        "R": -4184
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 1845079,
+      "cost_X": 2654431
+    },
+    {
+      "name": "new100_moderate",
+      "group": "eccf53da9645d714475db8cf8a6d18571e0e8d0fb9f647acc34d57353d8eaec1",
+      "split": "holdout",
+      "prices": [
+        7,
+        2,
+        5,
+        1
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": 999299,
+      "M": 999299,
+      "X": 999299,
+      "delta_MX": 0,
+      "delta_counts": {
+        "U": 2,
+        "D": 2,
+        "L": -3,
+        "R": -3
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 601,
+      "cost_X": 601
+    },
+    {
+      "name": "new100_extreme_h",
+      "group": "eccf53da9645d714475db8cf8a6d18571e0e8d0fb9f647acc34d57353d8eaec1",
+      "split": "holdout",
+      "prices": [
+        1,
+        2,
+        700,
+        500
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": 954975,
+      "M": 954975,
+      "X": 951345,
+      "delta_MX": 3630,
+      "delta_counts": {
+        "U": -10,
+        "D": -10,
+        "L": -3,
+        "R": -3
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 44925,
+      "cost_X": 48555
+    },
+    {
+      "name": "square10_extreme_h_10",
+      "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+      "split": "train",
+      "prices": [
+        1,
+        2,
+        7000,
+        5000
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": -2941944,
+      "M": -2941944,
+      "X": -4082826,
+      "delta_MX": 1140882,
+      "delta_counts": {
+        "U": -294,
+        "D": -294,
+        "L": -95,
+        "R": -95
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 2951844,
+      "cost_X": 4092726
+    },
+    {
+      "name": "square10_extreme_v_10",
+      "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+      "split": "train",
+      "prices": [
+        7000,
+        5000,
+        1,
+        2
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": -3063879,
+      "M": -3063879,
+      "X": -4420542,
+      "delta_MX": 1356663,
+      "delta_counts": {
+        "U": -113,
+        "D": -113,
+        "L": -221,
+        "R": -221
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 3073779,
+      "cost_X": 4430442
+    },
+    {
+      "name": "square10_extreme_h_100",
+      "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+      "split": "train",
+      "prices": [
+        1,
+        2,
+        70000,
+        50000
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": -29500944,
+      "M": -29500944,
+      "X": -40901826,
+      "delta_MX": 11400882,
+      "delta_counts": {
+        "U": -294,
+        "D": -294,
+        "L": -95,
+        "R": -95
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 29510844,
+      "cost_X": 40911726
+    },
+    {
+      "name": "square10_extreme_v_100",
+      "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+      "split": "train",
+      "prices": [
+        70000,
+        50000,
+        1,
+        2
+      ],
+      "mode": "M",
+      "decision": {
+        "mode": "M",
+        "reason": "Эмпирическое правило; гарантия лучшего F отсутствует.",
+        "path": [],
+        "groups": 15
+      },
+      "F": -30720879,
+      "M": -30720879,
+      "X": -44281542,
+      "delta_MX": 13560663,
+      "delta_counts": {
+        "U": -113,
+        "D": -113,
+        "L": -221,
+        "R": -221
+      },
+      "regret": 0,
+      "relative_regret": 0.0,
+      "cost_M": 30730779,
+      "cost_X": 44291442
+    }
+  ]
+}

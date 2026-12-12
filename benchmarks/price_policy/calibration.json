@@ -1,0 +1,762 @@
+{
+  "validation": [
+    {
+      "config": {
+        "depth": 0,
+        "min_groups": 3
+      },
+      "summary": {
+        "groups": 15,
+        "cases": 24,
+        "losses": 1,
+        "mean_relative_regret": 0.0016951397165938286,
+        "worst_relative_regret": 0.02542709574890743,
+        "max_regret": 256,
+        "standard_error": 0.0016951397165938286
+      },
+      "results": [
+        {
+          "name": "dense36_axis",
+          "group": "0a56c67cd46096b868617945dacf3c4d32228aa312ab2314d53a62969c90cd52",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "patch32",
+          "group": "13b3c546acef3e925d43db9f2084c8d9b8d5fd6c3576d48c2da30a366f4d6a80",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense12",
+          "group": "2e7ebfd03e8cb1374a6963680b0daa40127c7a72d0e27c37b94585f0ba93aa3c",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "patch16",
+          "group": "31d1ca5db108b3a766ca54ad9e5f34bc0b4ae7ce07b4672c9fafef6daaaed829",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10_extreme_h",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10_extreme_v",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10_extreme_h_10",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10_extreme_v_10",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10_extreme_h_100",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10_extreme_v_100",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "patch18_03",
+          "group": "59b2980de5e4276b1367ac51b630935a9d4249e118aa78da997f1664b6822cee",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense70_axis",
+          "group": "5d8745735903234140deecc2a078801c0c0bae6fac86f6b6b2668d1b51c1746c",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "patch100_02",
+          "group": "69cd43aa1ed91abf33ff051a209a4ae53330c15eb79ce825e999a2bc756d5d49",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square16_03",
+          "group": "785a18cc2a39c1bd06f09c0190ba19e65afdd32e5a473a9dc56c827cb2cf3327",
+          "mode": "M",
+          "regret": 256,
+          "relative_regret": 0.02542709574890743
+        },
+        {
+          "name": "dense16",
+          "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense16_moderate_h",
+          "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense16_strong_h",
+          "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense16_extreme_h",
+          "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense20_skew",
+          "group": "7f729f60045886617d50c1a1a51ee738f902f7d2fefd4cd447bde9f75bec0488",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "split22",
+          "group": "85645f3f4c78d43911d8578e7e42824e35c63fd2c662bac79414a1ed5225b841",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "axes15",
+          "group": "90e7db340ed1fd8ecbcee0859f6ce9401b159c436ef70bc44f9f634221f419de",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense48",
+          "group": "d542b71395012e5629a789af2ab2e698ab176b98a64300da438d5b08c3ac7660",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense64_skew",
+          "group": "f0869319f2c6b0ee5dd1aa31be9f3a5cf31b54ae3988b20f99128ddcc5de3b20",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        }
+      ]
+    },
+    {
+      "config": {
+        "depth": 1,
+        "min_groups": 3
+      },
+      "summary": {
+        "groups": 15,
+        "cases": 24,
+        "losses": 2,
+        "mean_relative_regret": 0.0043859373801004835,
+        "worst_relative_regret": 0.040361964952599826,
+        "max_regret": 1967,
+        "standard_error": 0.0030760818557801447
+      },
+      "results": [
+        {
+          "name": "dense36_axis",
+          "group": "0a56c67cd46096b868617945dacf3c4d32228aa312ab2314d53a62969c90cd52",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "patch32",
+          "group": "13b3c546acef3e925d43db9f2084c8d9b8d5fd6c3576d48c2da30a366f4d6a80",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense12",
+          "group": "2e7ebfd03e8cb1374a6963680b0daa40127c7a72d0e27c37b94585f0ba93aa3c",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "patch16",
+          "group": "31d1ca5db108b3a766ca54ad9e5f34bc0b4ae7ce07b4672c9fafef6daaaed829",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10_extreme_h",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10_extreme_v",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10_extreme_h_10",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10_extreme_v_10",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10_extreme_h_100",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10_extreme_v_100",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "patch18_03",
+          "group": "59b2980de5e4276b1367ac51b630935a9d4249e118aa78da997f1664b6822cee",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense70_axis",
+          "group": "5d8745735903234140deecc2a078801c0c0bae6fac86f6b6b2668d1b51c1746c",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "patch100_02",
+          "group": "69cd43aa1ed91abf33ff051a209a4ae53330c15eb79ce825e999a2bc756d5d49",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square16_03",
+          "group": "785a18cc2a39c1bd06f09c0190ba19e65afdd32e5a473a9dc56c827cb2cf3327",
+          "mode": "M",
+          "regret": 256,
+          "relative_regret": 0.02542709574890743
+        },
+        {
+          "name": "dense16",
+          "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense16_moderate_h",
+          "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense16_strong_h",
+          "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense16_extreme_h",
+          "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense20_skew",
+          "group": "7f729f60045886617d50c1a1a51ee738f902f7d2fefd4cd447bde9f75bec0488",
+          "mode": "X",
+          "regret": 1967,
+          "relative_regret": 0.040361964952599826
+        },
+        {
+          "name": "split22",
+          "group": "85645f3f4c78d43911d8578e7e42824e35c63fd2c662bac79414a1ed5225b841",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "axes15",
+          "group": "90e7db340ed1fd8ecbcee0859f6ce9401b159c436ef70bc44f9f634221f419de",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense48",
+          "group": "d542b71395012e5629a789af2ab2e698ab176b98a64300da438d5b08c3ac7660",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense64_skew",
+          "group": "f0869319f2c6b0ee5dd1aa31be9f3a5cf31b54ae3988b20f99128ddcc5de3b20",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        }
+      ]
+    },
+    {
+      "config": {
+        "depth": 2,
+        "min_groups": 3
+      },
+      "summary": {
+        "groups": 15,
+        "cases": 24,
+        "losses": 4,
+        "mean_relative_regret": 0.004818187960962384,
+        "worst_relative_regret": 0.040361964952599826,
+        "max_regret": 1967,
+        "standard_error": 0.003046360929422748
+      },
+      "results": [
+        {
+          "name": "dense36_axis",
+          "group": "0a56c67cd46096b868617945dacf3c4d32228aa312ab2314d53a62969c90cd52",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "patch32",
+          "group": "13b3c546acef3e925d43db9f2084c8d9b8d5fd6c3576d48c2da30a366f4d6a80",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense12",
+          "group": "2e7ebfd03e8cb1374a6963680b0daa40127c7a72d0e27c37b94585f0ba93aa3c",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "patch16",
+          "group": "31d1ca5db108b3a766ca54ad9e5f34bc0b4ae7ce07b4672c9fafef6daaaed829",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "X",
+          "regret": 280,
+          "relative_regret": 0.025995729273048
+        },
+        {
+          "name": "square10_extreme_h",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10_extreme_v",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10_extreme_h_10",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10_extreme_v_10",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10_extreme_h_100",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "square10_extreme_v_100",
+          "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "patch18_03",
+          "group": "59b2980de5e4276b1367ac51b630935a9d4249e118aa78da997f1664b6822cee",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense70_axis",
+          "group": "5d8745735903234140deecc2a078801c0c0bae6fac86f6b6b2668d1b51c1746c",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "patch100_02",
+          "group": "69cd43aa1ed91abf33ff051a209a4ae53330c15eb79ce825e999a2bc756d5d49",
+          "mode": "X",
+          "regret": 12,
+          "relative_regret": 0.002770083102493075
+        },
+        {
+          "name": "square16_03",
+          "group": "785a18cc2a39c1bd06f09c0190ba19e65afdd32e5a473a9dc56c827cb2cf3327",
+          "mode": "M",
+          "regret": 256,
+          "relative_regret": 0.02542709574890743
+        },
+        {
+          "name": "dense16",
+          "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense16_moderate_h",
+          "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense16_strong_h",
+          "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense16_extreme_h",
+          "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense20_skew",
+          "group": "7f729f60045886617d50c1a1a51ee738f902f7d2fefd4cd447bde9f75bec0488",
+          "mode": "X",
+          "regret": 1967,
+          "relative_regret": 0.040361964952599826
+        },
+        {
+          "name": "split22",
+          "group": "85645f3f4c78d43911d8578e7e42824e35c63fd2c662bac79414a1ed5225b841",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "axes15",
+          "group": "90e7db340ed1fd8ecbcee0859f6ce9401b159c436ef70bc44f9f634221f419de",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense48",
+          "group": "d542b71395012e5629a789af2ab2e698ab176b98a64300da438d5b08c3ac7660",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        },
+        {
+          "name": "dense64_skew",
+          "group": "f0869319f2c6b0ee5dd1aa31be9f3a5cf31b54ae3988b20f99128ddcc5de3b20",
+          "mode": "M",
+          "regret": 0,
+          "relative_regret": 0.0
+        }
+      ]
+    }
+  ],
+  "chosen_config": {
+    "depth": 0,
+    "min_groups": 3
+  },
+  "training": [
+    {
+      "name": "square16_03",
+      "group": "785a18cc2a39c1bd06f09c0190ba19e65afdd32e5a473a9dc56c827cb2cf3327",
+      "mode": "M",
+      "regret": 256,
+      "relative_regret": 0.02542709574890743
+    },
+    {
+      "name": "dense16",
+      "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "patch16",
+      "group": "31d1ca5db108b3a766ca54ad9e5f34bc0b4ae7ce07b4672c9fafef6daaaed829",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "axes15",
+      "group": "90e7db340ed1fd8ecbcee0859f6ce9401b159c436ef70bc44f9f634221f419de",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "square10",
+      "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "dense12",
+      "group": "2e7ebfd03e8cb1374a6963680b0daa40127c7a72d0e27c37b94585f0ba93aa3c",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "patch18_03",
+      "group": "59b2980de5e4276b1367ac51b630935a9d4249e118aa78da997f1664b6822cee",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "dense20_skew",
+      "group": "7f729f60045886617d50c1a1a51ee738f902f7d2fefd4cd447bde9f75bec0488",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "split22",
+      "group": "85645f3f4c78d43911d8578e7e42824e35c63fd2c662bac79414a1ed5225b841",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "patch32",
+      "group": "13b3c546acef3e925d43db9f2084c8d9b8d5fd6c3576d48c2da30a366f4d6a80",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "square10_extreme_h",
+      "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "square10_extreme_v",
+      "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "dense16_moderate_h",
+      "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "dense16_strong_h",
+      "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "dense16_extreme_h",
+      "group": "7c9cef42770461f07cfad17218e87c23a64f68fe66fa450a709766c069d949cc",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "dense36_axis",
+      "group": "0a56c67cd46096b868617945dacf3c4d32228aa312ab2314d53a62969c90cd52",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "dense48",
+      "group": "d542b71395012e5629a789af2ab2e698ab176b98a64300da438d5b08c3ac7660",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "dense64_skew",
+      "group": "f0869319f2c6b0ee5dd1aa31be9f3a5cf31b54ae3988b20f99128ddcc5de3b20",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "dense70_axis",
+      "group": "5d8745735903234140deecc2a078801c0c0bae6fac86f6b6b2668d1b51c1746c",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "patch100_02",
+      "group": "69cd43aa1ed91abf33ff051a209a4ae53330c15eb79ce825e999a2bc756d5d49",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "square10_extreme_h_10",
+      "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "square10_extreme_v_10",
+      "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "square10_extreme_h_100",
+      "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    },
+    {
+      "name": "square10_extreme_v_100",
+      "group": "41980de7ba75a0f36b286e9a5cc649c7d6d4d41efba49efadcfbd98b518e7354",
+      "mode": "M",
+      "regret": 0,
+      "relative_regret": 0.0
+    }
+  ],
+  "training_summary": {
+    "groups": 15,
+    "cases": 24,
+    "losses": 1,
+    "mean_relative_regret": 0.0016951397165938286,
+    "worst_relative_regret": 0.02542709574890743,
+    "max_regret": 256,
+    "standard_error": 0.0016951397165938286
+  },
+  "constant_modes": {
+    "M": {
+      "groups": 15,
+      "cases": 24,
+      "losses": 1,
+      "mean_relative_regret": 0.0016951397165938286,
+      "worst_relative_regret": 0.02542709574890743,
+      "max_regret": 256,
+      "standard_error": 0.0016951397165938286
+    },
+    "X": {
+      "groups": 15,
+      "cases": 24,
+      "losses": 22,
+      "mean_relative_regret": 0.11840743966283611,
+      "worst_relative_regret": 0.5191769285047686,
+      "max_regret": 13560663,
+      "standard_error": 0.03233948658009546
+    }
+  }
+}

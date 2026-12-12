@@ -1,2 +1,6 @@
-.vscode/
+.*/
 __pycache__/
+TeacherTests/*_SOLVED.txt
+testgenout.txt
+*_SOLVED.txt
+measurements/

@@ -1,0 +1,7 @@
+# лучевой поиск на видеокарте: pip install -r requirements-cuda.txt
+# numba-cuda пока не работает с numpy 2.5
+numpy<2.5
+numba
+numba-cuda[cu12]
+cupy-cuda12x
+colorama
