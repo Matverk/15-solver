@@ -9,7 +9,7 @@ except ModuleNotFoundError as exc:
         raise
     Fore = None  # GUI может запускаться системным Python, а решатель — из .venv.
 
-PROGRAM_VERSION = 'development'
+PROGRAM_VERSION = 'examination'
 
 MAIN_SCRIPT = 'main.py'
 METHODS_SCRIPT = 'tools/methods.py'
