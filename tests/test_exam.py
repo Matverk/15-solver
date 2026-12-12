@@ -46,9 +46,10 @@ class ExamModelTests(unittest.TestCase):
     """Проверки переноса измерений, пропусков и сравнения наборов попыток."""
 
     def test_plan_table_widths(self):
-        """Разделители совпадают в заголовке и обеих группах строк даже при длинных именах и F."""
+        """Разделители совпадают в заголовке и обеих группах строк даже при длинных именах и F. После имени поля
+        стоит его размер, и у выполняющейся попытки тоже."""
         with redirect_stdout(io.StringIO()) as output:
-            print_plan_table({}, [])
+            print_plan_table({}, [], {})
         header = output.getvalue().splitlines()[0].split(' | ')
         self.assertEqual(list(map(len, header)), [9, 20, 7, 4, 12, 18, 10, 7])
 
@@ -58,13 +59,16 @@ class ExamModelTests(unittest.TestCase):
                      finish_s=640, gain=gain, expected_f=gain, kind='first')
         explore = dict(first, field='b.txt', position=2, finish_s=1280, gain=None, expected_f=None, kind='explore')
         with redirect_stdout(io.StringIO()) as output:
-            print_plan_table({host: ('a.txt', 30)}, [first, explore])
+            print_plan_table({host: ('a.txt', 30)}, [first, explore],
+                             {'a.txt': dict(rows=12, cols=12), 'b.txt': dict(rows=8, cols=9),
+                              field: dict(rows=100, cols=90)})
         lines = [line.split(' | ') for line in output.getvalue().splitlines()]
         for line in lines:
-            self.assertEqual(list(map(len, line)), [len(host), len(field), 7, 4, 12, 18, len(str(gain)),
+            self.assertEqual(list(map(len, line)), [len(host), len(field + ' (100x90)'), 7, 4, 12, 18, len(str(gain)),
                                                     len('неизмеренный лимит')])
         self.assertEqual(lines[1][0].strip(), host)
-        self.assertEqual(lines[2][1].strip(), field)
+        self.assertEqual([line[1].strip() for line in lines[1:]],
+                         ['a.txt (12x12)', field + ' (100x90)', 'b.txt (8x9)'])
         self.assertEqual(lines[2][6].strip(), str(gain))
         self.assertEqual((lines[3][4].strip(), lines[3][6].strip()), ('окно 640', 'неизвестна'))
 

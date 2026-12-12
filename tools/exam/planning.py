@@ -303,17 +303,19 @@ def make_schedule(boards, machines, results, history, active, remaining, allow_s
     return sorted(rows, key=lambda r: (r['host'], r['start_s'])), limited
 
 
-def print_plan_table(busy, rows):
-    """Печатает общую таблицу текущих попыток из busy и запланированных запусков из rows."""
+def print_plan_table(busy, rows, boards):
+    """Печатает общую таблицу текущих попыток из busy и запланированных запусков из rows. Размеры полей
+    (строки x столбцы) берутся из boards."""
+    sized = {name: f'{name} ({b["rows"]}x{b["cols"]})' for name, b in boards.items()}
     table = [tuple(title for title, _ in PLAN_COLUMNS)]
     for host, (name, seconds) in busy.items():
-        table.append((host, name, 1, '—', seconds, seconds, '—', 'уже выполняется'))
+        table.append((host, sized[name], 1, '—', seconds, seconds, '—', 'уже выполняется'))
     labels = {'first': 'первый ответ', 'repeat': 'улучшение', 'explore': 'неизмеренный лимит',
               'first_window': 'первый ответ после отсечки'}
     for r in rows:
         gain = 'неизвестна' if r['gain'] is None else r['gain']
         duration = f"окно {r['wall_s']}" if r['expected_f'] is None else r['wall_s']
-        table.append((r['host'], r['field'], r['position'], r['limit'], duration,
+        table.append((r['host'], sized[r['field']], r['position'], r['limit'], duration,
                       r['finish_s'], gain, labels[r['kind']]))
 
     # Длинное имя или оценка F расширяет столбец сразу во всех строках, включая заголовок.
@@ -444,7 +446,7 @@ def plan_exam(args, start=None):
                   'bounded_search': limited, 'vram_warnings': memory_notes}
         write_json(output, report)
     print(f'Проверено полных ответов {len(best)} из {len(boards)}, сумма F {report["score"]}. Остаток {remaining} с.')
-    print_plan_table(busy, rows)
+    print_plan_table(busy, rows, boards)
     for name, message in errors.items():
         print(f'Ошибка поля {name}: {message}')
     for name, message in missed.items():
